@@ -20,7 +20,7 @@ use tokio::{
 };
 use uuid::Uuid;
 const LIMIT: usize = 256 * 1024;
-fn relative<'a>(root: &Path, path: &'a str) -> Result<&'a Path> {
+pub(super) fn relative<'a>(root: &Path, path: &'a str) -> Result<&'a Path> {
     let p = Path::new(path);
     let p = if p.is_absolute() {
         p.strip_prefix(root).context("outside workspace")?
@@ -50,7 +50,7 @@ fn check_path(dir: &Dir, path: &Path) -> Result<()> {
     }
     Ok(())
 }
-fn read(dir: &Dir, path: &Path) -> Result<Option<(String, bool)>> {
+pub(super) fn read(dir: &Dir, path: &Path) -> Result<Option<(String, bool)>> {
     check_path(dir, path)?;
     if !dir.try_exists(path)? {
         return Ok(None);

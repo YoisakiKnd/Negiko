@@ -35,6 +35,15 @@ CREATE TABLE IF NOT EXISTS paired_nodes (
     last_seen_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS nodes_by_owner ON paired_nodes(owner_user_id);
+CREATE TABLE IF NOT EXISTS studio_sessions (
+    id TEXT NOT NULL,
+    owner_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    summary_json TEXT NOT NULL,
+    turns_json TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY(owner_user_id, id)
+);
+CREATE INDEX IF NOT EXISTS studio_by_owner ON studio_sessions(owner_user_id,updated_at);
 CREATE TABLE IF NOT EXISTS threads (
     id TEXT PRIMARY KEY NOT NULL,
     owner_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,

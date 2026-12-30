@@ -11,6 +11,7 @@ mod llm_gateway;
 mod pairing;
 pub mod providers;
 mod relay;
+mod studio;
 mod threads;
 
 use anyhow::{Context, Result};
@@ -90,6 +91,7 @@ pub async fn start_hub_server(config: HubConfig) -> Result<(SocketAddr, Shutdown
     let api = auth::routes()
         .merge(providers::routes())
         .merge(threads::routes())
+        .merge(studio::routes())
         .merge(bots::routes())
         .merge(pairing::routes())
         .merge(bridge_hub::routes())

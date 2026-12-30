@@ -6,11 +6,16 @@ pub mod hub_connector;
 pub mod local_ops;
 pub mod pty_manager;
 
+mod acp_terminal;
+mod cli_host;
 mod definitions;
+mod pi_host;
+mod pi_tools;
 mod sandbox;
+mod studio;
 mod transport;
-use acp_host::AcpHost;
 use anyhow::{Context, Result, bail, ensure};
+use cli_host::{CliHost, Control, Launch};
 use config::NodeConfig;
 use futures_util::TryStreamExt;
 use local_ops::{DenyUnlisted, LocalConfirmation, canonical_dir};
@@ -121,7 +126,7 @@ struct Core {
     confirm: Arc<dyn LocalConfirmation>,
     bus: Bus,
     ptys: PtyManager,
-    acp: AcpHost,
+    acp: CliHost,
     client: LlmClient,
     turns: Arc<Mutex<HashMap<Uuid, Option<oneshot::Sender<()>>>>>,
 }
@@ -167,7 +172,7 @@ impl NodeHandle {
             config,
             confirm,
             ptys: PtyManager::new(bus.clone()),
-            acp: AcpHost::default(),
+            acp: CliHost::default(),
             bus,
             client: LlmClient::new()?,
             turns: Arc::default(),
@@ -387,7 +392,11 @@ impl NodeHandle {
             Op::PtySnapshotRequest { session_id } => {
                 return Ok(core.ptys.snapshot(session_id, origin, None)?.0);
             }
-            Op::AcpSpawn { agent, cwd } => {
+            Op::AcpSpawn {
+                agent,
+                cwd,
+                resume_session,
+            } => {
                 let config = core
                     .definitions
                     .lock()
@@ -396,20 +405,64 @@ impl NodeHandle {
                     .get(&agent)
                     .context("unknown agent")?
                     .clone();
-                let session_id = core
-                    .acp
+                core.acp
                     .spawn(
-                        agent,
+                        Launch {
+                            agent,
+                            cwd: self.cwd(&cwd)?,
+                            bus: core.bus.scoped(origin),
+                            origin,
+                            policy: core.policy.subscribe(),
+                            resume: resume_session,
+                        },
                         config,
-                        self.cwd(&cwd)?,
-                        core.bus.scoped(origin),
                         id.into(),
                     )
-                    .await?;
-                Op::AcpSpawned { session_id }
+                    .await?
             }
-            Op::AcpPrompt { session_id, blocks } => {
-                core.acp.prompt(session_id, id.into(), blocks)?;
+            Op::AcpPrompt {
+                session_id,
+                blocks,
+                delivery,
+            } => {
+                core.acp.prompt(session_id, id.into(), blocks, delivery)?;
+                Op::Ack
+            }
+            Op::AcpSetMode {
+                session_id,
+                mode_id,
+            } => {
+                core.acp.control(session_id, id, Control::Mode(mode_id))?;
+                Op::Ack
+            }
+            Op::AcpSetConfig {
+                session_id,
+                option_id,
+                value_id,
+            } => {
+                core.acp
+                    .control(session_id, id, Control::Config(option_id, value_id))?;
+                Op::Ack
+            }
+            Op::AcpSetModel {
+                session_id,
+                model_id,
+                provider,
+            } => {
+                core.acp
+                    .control(session_id, id, Control::Model(model_id, provider))?;
+                Op::Ack
+            }
+            Op::AcpSetThinking { session_id, level } => {
+                core.acp.control(session_id, id, Control::Thinking(level))?;
+                Op::Ack
+            }
+            Op::AcpCompact {
+                session_id,
+                instructions,
+            } => {
+                core.acp
+                    .control(session_id, id, Control::Compact(instructions))?;
                 Op::Ack
             }
             Op::AcpDecide {
@@ -511,6 +564,20 @@ impl NodeHandle {
                     .context("no active turn")?;
                 let _ = sender.send(());
                 Op::Ack
+            }
+            Op::LocalStudioSessionsList
+            | Op::LocalStudioSessionGet { .. }
+            | Op::LocalStudioSessionUpsert { .. }
+            | Op::LocalStudioSessionDelete { .. } => {
+                ensure!(origin == Origin::Local, "studio history is local only");
+                let dir = core
+                    .config
+                    .paths
+                    .as_ref()
+                    .context("studio history requires a config directory")?
+                    .directory
+                    .clone();
+                tokio::task::spawn_blocking(move || studio::dispatch(&dir, op)).await??
             }
             Op::LocalConfigGet => self.config_state(),
             Op::LocalAgentUpsert { .. }

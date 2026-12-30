@@ -12,6 +12,7 @@ impl NodeHandle {
                 .iter()
                 .map(|(id, a)| AgentDefinition {
                     id: id.clone(),
+                    driver: a.driver,
                     label: a.label.clone(),
                     command: a.command.clone(),
                     args: a.args.clone(),
@@ -74,6 +75,7 @@ impl NodeHandle {
                 next.acp_agents.insert(
                     a.id,
                     AgentConfig {
+                        driver: a.driver,
                         label: a.label,
                         command: a.command,
                         args: a.args,

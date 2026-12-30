@@ -93,6 +93,7 @@ fn exact_dispatch_envelope_and_unknown_ops_fail_closed() {
         frame.payload,
         ControlOp::AcpSpawn {
             agent: "codex".into(),
+            resume_session: None,
             cwd: "/work".into()
         }
     );
@@ -281,4 +282,98 @@ fn independent_signed_blocks_and_private_data_do_not_escape_into_dispatch() {
         assert!(!brief.contains(excluded));
     }
     assert!(!build_dispatch_brief(&thread, None).contains("User instructions"));
+}
+
+#[test]
+fn stage1_cli_controls_and_studio_records_roundtrip_and_bound_size() {
+    let s = Uuid::from_u128(99);
+    for payload in [
+        json!({"op":"acp.spawn","agent":"pi","cwd":"/work","resume_session":"/tmp/s.jsonl"}),
+        json!({"op":"acp.spawned","session_id":s,"driver":"pi_rpc","external_session_id":"/tmp/s.jsonl"}),
+        json!({"op":"acp.prompt","session_id":s,"blocks":[{"type":"text","text":"steer"}],"delivery":"steer"}),
+        json!({"op":"acp.set_mode","session_id":s,"mode_id":"architect"}),
+        json!({"op":"acp.set_model","session_id":s,"model_id":"gpt-5.4","provider":"openai"}),
+        json!({"op":"acp.set_thinking","session_id":s,"level":"xhigh"}),
+        json!({"op":"acp.set_config","session_id":s,"option_id":"model","value_id":"beta-2"}),
+        json!({"op":"acp.compact","session_id":s,"instructions":"focus on diffs"}),
+        json!({"op":"local.studio_sessions_list"}),
+        json!({"op":"local.studio_session_get","id":"sess_1"}),
+        json!({"op":"local.studio_session_delete","id":"sess_1"}),
+    ] {
+        roundtrip(payload);
+    }
+
+    // SessionState and PlanUpdated are tolerated by TurnAggregator at any point.
+    let mut turn = TurnAggregator::new(10, Some("pi".into()));
+    turn.push(&SessionState {
+        state: Box::new(CliSessionState {
+            driver: AgentDriver::PiRpc,
+            external_session_id: Some("/tmp/s.jsonl".into()),
+            ..Default::default()
+        }),
+    })
+    .unwrap();
+    turn.push(&TurnStarted {
+        turn_id: s,
+        provider_or_agent: "pi".into(),
+    })
+    .unwrap();
+    turn.push(&PlanUpdated {
+        entries: vec![PlanItem {
+            content: "Step 1".into(),
+            priority: "high".into(),
+            status: "completed".into(),
+        }],
+    })
+    .unwrap();
+    turn.push(&TextDelta { text: "ok".into() }).unwrap();
+    turn.push(&TurnCompleted {
+        usage: None,
+        stop_reason: "end_turn".into(),
+    })
+    .unwrap();
+    assert_eq!(turn.finish().unwrap().blocks.len(), 1);
+
+    // StudioSessionRecord::into_parts enforces valid IDs, keeps <= 200 turns / 1 MiB,
+    // and rejects a single oversized turn.
+    let mut record = StudioSessionRecord {
+        id: "../escape".into(),
+        node_id: "local".into(),
+        cwd: "/work".into(),
+        worktree_path: None,
+        agent_or_program: "pi".into(),
+        kind: StudioKind::Acp,
+        driver: Some(AgentDriver::PiRpc),
+        external_session_id: Some("/tmp/s.jsonl".into()),
+        parent_id: None,
+        recipe_id: None,
+        title: "Session".into(),
+        renamed: false,
+        created_at_ms: 1,
+        updated_at_ms: 2,
+        closed_reason: None,
+        turns: vec![],
+    };
+    assert!(record.clone().into_parts().is_err());
+
+    record.id = "sess-ok_1".into();
+    record.turns = (0..250)
+        .map(|i| SavedStudioTurn {
+            prompt: format!("prompt {i}"),
+            text: format!("reply {i}"),
+            ..Default::default()
+        })
+        .collect();
+    let (summary, turns) = record.clone().into_parts().unwrap();
+    assert!(summary.turns.is_empty());
+    assert_eq!(turns.len(), 200);
+    assert_eq!(turns[0].prompt, "prompt 50");
+    assert_eq!(turns[199].prompt, "prompt 249");
+
+    record.turns = vec![SavedStudioTurn {
+        prompt: "huge".into(),
+        text: "x".repeat(StudioSessionRecord::MAX_BYTES),
+        ..Default::default()
+    }];
+    assert!(record.into_parts().is_err());
 }

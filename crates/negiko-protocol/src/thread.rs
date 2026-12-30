@@ -105,6 +105,9 @@ impl TurnAggregator {
 
     fn apply(&mut self, event: &UnifiedEvent) -> Result<(), TurnError> {
         use UnifiedEvent::*;
+        if matches!(event, SessionState { .. } | PlanUpdated { .. }) {
+            return Ok(());
+        }
         if self.completed || self.failed {
             return Err(TurnError::InvalidSequence);
         }
@@ -170,7 +173,9 @@ impl TurnAggregator {
                 input_json.push_str(args_chunk);
             }
             TurnCompleted { .. } => self.completed = true,
-            ToolCallStatus { .. }
+            SessionState { .. }
+            | PlanUpdated { .. }
+            | ToolCallStatus { .. }
             | DiffGenerated { .. }
             | PermissionRequired { .. }
             | PermissionResolved { .. } => {}

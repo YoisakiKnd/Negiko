@@ -1,12 +1,15 @@
-//! Each ACP connection owns a LocalSet because the official SDK is !Send.
-//! Only bounded commands, events and one-shot decisions cross that boundary.
-use crate::{Bus, Origin, config::AgentConfig};
+//! Official ACP client, one connection per CLI session.
+use crate::{
+    acp_terminal::Terminal,
+    cli_host::{Action, Control, Host},
+    config::AgentConfig,
+};
 use agent_client_protocol::{self as acp, Agent};
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
 use negiko_protocol::{
-    ContentBlock, ControlOp as Op, FileLocation, PermissionKind as Kind, PermissionOption,
-    ToolStatus, UnifiedEvent as Event,
+    CliChoice, CliConfigOption, ContentBlock, FileLocation, PermissionKind as Kind,
+    PermissionOption, PlanItem, SlashCommand, ToolStatus, UnifiedEvent as Event,
 };
 use similar::TextDiff;
 use std::{
@@ -15,224 +18,147 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
-    process::Stdio,
     rc::Rc,
-    sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::{
-    process::Command,
-    sync::{mpsc, oneshot},
-    task::LocalSet,
-};
+use tokio::sync::mpsc;
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 use uuid::Uuid;
 
-struct Pending {
-    options: Vec<PermissionOption>,
-    reply: oneshot::Sender<(PermissionOption, Origin)>,
-}
-type Requests = Arc<Mutex<HashMap<String, Pending>>>;
-enum Action {
-    Prompt(String, Vec<acp::ContentBlock>),
-    Cancel,
-}
-struct Session {
-    tx: mpsc::Sender<Action>,
-    requests: Requests,
-}
-#[derive(Default)]
-pub(crate) struct AcpHost {
-    sessions: Arc<Mutex<HashMap<Uuid, Session>>>,
-}
-
-impl AcpHost {
-    pub async fn spawn(
-        &self,
-        agent: String,
-        config: AgentConfig,
-        cwd: PathBuf,
-        bus: Bus,
-        id: String,
-    ) -> Result<Uuid> {
-        let sid = Uuid::new_v4();
-        let (tx, rx) = mpsc::channel(16);
-        let (ready, started) = oneshot::channel();
-        let requests = Requests::default();
-        self.sessions.lock().unwrap().insert(
-            sid,
-            Session {
-                tx,
-                requests: requests.clone(),
-            },
-        );
-        let sessions = Arc::downgrade(&self.sessions);
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
-        std::thread::Builder::new()
-            .name(format!("acp-{sid}"))
-            .spawn(move || {
-                let host = Rc::new(Callbacks {
-                    sid,
-                    cwd,
-                    bus: bus.clone(),
-                    requests,
-                    agent,
-                    id: RefCell::new(id.clone()),
-                    grants: RefCell::default(),
-                    inputs: RefCell::default(),
-                    edits: RefCell::default(),
-                });
-                let result = LocalSet::new().block_on(&runtime, run(host, config, rx, ready));
-                if let Some(sessions) = sessions.upgrade() {
-                    sessions.lock().unwrap().remove(&sid);
-                }
-                let reason = result
-                    .err()
-                    .map(|e| e.to_string())
-                    .unwrap_or_else(|| "connection closed".into());
-                bus.emit(
-                    &id,
-                    Op::AcpClosed {
-                        session_id: sid,
-                        reason,
-                    },
-                );
-            })?;
-        match tokio::time::timeout(Duration::from_secs(30), started).await {
-            Ok(Ok(())) => Ok(sid),
-            _ => {
-                self.sessions.lock().unwrap().remove(&sid);
-                bail!("ACP agent failed to initialize or timed out")
-            }
-        }
-    }
-    pub fn prompt(&self, sid: Uuid, id: String, blocks: Vec<ContentBlock>) -> Result<()> {
-        let mut prompt = vec![];
-        for block in blocks {
-            prompt.push(match block {
-                ContentBlock::Text { text } => text.into(),
-                ContentBlock::Image {
-                    mime_type,
-                    data_base64,
-                } => acp::ContentBlock::Image(acp::ImageContent::new(data_base64, mime_type)),
-                _ => bail!("ACP prompt must contain text or images"),
-            });
-        }
-        ensure!(!prompt.is_empty(), "empty ACP prompt");
-        self.send(sid, Action::Prompt(id, prompt))
-    }
-    pub fn cancel(&self, sid: Uuid) -> Result<()> {
-        self.send(sid, Action::Cancel)
-    }
-    fn send(&self, sid: Uuid, action: Action) -> Result<()> {
-        self.sessions
-            .lock()
-            .unwrap()
-            .get(&sid)
-            .context("unknown ACP session")?
-            .tx
-            .try_send(action)
-            .map_err(|_| anyhow::anyhow!("ACP session busy or closed"))
-    }
-    pub fn decide(&self, sid: Uuid, key: &str, chosen: &str, origin: Origin) -> Result<()> {
-        let sessions = self.sessions.lock().unwrap();
-        let mut requests = sessions
-            .get(&sid)
-            .context("unknown ACP session")?
-            .requests
-            .lock()
-            .unwrap();
-        let pending = requests.get(key).context("decision no longer pending")?;
-        let option = pending
-            .options
-            .iter()
-            .find(|o| o.id == chosen)
-            .context("invalid permission option")?
-            .clone();
-        let pending = requests.remove(key).context("already decided")?;
-        pending
-            .reply
-            .send((option, origin))
-            .map_err(|_| anyhow::anyhow!("permission cancelled"))
-    }
-    pub fn close(&self, sid: Uuid) -> Result<()> {
-        // Drop the last sender: run() exits even if blocked on an outstanding permission.
-        self.sessions
-            .lock()
-            .unwrap()
-            .remove(&sid)
-            .context("unknown ACP session")?;
-        Ok(())
-    }
-    pub fn shutdown(&self) {
-        self.sessions.lock().unwrap().clear();
-    }
-}
-
 struct Callbacks {
-    sid: Uuid,
-    cwd: PathBuf,
-    bus: Bus,
-    requests: Requests,
-    agent: String,
-    id: RefCell<String>,
-    // Never turn an allow-session grant into blanket approval of all tools.
-    grants: RefCell<HashSet<String>>,
+    host: Rc<Host>,
+    terminals: RefCell<HashMap<acp::TerminalId, Terminal>>,
     inputs: RefCell<HashSet<String>>,
     edits: RefCell<HashMap<PathBuf, String>>,
 }
+impl std::ops::Deref for Callbacks {
+    type Target = Host;
+    fn deref(&self) -> &Host {
+        &self.host
+    }
+}
+fn option_kind(o: &CliConfigOption) -> &str {
+    match o.category.as_deref().unwrap_or(&o.id) {
+        "thought_level" | "thinking" | "thinking_level" | "reasoning" | "reasoning_effort"
+        | "effort" => "thinking",
+        other => other,
+    }
+}
+fn wire_name(value: impl serde::Serialize) -> String {
+    serde_json::to_value(value)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default()
+}
+fn select(value: acp::SessionConfigSelectOption, group: Option<String>) -> CliChoice {
+    CliChoice {
+        id: value.value.to_string(),
+        name: value.name,
+        description: value.description,
+        group,
+        ..Default::default()
+    }
+}
+fn config_option(option: acp::SessionConfigOption) -> Option<CliConfigOption> {
+    let acp::SessionConfigKind::Select(s) = option.kind else {
+        return None;
+    };
+    let options = match s.options {
+        acp::SessionConfigSelectOptions::Ungrouped(items) => {
+            items.into_iter().map(|v| select(v, None)).collect()
+        }
+        acp::SessionConfigSelectOptions::Grouped(groups) => groups
+            .into_iter()
+            .flat_map(|g| {
+                g.options
+                    .into_iter()
+                    .map(move |v| select(v, Some(g.name.clone())))
+            })
+            .collect(),
+        _ => return None,
+    };
+    Some(CliConfigOption {
+        id: option.id.to_string(),
+        name: option.name,
+        description: option.description,
+        category: option.category.map(wire_name),
+        current_value: s.current_value.to_string(),
+        options,
+    })
+}
 impl Callbacks {
-    fn event(&self, event: Event) {
-        self.bus.emit(
-            &self.id.borrow(),
-            Op::AcpEvent {
-                session_id: self.sid,
-                event,
-            },
-        );
+    fn options(&self, options: Vec<acp::SessionConfigOption>) {
+        let mut state = self.state.borrow_mut();
+        state.config_options = options.into_iter().filter_map(config_option).collect();
+        let state = &mut *state;
+        let model = state
+            .config_options
+            .iter()
+            .find(|o| option_kind(o) == "model");
+        state.current_model = model.map(|o| o.current_value.clone());
+        state.available_models = model.map(|o| o.options.clone()).unwrap_or_default();
+        let thought = state
+            .config_options
+            .iter()
+            .find(|o| option_kind(o) == "thinking");
+        state.thinking_level = thought.map(|o| o.current_value.clone());
+        state.available_thinking_levels = thought
+            .into_iter()
+            .flat_map(|o| o.options.iter().map(|v| v.id.clone()))
+            .collect();
     }
-    async fn ask(
+    fn option_id(&self, kind: &str) -> Result<String> {
+        self.state
+            .borrow()
+            .config_options
+            .iter()
+            .find(|o| option_kind(o) == kind)
+            .map(|o| o.id.clone())
+            .with_context(|| format!("agent has no {kind} option"))
+    }
+    async fn control(
         &self,
-        scope: String,
-        title: String,
-        detail: String,
-        options: Vec<PermissionOption>,
-    ) -> Result<PermissionOption> {
-        if self.grants.borrow().contains(&scope)
-            && let Some(option) = options.iter().find(|o| o.kind == Kind::AllowSession)
-        {
-            return Ok(option.clone());
+        connection: &acp::ClientSideConnection,
+        session: &acp::SessionId,
+        control: Control,
+    ) -> Result<()> {
+        let (key, value) = match control {
+            Control::Mode(mode) => {
+                connection
+                    .set_session_mode(acp::SetSessionModeRequest::new(
+                        session.clone(),
+                        mode.clone(),
+                    ))
+                    .await?;
+                let changed = self.state.borrow().current_mode.as_deref() != Some(mode.as_str());
+                if changed {
+                    self.state.borrow_mut().current_mode = Some(mode);
+                    self.publish();
+                }
+                return Ok(());
+            }
+            Control::Config(key, value) => (key, value),
+            Control::Model(value, _) => (self.option_id("model")?, value),
+            Control::Thinking(value) => (self.option_id("thinking")?, value),
+            Control::Compact(_) => bail!("agent does not advertise /compact"),
+        };
+        let response = connection
+            .set_session_config_option(acp::SetSessionConfigOptionRequest::new(
+                session.clone(),
+                key,
+                value,
+            ))
+            .await?;
+        let before = self.state.borrow().config_options.clone();
+        self.options(response.config_options);
+        if self.state.borrow().config_options != before {
+            self.publish();
         }
-        ensure!(!options.is_empty(), "no permission options");
-        let request_id = Uuid::new_v4().to_string();
-        let (reply, rx) = oneshot::channel();
-        self.requests.lock().unwrap().insert(
-            request_id.clone(),
-            Pending {
-                options: options.clone(),
-                reply,
-            },
-        );
-        self.event(Event::PermissionRequired {
-            request_id: request_id.clone(),
-            session_id: self.sid,
-            title,
-            detail,
-            options,
-        });
-        let (selected, by) = rx.await.context("permission cancelled")?;
-        if selected.kind == Kind::AllowSession {
-            self.grants.borrow_mut().insert(scope);
-        }
-        self.event(Event::PermissionResolved {
-            request_id,
-            chosen_option_id: selected.id.clone(),
-            decided_by: by.label().into(),
-        });
-        Ok(selected)
+        Ok(())
     }
+}
+
+impl Callbacks {
     fn file(&self, path: &Path, create: bool) -> Result<PathBuf> {
         let path = self.cwd.join(path);
         let resolved = if create && !path.try_exists()? {
@@ -445,6 +371,66 @@ impl acp::Client for Callbacks {
             .map_err(rpc_error)?;
         Ok(acp::WriteTextFileResponse::new())
     }
+    async fn create_terminal(
+        &self,
+        args: acp::CreateTerminalRequest,
+    ) -> acp::Result<acp::CreateTerminalResponse> {
+        let terminal = Terminal::create(self, args).await.map_err(rpc_error)?;
+        let id = acp::TerminalId::new(Uuid::new_v4().to_string());
+        self.terminals.borrow_mut().insert(id.clone(), terminal);
+        Ok(acp::CreateTerminalResponse::new(id))
+    }
+    async fn terminal_output(
+        &self,
+        args: acp::TerminalOutputRequest,
+    ) -> acp::Result<acp::TerminalOutputResponse> {
+        self.terminals
+            .borrow()
+            .get(&args.terminal_id)
+            .map(Terminal::output)
+            .ok_or_else(acp::Error::invalid_params)
+    }
+    async fn wait_for_terminal_exit(
+        &self,
+        args: acp::WaitForTerminalExitRequest,
+    ) -> acp::Result<acp::WaitForTerminalExitResponse> {
+        let mut status = self
+            .terminals
+            .borrow()
+            .get(&args.terminal_id)
+            .ok_or_else(acp::Error::invalid_params)?
+            .status
+            .clone();
+        let exit = status
+            .wait_for(Option::is_some)
+            .await
+            .map_err(|_| acp::Error::internal_error())?
+            .clone()
+            .ok_or_else(acp::Error::internal_error)?;
+        Ok(acp::WaitForTerminalExitResponse::new(exit))
+    }
+    async fn kill_terminal_command(
+        &self,
+        args: acp::KillTerminalCommandRequest,
+    ) -> acp::Result<acp::KillTerminalCommandResponse> {
+        self.terminals
+            .borrow_mut()
+            .get_mut(&args.terminal_id)
+            .ok_or_else(acp::Error::invalid_params)?
+            .kill();
+        Ok(acp::KillTerminalCommandResponse::new())
+    }
+    async fn release_terminal(
+        &self,
+        args: acp::ReleaseTerminalRequest,
+    ) -> acp::Result<acp::ReleaseTerminalResponse> {
+        self.terminals
+            .borrow_mut()
+            .remove(&args.terminal_id)
+            .ok_or_else(acp::Error::invalid_params)?
+            .kill();
+        Ok(acp::ReleaseTerminalResponse::new())
+    }
     async fn session_notification(&self, args: acp::SessionNotification) -> acp::Result<()> {
         use acp::SessionUpdate::*;
         match args.update {
@@ -463,26 +449,60 @@ impl acp::Client for Callbacks {
             }
             ToolCall(call) => self.tool(call.into(), true),
             ToolCallUpdate(update) => self.tool(update, false),
+            Plan(plan) => self.event(Event::PlanUpdated {
+                entries: plan
+                    .entries
+                    .into_iter()
+                    .map(|e| PlanItem {
+                        content: e.content,
+                        priority: wire_name(e.priority),
+                        status: wire_name(e.status),
+                    })
+                    .collect(),
+            }),
+            AvailableCommandsUpdate(update) => {
+                self.state.borrow_mut().slash_commands = update
+                    .available_commands
+                    .into_iter()
+                    .map(|cmd| SlashCommand {
+                        name: cmd.name,
+                        description: cmd.description,
+                        input_hint: match cmd.input {
+                            Some(acp::AvailableCommandInput::Unstructured(input)) => {
+                                Some(input.hint)
+                            }
+                            _ => None,
+                        },
+                    })
+                    .collect();
+                self.publish();
+            }
+            CurrentModeUpdate(update) => {
+                self.state.borrow_mut().current_mode = Some(update.current_mode_id.to_string());
+                self.publish();
+            }
+            ConfigOptionUpdate(update) => {
+                self.options(update.config_options);
+                self.publish();
+            }
             _ => {}
         }
         Ok(())
     }
 }
 
-async fn run(
-    host: Rc<Callbacks>,
+pub(super) async fn run(
+    host: Rc<Host>,
     cfg: AgentConfig,
     mut actions: mpsc::Receiver<Action>,
-    ready: oneshot::Sender<()>,
 ) -> Result<()> {
-    let mut child = Command::new(cfg.command)
-        .args(cfg.args)
-        .envs(&cfg.env)
-        .current_dir(&host.cwd)
-        .kill_on_drop(true)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()?;
+    let host = Rc::new(Callbacks {
+        host,
+        inputs: RefCell::default(),
+        edits: RefCell::default(),
+        terminals: RefCell::default(),
+    });
+    let mut child = host.command(cfg).spawn()?;
     let input = child
         .stdin
         .take()
@@ -501,34 +521,99 @@ async fn run(
         .read_text_file(true)
         .write_text_file(true);
     let init = acp::InitializeRequest::new(acp::ProtocolVersion::LATEST)
-        .client_capabilities(acp::ClientCapabilities::new().fs(fs));
-    let session = tokio::time::timeout(Duration::from_secs(29), async {
-        connection.initialize(init).await?;
-        connection
-            .new_session(acp::NewSessionRequest::new(&host.cwd))
-            .await
+        .client_capabilities(acp::ClientCapabilities::new().fs(fs).terminal(true));
+    let (session, modes, options) = tokio::time::timeout(Duration::from_secs(29), async {
+        let init = connection.initialize(init).await?;
+        if let Some(id) = &host.resume {
+            ensure!(
+                init.agent_capabilities.load_session,
+                "ACP agent does not support load_session"
+            );
+            let sid = acp::SessionId::new(id.clone());
+            let response = connection
+                .load_session(acp::LoadSessionRequest::new(sid.clone(), &host.cwd))
+                .await?;
+            Ok::<_, anyhow::Error>((sid, response.modes, response.config_options))
+        } else {
+            let response = connection
+                .new_session(acp::NewSessionRequest::new(&host.cwd))
+                .await?;
+            Ok((response.session_id, response.modes, response.config_options))
+        }
     })
-    .await??
-    .session_id;
-    ready
-        .send(())
-        .map_err(|_| anyhow::anyhow!("spawn cancelled"))?;
+    .await??;
+    host.state.borrow_mut().external_session_id = Some(session.to_string());
+    if let Some(modes) = modes {
+        let mut state = host.state.borrow_mut();
+        state.current_mode = Some(modes.current_mode_id.to_string());
+        state.available_modes = modes
+            .available_modes
+            .into_iter()
+            .map(|m| CliChoice {
+                id: m.id.to_string(),
+                name: m.name,
+                description: m.description,
+                ..Default::default()
+            })
+            .collect();
+    }
+    if let Some(options) = options {
+        host.options(options);
+    }
+    host.initialized()?;
     loop {
         let action =
             tokio::select! {result=&mut io=>{result??;break;},action=actions.recv()=>action};
-        let Some(action) = action else {
-            break;
-        };
-        let Action::Prompt(id, blocks) = action else {
-            continue;
+        let (id, blocks) = match action {
+            None => break,
+            Some(Action::Cancel) => continue,
+            Some(Action::Control(id, Control::Compact(instructions)))
+                if host
+                    .state
+                    .borrow()
+                    .slash_commands
+                    .iter()
+                    .any(|c| c.name.trim_start_matches('/') == "compact") =>
+            {
+                let text =
+                    instructions.map_or_else(|| "/compact".to_owned(), |s| format!("/compact {s}"));
+                (id, vec![text.into()])
+            }
+            Some(Action::Control(id, control)) => {
+                *host.id.borrow_mut() = id.clone();
+                match tokio::time::timeout(
+                    Duration::from_secs(30),
+                    host.control(&connection, &session, control),
+                )
+                .await
+                {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => host.reject(&id, e),
+                    Err(e) => host.reject(&id, e),
+                }
+                continue;
+            }
+            Some(Action::Prompt(id, blocks, _)) => {
+                let blocks = blocks
+                    .into_iter()
+                    .map(|b| match b {
+                        ContentBlock::Text { text } => text.into(),
+                        ContentBlock::Image {
+                            mime_type,
+                            data_base64,
+                        } => {
+                            acp::ContentBlock::Image(acp::ImageContent::new(data_base64, mime_type))
+                        }
+                        _ => unreachable!("validated CLI prompt"),
+                    })
+                    .collect();
+                (id, blocks)
+            }
         };
         *host.id.borrow_mut() = id;
         host.inputs.borrow_mut().clear();
         host.edits.borrow_mut().clear();
-        host.event(Event::TurnStarted {
-            turn_id: Uuid::new_v4(),
-            provider_or_agent: host.agent.clone(),
-        });
+        host.start_turn();
         let mut prompt = connection.prompt(acp::PromptRequest::new(session.clone(), blocks));
         let result = loop {
             tokio::select! {
@@ -536,12 +621,12 @@ async fn run(
                 result=&mut io=>{result??;return Ok(());},
                 action=actions.recv()=>match action {
                     None=>return Ok(()),
-                    Some(Action::Cancel)=>{host.requests.lock().unwrap().clear();connection.cancel(acp::CancelNotification::new(session.clone())).await?;},
-                    Some(Action::Prompt(id,_))=>host.bus.emit(&id,Op::Error{code:"busy".into(),message:"prompt already running".into()}),
+                    Some(Action::Cancel)=>{host.clear_requests();connection.cancel(acp::CancelNotification::new(session.clone())).await?;},
+                    Some(Action::Prompt(id,_,_)|Action::Control(id,_))=>host.reject(&id,"prompt already running"),
                 }
             }
         };
-        host.requests.lock().unwrap().clear();
+        host.clear_requests();
         match result {
             Ok(response) => host.event(Event::TurnCompleted {
                 usage: None,

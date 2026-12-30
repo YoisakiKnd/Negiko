@@ -207,6 +207,7 @@ async fn run() {
 async fn live_catalog(web: &mut Socket, nid: &str, paths: &ConfigPaths, cwd: &str) {
     use negiko_protocol::{AgentDefinition, RecipeDefinition};
     let agent = AgentDefinition {
+        driver: Default::default(),
         id: "probe".into(),
         label: "Probe".into(),
         command: "/bin/true".into(),
@@ -296,4 +297,185 @@ async fn live_catalog(web: &mut Socket, nid: &str, paths: &ConfigPaths, cwd: &st
             );
         }
     }
+}
+
+#[tokio::test]
+async fn studio_sessions_rest_crud_and_tenant_isolation() {
+    use negiko_protocol::{
+        AgentDriver, SavedDiff, SavedStudioTurn, StudioKind, StudioSessionRecord,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (addr, hub) = start_hub_server(HubConfig {
+        bind_addr: "127.0.0.1:0".parse().unwrap(),
+        dev_master_key: Some([42; 32]),
+        database_url: format!("sqlite://{}?mode=rwc", dir.path().join("hub.db").display()),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let base = format!("http://{addr}/api/v1");
+    let client = reqwest::Client::new();
+
+    let mut tokens = Vec::new();
+    for user in ["alice", "bob"] {
+        let resp: Value = client
+            .post(format!("{base}/auth/register"))
+            .json(&json!({"username": user, "password": "integration-only-password"}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        tokens.push(resp["token"].as_str().unwrap().to_owned());
+    }
+    let (alice, bob) = (&tokens[0], &tokens[1]);
+
+    let make_record = |id: &str, title: &str, text: &str, updated_at_ms: i64| StudioSessionRecord {
+        id: id.into(),
+        node_id: "node-1".into(),
+        cwd: "/work".into(),
+        worktree_path: None,
+        agent_or_program: "pi".into(),
+        kind: StudioKind::Acp,
+        driver: Some(AgentDriver::PiRpc),
+        external_session_id: Some("/tmp/s.jsonl".into()),
+        parent_id: None,
+        recipe_id: None,
+        title: title.into(),
+        renamed: false,
+        created_at_ms: 100,
+        updated_at_ms,
+        closed_reason: None,
+        turns: vec![SavedStudioTurn {
+            prompt: "hello".into(),
+            text: text.into(),
+            diffs: vec![SavedDiff {
+                call_id: "c1".into(),
+                path: "a.rs".into(),
+                unified_diff: "+ok\n".into(),
+            }],
+            ..Default::default()
+        }],
+    };
+
+    // Alice creates session "shared-id"
+    let alice_rec = make_record("shared-id", "Alice Session", "alice-secret", 200);
+    let saved: StudioSessionRecord = client
+        .post(format!("{base}/studio/sessions"))
+        .bearer_auth(alice)
+        .json(&alice_rec)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(saved.id, "shared-id");
+    assert!(saved.turns.is_empty());
+
+    // Bob cannot see, read, or delete Alice's session
+    let bob_list: Vec<StudioSessionRecord> = client
+        .get(format!("{base}/studio/sessions"))
+        .bearer_auth(bob)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(bob_list.is_empty());
+    assert_eq!(
+        client
+            .get(format!("{base}/studio/sessions/shared-id"))
+            .bearer_auth(bob)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        client
+            .delete(format!("{base}/studio/sessions/shared-id"))
+            .bearer_auth(bob)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::NOT_FOUND
+    );
+
+    // Bob can create his own independent record with the same ID without clobbering Alice
+    let bob_rec = make_record("shared-id", "Bob Session", "bob-text", 300);
+    client
+        .post(format!("{base}/studio/sessions"))
+        .bearer_auth(bob)
+        .json(&bob_rec)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+
+    // Alice's list returns summary without turns; Alice's GET returns her untouched full turns
+    let alice_list: Vec<StudioSessionRecord> = client
+        .get(format!("{base}/studio/sessions"))
+        .bearer_auth(alice)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(alice_list.len(), 1);
+    assert_eq!(alice_list[0].title, "Alice Session");
+    assert!(alice_list[0].turns.is_empty());
+
+    let alice_full: StudioSessionRecord = client
+        .get(format!("{base}/studio/sessions/shared-id"))
+        .bearer_auth(alice)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(alice_full, alice_rec);
+
+    // Delete Alice's session leaves Bob's intact
+    assert_eq!(
+        client
+            .delete(format!("{base}/studio/sessions/shared-id"))
+            .bearer_auth(alice)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::NO_CONTENT
+    );
+    let bob_full: StudioSessionRecord = client
+        .get(format!("{base}/studio/sessions/shared-id"))
+        .bearer_auth(bob)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(bob_full, bob_rec);
+
+    hub.shutdown().await.unwrap();
 }

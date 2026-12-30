@@ -370,6 +370,7 @@ export class Resident {
   private event(a: Flight, e: AgentEvent) {
     const d = this.draft();
     if (!d) return;
+    if (e.kind === 'session_state' || e.kind === 'plan_updated') return;
     if (e.kind === 'permission_required') {
       this.acpApproval(a, e);
       return;

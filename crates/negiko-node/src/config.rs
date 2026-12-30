@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, ensure};
-use negiko_protocol::{ProviderProfile, SecurityMode};
+use negiko_protocol::{AgentDriver, ProviderProfile, SecurityMode};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -10,6 +10,8 @@ use std::{
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AgentConfig {
+    #[serde(default)]
+    pub driver: AgentDriver,
     pub label: String,
     pub command: String,
     #[serde(default)]
@@ -70,8 +72,51 @@ impl Default for NodeConfig {
         }
     }
 }
+/// GUI launchers often supply only the system PATH. Preserve its ordering and
+/// any explicit overrides; do not execute user shell startup scripts.
+pub fn enriched_path() -> std::ffi::OsString {
+    let original = std::env::var_os("PATH");
+    let mut dirs: Vec<_> = original.iter().flat_map(std::env::split_paths).collect();
+    let mut append = |dir: PathBuf| {
+        if dir.is_absolute()
+            && !dirs.contains(&dir)
+            && dir.is_dir()
+            && std::env::join_paths([&dir]).is_ok()
+        {
+            dirs.push(dir);
+        }
+    };
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        for path in [
+            ".local/bin",
+            ".pi/agent/bin",
+            ".opencode/bin",
+            "Library/pnpm",
+            ".local/share/pnpm",
+            ".cargo/bin",
+            ".bun/bin",
+        ] {
+            append(home.join(path));
+        }
+    }
+    for path in ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin"] {
+        append(path.into());
+    }
+    std::env::join_paths(dirs).unwrap_or_else(|_| original.unwrap_or_default())
+}
+
 fn presets() -> BTreeMap<String, AgentConfig> {
-    let mut agents = BTreeMap::new();
+    let path = enriched_path();
+    let mut agents = BTreeMap::from([(
+        "pi".into(),
+        AgentConfig {
+            label: "Pi".into(),
+            driver: AgentDriver::PiRpc,
+            command: "pi".into(),
+            args: vec!["--mode".into(), "rpc".into()],
+            env: BTreeMap::new(),
+        },
+    )]);
     for (id, label, cmd, package) in [
         (
             "claude",
@@ -87,10 +132,10 @@ fn presets() -> BTreeMap<String, AgentConfig> {
         ),
         ("gemini", "Gemini CLI", "gemini", None),
         ("opencode", "OpenCode", "opencode", None),
+        ("agy", "Antigravity", "agy", None),
     ] {
-        let installed = std::env::var_os("PATH").is_some_and(|path| {
-            std::env::split_paths(&path).any(|dir| dir.is_absolute() && dir.join(cmd).is_file())
-        });
+        let installed =
+            std::env::split_paths(&path).any(|dir| dir.is_absolute() && dir.join(cmd).is_file());
         let (command, args) = match package {
             Some(pkg) if !installed => ("npx", vec!["-y".into(), pkg.into()]),
             Some(_) => (cmd, vec![]),
@@ -106,6 +151,7 @@ fn presets() -> BTreeMap<String, AgentConfig> {
         agents.insert(
             id.into(),
             AgentConfig {
+                driver: AgentDriver::Acp,
                 label: label.into(),
                 command: command.into(),
                 args,

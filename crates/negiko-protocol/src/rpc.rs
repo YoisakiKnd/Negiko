@@ -1,9 +1,14 @@
 //! JSON text frames. Responses echo the request ID; session events are routed
 //! by session UUID. Security policy announcements originate at the node only.
-use crate::{CanonicalMessage, ContentBlock, UnifiedEvent};
+use crate::{
+    AgentDriver, CanonicalMessage, ContentBlock, PromptDelivery, StudioSessionRecord, UnifiedEvent,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use uuid::Uuid;
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    value == &T::default()
+}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolSpec {
     pub name: String,
@@ -13,6 +18,8 @@ pub struct ToolSpec {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentDefinition {
+    #[serde(default)]
+    pub driver: AgentDriver,
     pub id: String,
     pub label: String,
     pub command: String,
@@ -123,13 +130,47 @@ pub enum ControlOp {
     },
 
     #[serde(rename = "acp.spawn")]
-    AcpSpawn { agent: String, cwd: String },
+    AcpSpawn {
+        agent: String,
+        cwd: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resume_session: Option<String>,
+    },
     #[serde(rename = "acp.spawned")]
-    AcpSpawned { session_id: Uuid },
+    AcpSpawned {
+        session_id: Uuid,
+        #[serde(default, skip_serializing_if = "is_default")]
+        driver: AgentDriver,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        external_session_id: Option<String>,
+    },
     #[serde(rename = "acp.prompt")]
     AcpPrompt {
         session_id: Uuid,
         blocks: Vec<ContentBlock>,
+        #[serde(default, skip_serializing_if = "is_default")]
+        delivery: PromptDelivery,
+    },
+    #[serde(rename = "acp.set_mode")]
+    AcpSetMode { session_id: Uuid, mode_id: String },
+    #[serde(rename = "acp.set_model")]
+    AcpSetModel {
+        session_id: Uuid,
+        model_id: String,
+        provider: Option<String>,
+    },
+    #[serde(rename = "acp.set_thinking")]
+    AcpSetThinking { session_id: Uuid, level: String },
+    #[serde(rename = "acp.set_config")]
+    AcpSetConfig {
+        session_id: Uuid,
+        option_id: String,
+        value_id: String,
+    },
+    #[serde(rename = "acp.compact")]
+    AcpCompact {
+        session_id: Uuid,
+        instructions: Option<String>,
     },
     #[serde(rename = "acp.cancel")]
     AcpCancel { session_id: Uuid },
@@ -176,6 +217,18 @@ pub enum ControlOp {
     #[serde(rename = "pty.snapshot_request")]
     PtySnapshotRequest { session_id: Uuid },
 
+    #[serde(rename = "local.studio_sessions_list")]
+    LocalStudioSessionsList,
+    #[serde(rename = "local.studio_sessions")]
+    LocalStudioSessions { sessions: Vec<StudioSessionRecord> },
+    #[serde(rename = "local.studio_session_get")]
+    LocalStudioSessionGet { id: String },
+    #[serde(rename = "local.studio_session")]
+    LocalStudioSession { session: StudioSessionRecord },
+    #[serde(rename = "local.studio_session_upsert")]
+    LocalStudioSessionUpsert { session: StudioSessionRecord },
+    #[serde(rename = "local.studio_session_delete")]
+    LocalStudioSessionDelete { id: String },
     #[serde(rename = "local.config_get")]
     LocalConfigGet,
     #[serde(rename = "local.config_state")]

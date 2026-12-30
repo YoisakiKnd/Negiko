@@ -81,6 +81,110 @@ export type Frame = {
 export const uuid = () => crypto.randomUUID();
 export const blank = (): Thread => ({ id: uuid(), title: 'New thread', messages: [] });
 
+export type AgentDriver = 'acp' | 'pi_rpc';
+export type PromptDelivery = 'immediate' | 'steer' | 'follow_up';
+export type CliChoice = {
+  id: string;
+  name: string;
+  description?: string | null;
+  provider?: string | null;
+  group?: string | null;
+};
+export type CliConfigOption = {
+  id: string;
+  name: string;
+  description?: string | null;
+  category?: string | null;
+  current_value: string;
+  options: CliChoice[];
+};
+export type SlashCommand = {
+  name: string;
+  description: string;
+  input_hint?: string | null;
+};
+export type PlanItem = {
+  content: string;
+  priority: string;
+  status: string;
+};
+export type CliSessionState = {
+  driver: AgentDriver;
+  external_session_id?: string | null;
+  current_model?: string | null;
+  current_provider?: string | null;
+  available_models: CliChoice[];
+  thinking_level?: string | null;
+  available_thinking_levels: string[];
+  current_mode?: string | null;
+  available_modes: CliChoice[];
+  config_options: CliConfigOption[];
+  slash_commands: SlashCommand[];
+  context_tokens?: number | null;
+  context_window?: number | null;
+  context_percent?: number | null;
+  cost_usd?: number | null;
+};
+export type SavedAttachment = {
+  name: string;
+  mime_type?: string | null;
+  size_bytes?: number | null;
+};
+export type SavedTool = {
+  call_id: string;
+  name: string;
+  title?: string | null;
+  status: string;
+  output_preview?: string | null;
+  locations?: FileLocation[];
+};
+export type SavedDiff = {
+  call_id: string;
+  path: string;
+  unified_diff: string;
+};
+export type SavedPermission = {
+  request_id: string;
+  title: string;
+  detail?: string | null;
+  chosen_option_id: string;
+  decided_by: string;
+};
+export type SavedStudioTurn = {
+  prompt: string;
+  attachments?: SavedAttachment[];
+  thinking: string;
+  text: string;
+  tools?: SavedTool[];
+  diffs?: SavedDiff[];
+  permissions?: SavedPermission[];
+  usage?: Usage | null;
+  stop_reason?: string | null;
+  model?: string | null;
+  cost_usd?: number | null;
+  context_tokens?: number | null;
+  context_window?: number | null;
+  duration_ms?: number | null;
+};
+export type StudioSessionRecord = {
+  id: string;
+  node_id: string;
+  cwd: string;
+  worktree_path?: string | null;
+  agent_or_program: string;
+  kind: 'acp' | 'pty';
+  driver?: AgentDriver | null;
+  external_session_id?: string | null;
+  parent_id?: string | null;
+  recipe_id?: string | null;
+  title: string;
+  renamed?: boolean;
+  created_at_ms: number;
+  updated_at_ms: number;
+  closed_reason?: string | null;
+  turns?: SavedStudioTurn[];
+};
+
 export type FileLocation = { path: string; line?: number | null; column?: number | null };
 export type Decision = { id: string; label: string; kind: 'allow_once' | 'allow_session' | 'deny' };
 export type Permission = {
@@ -96,6 +200,8 @@ export type AgentEvent =
   | StreamEvent
   | Permission
   | Diff
+  | { kind: 'session_state'; state: CliSessionState }
+  | { kind: 'plan_updated'; entries: PlanItem[] }
   | { kind: 'permission_resolved'; request_id: string; chosen_option_id: string; decided_by: string };
 export type GitState = {
   op: 'local.git_state';
@@ -109,15 +215,22 @@ export type GitState = {
   worktrees: string[];
 };
 export type FileEntry = { name: string; is_dir: boolean; size_bytes: number | null };
-export type Usage = { input_tokens: number; output_tokens: number; reasoning_tokens: number };
+export type Usage = {
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_input_tokens?: number;
+  cache_creation_input_tokens?: number;
+  reasoning_tokens: number;
+};
 export type AgentDefinition = {
+  driver?: AgentDriver;
   id: string;
   label: string;
   command: string;
   args: string[];
   env: Record<string, string>;
 };
-export type RecipeDefinition = Omit<AgentDefinition, 'env'> & { run_in_pty: boolean };
+export type RecipeDefinition = Omit<AgentDefinition, 'env' | 'driver'> & { run_in_pty: boolean };
 export type NodeConfig = {
   op: 'local.config_state';
   agents: AgentDefinition[];
@@ -126,6 +239,8 @@ export type NodeConfig = {
 };
 export type StudioOp =
   | NodeConfig
+  | { op: 'local.studio_sessions'; sessions: StudioSessionRecord[] }
+  | { op: 'local.studio_session'; session: StudioSessionRecord }
   | { op: 'local.fs_diff_preview'; revision: string; path: string; unified_diff: string }
   | {
       op: 'local.exec_output';
@@ -134,7 +249,12 @@ export type StudioOp =
       stderr: string;
       timed_out: boolean;
     }
-  | { op: 'acp.spawned'; session_id: string }
+  | {
+      op: 'acp.spawned';
+      session_id: string;
+      driver?: AgentDriver;
+      external_session_id?: string | null;
+    }
   | { op: 'pty.opened'; session_id: string }
   | { op: 'acp.closed'; session_id: string; reason: string }
   | { op: 'acp.event'; session_id: string; event: AgentEvent }

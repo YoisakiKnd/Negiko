@@ -211,6 +211,11 @@ impl Relay {
         let session = match &f.payload {
             AcpDecide { session_id, .. }
             | AcpPrompt { session_id, .. }
+            | AcpSetMode { session_id, .. }
+            | AcpSetConfig { session_id, .. }
+            | AcpSetModel { session_id, .. }
+            | AcpSetThinking { session_id, .. }
+            | AcpCompact { session_id, .. }
             | AcpClose { session_id }
             | AcpCancel { session_id } => Some((session_id, Kind::Acp)),
             PtyResize { session_id, .. }
@@ -322,7 +327,7 @@ impl Relay {
                 ));
                 return false;
             }
-            AcpSpawned { session_id } => opened.push((*session_id, Kind::Acp)),
+            AcpSpawned { session_id, .. } => opened.push((*session_id, Kind::Acp)),
             PtyOpened { session_id } => opened.push((*session_id, Kind::Pty)),
             LocalRecipeStarted {
                 run_id,

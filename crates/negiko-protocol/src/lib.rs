@@ -2,13 +2,17 @@
 //! Transport-neutral wire contracts. IDs and timestamps are supplied by the host.
 
 pub mod binary;
+pub mod cli;
 pub mod event;
 pub mod provider;
 pub mod rpc;
+pub mod studio;
 pub mod thread;
 
 pub use binary::*;
+pub use cli::*;
 pub use event::*;
 pub use provider::*;
 pub use rpc::*;
+pub use studio::*;
 pub use thread::*;

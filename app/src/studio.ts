@@ -575,6 +575,7 @@ export class Studio {
   }
   private agentEvent(p: Pane, e: AgentEvent) {
     p.touch();
+    if (e.kind === 'session_state' || e.kind === 'plan_updated') return;
     if (e.kind === 'permission_required') {
       if (e.session_id === p.id && !p.permissions().some((r) => r.request_id === e.request_id))
         p.permissions.update((list) => [...list, e]);

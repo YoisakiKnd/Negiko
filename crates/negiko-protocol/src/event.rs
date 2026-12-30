@@ -1,9 +1,15 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum UnifiedEvent {
+    SessionState {
+        state: Box<crate::CliSessionState>,
+    },
+    PlanUpdated {
+        entries: Vec<crate::PlanItem>,
+    },
     TurnStarted {
         turn_id: Uuid,
         provider_or_agent: String,

@@ -69,6 +69,7 @@ impl PtyManager {
                 CommandBuilder::new_default_prog()
             };
             cmd.cwd(cwd);
+            cmd.env("PATH", crate::config::enriched_path());
             cmd.env("TERM", "xterm-256color");
             cmd.env("COLORTERM", "truecolor");
             let mut child = pair.slave.spawn_command(cmd)?;

@@ -137,6 +137,7 @@ async fn acp_subprocess_diff_dual_approval_and_session_grants() {
     let node = NodeHandle::new(cfg).unwrap();
     let (url, mut ws) = serve(node.clone()).await;
     let agent = AgentDefinition {
+        driver: Default::default(),
         id: "probe".into(),
         label: "probe".into(),
         command: exe,
@@ -152,16 +153,25 @@ async fn acp_subprocess_diff_dual_approval_and_session_grants() {
     let reply = execute(
         &mut ws,
         Op::AcpSpawn {
+            resume_session: None,
             agent: "probe".into(),
             cwd: root(&dir),
         },
     )
     .await;
-    let Op::AcpSpawned { session_id } = reply else {
+    let Op::AcpSpawned { session_id, .. } = reply else {
         panic!("{reply:?}")
     };
+    assert!(matches!(
+        op(&mut ws).await,
+        Op::AcpEvent {
+            event: Event::SessionState { .. },
+            ..
+        }
+    ));
     for round in 0..2 {
         let prompt = Op::AcpPrompt {
+            delivery: Default::default(),
             session_id,
             blocks: vec![ContentBlock::Text {
                 text: "edit".into(),
@@ -294,9 +304,10 @@ async fn acp_subprocess_diff_dual_approval_and_session_grants() {
     // A new agent in the same cwd must not inherit either grant. Reject the
     // actual file write after allowing the agent's tool use, then cancel a
     // subsequent turn while the initial permission is pending.
-    let Op::AcpSpawned { session_id } = execute(
+    let Op::AcpSpawned { session_id, .. } = execute(
         &mut ws,
         Op::AcpSpawn {
+            resume_session: None,
             agent: "probe".into(),
             cwd: root(&dir),
         },
@@ -305,8 +316,16 @@ async fn acp_subprocess_diff_dual_approval_and_session_grants() {
     else {
         panic!("second session not created")
     };
+    assert!(matches!(
+        op(&mut ws).await,
+        Op::AcpEvent {
+            event: Event::SessionState { .. },
+            ..
+        }
+    ));
     for cancel in [false, true] {
         let prompt = Op::AcpPrompt {
+            delivery: Default::default(),
             session_id,
             blocks: vec![ContentBlock::Text {
                 text: "edit".into(),
@@ -613,7 +632,12 @@ run_in_pty=true
     );
     fs::write(&paths.node_file, cfg).unwrap();
     let cfg = paths.load().unwrap();
-    assert_eq!(cfg.acp_agents.len(), 4);
+    assert_eq!(cfg.acp_agents.len(), 6);
+    assert_eq!(cfg.acp_agents["pi"].driver, AgentDriver::PiRpc);
+    assert_eq!(cfg.acp_agents["pi"].args, ["--mode", "rpc"]);
+    assert_eq!(cfg.acp_agents["agy"].driver, AgentDriver::Acp);
+    assert_eq!(cfg.acp_agents["agy"].command, "agy");
+    assert_eq!(cfg.acp_agents["agy"].args, ["acp"]);
     assert_eq!(cfg.acp_agents["codex"].label, "override");
     let gate = Arc::new(Confirmation(AtomicBool::new(false)));
     let (_, mut ws) = serve(NodeHandle::with_confirmation(cfg, gate.clone()).unwrap()).await;
@@ -765,4 +789,835 @@ enabled=false
         matches!(node.request(Origin::Local,frame(Op::LocalAgentRemove{agent_id:"gemini".into()})).await,Packet::Control(f) if matches!(f.payload,Op::Error{..}))
     );
     assert_eq!(node.summary("local".into()), before);
+}
+
+fn build_example(name: &str) -> String {
+    let built = Command::new(env!("CARGO"))
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args([
+            "build",
+            "--offline",
+            "--example",
+            name,
+            "--message-format=json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    String::from_utf8(built.stdout)
+        .unwrap()
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .find_map(|v| v["executable"].as_str().map(str::to_owned))
+        .unwrap()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn acp_095_terminal_modes_config_commands_plan_and_load_session() {
+    let dir = repo();
+    let exe = build_example("acp_full_probe");
+    let node = NodeHandle::new(config(&dir)).unwrap();
+    let (_, mut ws) = serve(node).await;
+    let agent = AgentDefinition {
+        driver: AgentDriver::Acp,
+        id: "acp-full".into(),
+        label: "ACP Full".into(),
+        command: exe,
+        args: vec![],
+        env: Default::default(),
+    };
+    assert!(matches!(
+        execute(&mut ws, Op::LocalAgentUpsert { agent }).await,
+        Op::LocalConfigState { .. }
+    ));
+    assert!(matches!(op(&mut ws).await, Op::NodePresence { .. }));
+
+    // 1. Spawn new session -> check external_session_id, modes, config_options
+    let Op::AcpSpawned {
+        session_id,
+        driver,
+        external_session_id,
+    } = execute(
+        &mut ws,
+        Op::AcpSpawn {
+            agent: "acp-full".into(),
+            cwd: root(&dir),
+            resume_session: None,
+        },
+    )
+    .await
+    else {
+        panic!("expected AcpSpawned")
+    };
+    assert_eq!(driver, AgentDriver::Acp);
+    assert_eq!(external_session_id.as_deref(), Some("acp-sess-1"));
+    let Op::AcpEvent {
+        event: Event::SessionState { state },
+        ..
+    } = op(&mut ws).await
+    else {
+        panic!("expected initial SessionState")
+    };
+    assert_eq!(state.current_mode.as_deref(), Some("code"));
+    assert_eq!(state.available_modes.len(), 2);
+    assert_eq!(state.current_model.as_deref(), Some("alpha-1"));
+    assert_eq!(state.thinking_level.as_deref(), Some("low"));
+    assert_eq!(state.config_options.len(), 2);
+
+    // 2. Run capabilities turn: AvailableCommandsUpdate, Plan, terminal create/output/wait/kill/release + outside cwd rejection
+    assert_eq!(
+        execute(
+            &mut ws,
+            Op::AcpPrompt {
+                session_id,
+                blocks: vec![ContentBlock::Text {
+                    text: "capabilities".into()
+                }],
+                delivery: PromptDelivery::Immediate,
+            }
+        )
+        .await,
+        Op::Ack
+    );
+    let mut saw_commands = false;
+    let mut saw_plan = false;
+    let mut text = String::new();
+    loop {
+        let Op::AcpEvent { event, .. } = op(&mut ws).await else {
+            panic!("expected AcpEvent")
+        };
+        match event {
+            Event::SessionState { state } => {
+                if state.slash_commands.iter().any(|c| c.name == "compact") {
+                    saw_commands = true;
+                }
+            }
+            Event::PlanUpdated { entries } => {
+                assert_eq!(entries.len(), 2);
+                assert_eq!(entries[0].content, "Inspect workspace");
+                assert_eq!(entries[0].status, "completed");
+                saw_plan = true;
+            }
+            Event::TextDelta { text: chunk } => text.push_str(&chunk),
+            Event::TurnCompleted { stop_reason, .. } => {
+                assert_eq!(stop_reason, "end_turn");
+                break;
+            }
+            Event::Error { message, .. } => panic!("ACP error: {message}"),
+            _ => {}
+        }
+    }
+    assert!(saw_commands, "missing AvailableCommandsUpdate");
+    assert!(saw_plan, "missing PlanUpdated");
+    let summary: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(summary["exit"], 0);
+    assert_eq!(summary["truncated"], true);
+    assert!(summary["out"].as_str().unwrap().len() <= 10);
+    assert!(summary["out"].as_str().unwrap().ends_with("ERR"));
+    assert_eq!(summary["released_err"], true);
+    assert!(summary["killed_signal"].is_string());
+    assert!(summary["killed_out"].as_str().unwrap().contains("alive"));
+    assert_eq!(summary["outside_rejected"], true);
+
+    // 3. Test AcpSetMode, AcpSetModel, AcpSetThinking, AcpSetConfig, and AcpCompact (via advertised /compact)
+    assert_eq!(
+        execute(
+            &mut ws,
+            Op::AcpSetMode {
+                session_id,
+                mode_id: "architect".into()
+            }
+        )
+        .await,
+        Op::Ack
+    );
+    // Probe emits CurrentModeUpdate notification and host also publishes after response
+    loop {
+        if let Op::AcpEvent {
+            event: Event::SessionState { state },
+            ..
+        } = op(&mut ws).await
+            && state.current_mode.as_deref() == Some("architect")
+        {
+            break;
+        }
+    }
+
+    assert_eq!(
+        execute(
+            &mut ws,
+            Op::AcpSetModel {
+                session_id,
+                model_id: "beta-2".into(),
+                provider: None,
+            }
+        )
+        .await,
+        Op::Ack
+    );
+    loop {
+        if let Op::AcpEvent {
+            event: Event::SessionState { state },
+            ..
+        } = op(&mut ws).await
+            && state.current_model.as_deref() == Some("beta-2")
+        {
+            break;
+        }
+    }
+
+    assert_eq!(
+        execute(
+            &mut ws,
+            Op::AcpSetConfig {
+                session_id,
+                option_id: "reasoning_effort".into(),
+                value_id: "high".into(),
+            }
+        )
+        .await,
+        Op::Ack
+    );
+    loop {
+        if let Op::AcpEvent {
+            event: Event::SessionState { state },
+            ..
+        } = op(&mut ws).await
+            && state.thinking_level.as_deref() == Some("high")
+        {
+            break;
+        }
+    }
+
+    assert_eq!(
+        execute(
+            &mut ws,
+            Op::AcpCompact {
+                session_id,
+                instructions: Some("keep diffs".into()),
+            }
+        )
+        .await,
+        Op::Ack
+    );
+    let mut compact_reply = String::new();
+    loop {
+        if let Op::AcpEvent { event, .. } = op(&mut ws).await {
+            match event {
+                Event::TextDelta { text } => compact_reply.push_str(&text),
+                Event::TurnCompleted { .. } => break,
+                Event::Error { message, .. } => panic!("{message}"),
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(compact_reply, "compacted:/compact keep diffs");
+
+    assert_eq!(execute(&mut ws, Op::AcpClose { session_id }).await, Op::Ack);
+    loop {
+        if matches!(op(&mut ws).await, Op::AcpClosed { session_id: s, .. } if s == session_id) {
+            break;
+        }
+    }
+
+    // 4. Resume session via load_session
+    let Op::AcpSpawned {
+        session_id: resumed_sid,
+        external_session_id: resumed_ext,
+        ..
+    } = execute(
+        &mut ws,
+        Op::AcpSpawn {
+            agent: "acp-full".into(),
+            cwd: root(&dir),
+            resume_session: Some("acp-sess-1".into()),
+        },
+    )
+    .await
+    else {
+        panic!("expected resumed AcpSpawned")
+    };
+    assert_eq!(resumed_ext.as_deref(), Some("acp-sess-1"));
+    let Op::AcpEvent {
+        event: Event::SessionState { state },
+        ..
+    } = op(&mut ws).await
+    else {
+        panic!("expected resumed SessionState")
+    };
+    assert_eq!(state.current_mode.as_deref(), Some("architect"));
+    assert_eq!(state.current_model.as_deref(), Some("beta-2"));
+    assert_eq!(state.thinking_level.as_deref(), Some("high"));
+
+    assert_eq!(
+        execute(
+            &mut ws,
+            Op::AcpPrompt {
+                session_id: resumed_sid,
+                blocks: vec![ContentBlock::Text {
+                    text: "status".into()
+                }],
+                delivery: PromptDelivery::Immediate,
+            }
+        )
+        .await,
+        Op::Ack
+    );
+    let mut status_text = String::new();
+    loop {
+        if let Op::AcpEvent { event, .. } = op(&mut ws).await {
+            match event {
+                Event::TextDelta { text } => status_text.push_str(&text),
+                Event::TurnCompleted { .. } => break,
+                Event::Error { message, .. } => panic!("{message}"),
+                _ => {}
+            }
+        }
+    }
+    let status: serde_json::Value = serde_json::from_str(&status_text).unwrap();
+    assert_eq!(status["resumed"], "acp-sess-1");
+    assert_eq!(
+        execute(
+            &mut ws,
+            Op::AcpClose {
+                session_id: resumed_sid
+            }
+        )
+        .await,
+        Op::Ack
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn pi_rpc_host_streaming_controls_diffs_ui_compact_cancel_and_resume() {
+    let dir = repo();
+    let exe = build_example("pi_rpc_probe");
+    let node = NodeHandle::new(config(&dir)).unwrap();
+    let (url, mut ws) = serve(node).await;
+    let agent = AgentDefinition {
+        driver: AgentDriver::PiRpc,
+        id: "pi-mock".into(),
+        label: "Pi Mock".into(),
+        command: exe,
+        args: vec!["--mode".into(), "rpc".into()],
+        env: Default::default(),
+    };
+    assert!(matches!(
+        execute(&mut ws, Op::LocalAgentUpsert { agent }).await,
+        Op::LocalConfigState { .. }
+    ));
+    assert!(matches!(op(&mut ws).await, Op::NodePresence { .. }));
+    let mut observer = connect_async(url).await.unwrap().0;
+
+    // 1. Spawn Pi RPC session and verify startup state discovery
+    let Op::AcpSpawned {
+        session_id,
+        driver,
+        external_session_id,
+    } = execute(
+        &mut ws,
+        Op::AcpSpawn {
+            agent: "pi-mock".into(),
+            cwd: root(&dir),
+            resume_session: None,
+        },
+    )
+    .await
+    else {
+        panic!("expected Pi AcpSpawned")
+    };
+    assert_eq!(driver, AgentDriver::PiRpc);
+    let saved_session_file = external_session_id.expect("missing pi sessionFile");
+    assert!(saved_session_file.ends_with(".pi-session-1.jsonl"));
+
+    let Op::AcpEvent {
+        event: Event::SessionState { state },
+        ..
+    } = op(&mut ws).await
+    else {
+        panic!("expected initial Pi SessionState")
+    };
+    assert_eq!(state.driver, AgentDriver::PiRpc);
+    assert_eq!(state.current_model.as_deref(), Some("claude-sonnet-4"));
+    assert_eq!(state.current_provider.as_deref(), Some("anthropic"));
+    assert_eq!(state.available_models.len(), 2);
+    assert_eq!(state.thinking_level.as_deref(), Some("medium"));
+    assert_eq!(
+        state.available_thinking_levels,
+        ["off", "minimal", "low", "medium", "high"]
+    );
+    assert_eq!(state.slash_commands.len(), 2);
+    assert_eq!(state.context_tokens, Some(12_000));
+    assert_eq!(state.context_window, Some(200_000));
+
+    // 2. Switch model (which refreshes available thinking levels) and switch thinking level
+    assert_eq!(
+        execute(
+            &mut ws,
+            Op::AcpSetModel {
+                session_id,
+                model_id: "gpt-5.4".into(),
+                provider: None,
+            }
+        )
+        .await,
+        Op::Ack
+    );
+    let Op::AcpEvent {
+        event: Event::SessionState { state },
+        ..
+    } = op(&mut ws).await
+    else {
+        panic!("expected SessionState after set_model")
+    };
+    assert_eq!(state.current_model.as_deref(), Some("gpt-5.4"));
+    assert_eq!(state.current_provider.as_deref(), Some("openai"));
+    assert!(state.available_thinking_levels.iter().any(|l| l == "xhigh"));
+
+    assert_eq!(
+        execute(
+            &mut ws,
+            Op::AcpSetThinking {
+                session_id,
+                level: "xhigh".into(),
+            }
+        )
+        .await,
+        Op::Ack
+    );
+    let Op::AcpEvent {
+        event: Event::SessionState { state },
+        ..
+    } = op(&mut ws).await
+    else {
+        panic!("expected SessionState after set_thinking")
+    };
+    assert_eq!(state.thinking_level.as_deref(), Some("xhigh"));
+
+    // 3. Prompt with text + image, U+2028/U+2029 preservation, live steer + follow_up,
+    //    extension_ui confirm + select round-trips, write diff, usage & stats refresh
+    assert_eq!(
+        execute(
+            &mut ws,
+            Op::AcpPrompt {
+                session_id,
+                blocks: vec![
+                    ContentBlock::Text {
+                        text: "full_run".into()
+                    },
+                    ContentBlock::Image {
+                        mime_type: "image/png".into(),
+                        data_base64: "iVBORw0KGgo=".into(),
+                    },
+                ],
+                delivery: PromptDelivery::Immediate,
+            }
+        )
+        .await,
+        Op::Ack
+    );
+
+    let mut thinking = String::new();
+    let mut text = String::new();
+    let mut saw_diff = false;
+    let mut saw_stats_refresh = false;
+    let mut permissions_answered = 0;
+    let mut sent_queue = false;
+    let final_usage = loop {
+        let Op::AcpEvent { event, .. } = op(&mut ws).await else {
+            panic!("expected AcpEvent during Pi run")
+        };
+        match event {
+            Event::ThinkingDelta { text: t, .. } => thinking.push_str(&t),
+            Event::TextDelta { text: t } => text.push_str(&t),
+            Event::PermissionRequired {
+                request_id,
+                options,
+                ..
+            } => {
+                if !sent_queue {
+                    sent_queue = true;
+                    // Send live steer & follow_up while streaming!
+                    send(
+                        &mut observer,
+                        Op::AcpPrompt {
+                            session_id,
+                            blocks: vec![ContentBlock::Text {
+                                text: "adjust-now".into(),
+                            }],
+                            delivery: PromptDelivery::Steer,
+                        },
+                    )
+                    .await;
+                    send(
+                        &mut observer,
+                        Op::AcpPrompt {
+                            session_id,
+                            blocks: vec![ContentBlock::Text {
+                                text: "check-after".into(),
+                            }],
+                            delivery: PromptDelivery::FollowUp,
+                        },
+                    )
+                    .await;
+                }
+                let chosen = options
+                    .iter()
+                    .find(|o| o.kind == PermissionKind::AllowOnce)
+                    .unwrap()
+                    .id
+                    .clone();
+                send(
+                    &mut observer,
+                    Op::AcpDecide {
+                        session_id,
+                        request_id,
+                        chosen_option_id: chosen,
+                    },
+                )
+                .await;
+                permissions_answered += 1;
+            }
+            Event::DiffGenerated {
+                call_id,
+                path,
+                unified_diff,
+            } => {
+                assert_eq!(call_id, "call-write-1");
+                assert!(path.ends_with("file.txt"));
+                assert!(unified_diff.contains("+pi-edited"));
+                saw_diff = true;
+            }
+            Event::SessionState { state } => {
+                if state.context_tokens == Some(28_000) {
+                    saw_stats_refresh = true;
+                }
+            }
+            Event::TurnCompleted { usage, stop_reason } => {
+                assert_eq!(stop_reason, "end_turn");
+                break usage;
+            }
+            Event::Error { message, .. } => panic!("Pi error: {message}"),
+            _ => {}
+        }
+    };
+    assert_eq!(thinking, "reasoning\u{2028}step\u{2029}1");
+    assert!(text.contains("images=1\u{2028}resumed=None\u{2029}msgs=false"));
+    assert!(text.contains("steer=Some(\"adjust-now\")"));
+    assert!(text.contains("follow=Some(\"check-after\")"));
+    assert!(text.contains("confirm=true"));
+    assert!(text.contains("select=Some(\"Proceed\")"));
+    assert_eq!(permissions_answered, 2);
+    assert!(saw_diff);
+    assert!(saw_stats_refresh);
+    let usage = final_usage.expect("missing TokenUsage");
+    assert_eq!(usage.input_tokens, 1200);
+    assert_eq!(usage.output_tokens, 340);
+    assert_eq!(usage.cache_read_input_tokens, 500);
+    assert_eq!(usage.cache_creation_input_tokens, 100);
+
+    // 4. Compact and verify refreshed context stats
+    assert_eq!(
+        execute(
+            &mut ws,
+            Op::AcpCompact {
+                session_id,
+                instructions: Some("summarize".into()),
+            }
+        )
+        .await,
+        Op::Ack
+    );
+    let Op::AcpEvent {
+        event: Event::SessionState { state },
+        ..
+    } = op(&mut ws).await
+    else {
+        panic!("expected SessionState after compact")
+    };
+    assert_eq!(state.context_tokens, Some(4_000));
+    assert_eq!(state.context_percent, Some(1.0));
+
+    // 5. Handled disposition completes immediately without agent_settled
+    assert_eq!(
+        execute(
+            &mut ws,
+            Op::AcpPrompt {
+                session_id,
+                blocks: vec![ContentBlock::Text {
+                    text: "/handled".into()
+                }],
+                delivery: PromptDelivery::Immediate,
+            }
+        )
+        .await,
+        Op::Ack
+    );
+    loop {
+        if let Op::AcpEvent {
+            event: Event::TurnCompleted { stop_reason, .. },
+            ..
+        } = op(&mut ws).await
+        {
+            assert_eq!(stop_reason, "handled");
+            break;
+        }
+    }
+
+    // 6. Cancel sends clear_queue + abort
+    assert_eq!(
+        execute(
+            &mut ws,
+            Op::AcpPrompt {
+                session_id,
+                blocks: vec![ContentBlock::Text {
+                    text: "wait_cancel".into()
+                }],
+                delivery: PromptDelivery::Immediate,
+            }
+        )
+        .await,
+        Op::Ack
+    );
+    loop {
+        if let Op::AcpEvent {
+            event: Event::TextDelta { .. },
+            ..
+        } = op(&mut ws).await
+        {
+            send(&mut observer, Op::AcpCancel { session_id }).await;
+            break;
+        }
+    }
+    loop {
+        if let Op::AcpEvent {
+            event: Event::TurnCompleted { stop_reason, .. },
+            ..
+        } = op(&mut ws).await
+        {
+            assert_eq!(stop_reason, "cancelled");
+            break;
+        }
+    }
+
+    assert_eq!(execute(&mut ws, Op::AcpClose { session_id }).await, Op::Ack);
+    loop {
+        if matches!(op(&mut ws).await, Op::AcpClosed { session_id: s, .. } if s == session_id) {
+            break;
+        }
+    }
+
+    // 7. Resume via --session and verify get_messages + get_state + external_session_id
+    let Op::AcpSpawned {
+        session_id: resumed_sid,
+        driver,
+        external_session_id,
+    } = execute(
+        &mut ws,
+        Op::AcpSpawn {
+            agent: "pi-mock".into(),
+            cwd: root(&dir),
+            resume_session: Some(saved_session_file.clone()),
+        },
+    )
+    .await
+    else {
+        panic!("expected resumed Pi AcpSpawned")
+    };
+    assert_eq!(driver, AgentDriver::PiRpc);
+    assert_eq!(
+        external_session_id.as_deref(),
+        Some(saved_session_file.as_str())
+    );
+    assert!(matches!(
+        op(&mut ws).await,
+        Op::AcpEvent {
+            event: Event::SessionState { .. },
+            ..
+        }
+    ));
+    assert_eq!(
+        execute(
+            &mut ws,
+            Op::AcpPrompt {
+                session_id: resumed_sid,
+                blocks: vec![ContentBlock::Text {
+                    text: "ping".into()
+                }],
+                delivery: PromptDelivery::Immediate,
+            }
+        )
+        .await,
+        Op::Ack
+    );
+    let mut resumed_text = String::new();
+    loop {
+        if let Op::AcpEvent { event, .. } = op(&mut ws).await {
+            match event {
+                Event::TextDelta { text } => resumed_text.push_str(&text),
+                Event::TurnCompleted { .. } => break,
+                Event::Error { message, .. } => panic!("{message}"),
+                _ => {}
+            }
+        }
+    }
+    assert!(resumed_text.contains(&saved_session_file));
+    assert!(resumed_text.contains("msgs=true"));
+    assert_eq!(
+        execute(
+            &mut ws,
+            Op::AcpClose {
+                session_id: resumed_sid
+            }
+        )
+        .await,
+        Op::Ack
+    );
+}
+
+#[tokio::test]
+async fn local_studio_session_transcript_crud_and_summary_isolation() {
+    let dir = tempdir().unwrap();
+    let paths = ConfigPaths::resolve(Some(dir.path().to_path_buf())).unwrap();
+    let cfg = paths.load_or_init().unwrap();
+    let node = NodeHandle::new(cfg).unwrap();
+    let (_, mut ws) = serve(node.clone()).await;
+
+    let record = StudioSessionRecord {
+        id: "studio-sess-1".into(),
+        node_id: "local".into(),
+        cwd: root(&dir),
+        worktree_path: None,
+        agent_or_program: "pi".into(),
+        kind: StudioKind::Acp,
+        driver: Some(AgentDriver::PiRpc),
+        external_session_id: Some("/tmp/pi-1.jsonl".into()),
+        parent_id: None,
+        recipe_id: None,
+        title: "Refactor engine".into(),
+        renamed: true,
+        created_at_ms: 1000,
+        updated_at_ms: 2000,
+        closed_reason: None,
+        turns: vec![SavedStudioTurn {
+            prompt: "Add pi driver".into(),
+            attachments: vec![SavedAttachment {
+                name: "diagram.png".into(),
+                mime_type: Some("image/png".into()),
+                size_bytes: Some(1024),
+            }],
+            thinking: "Plan carefully".into(),
+            text: "Done!".into(),
+            tools: vec![SavedTool {
+                call_id: "c1".into(),
+                name: "write".into(),
+                title: Some("Write file".into()),
+                status: ToolStatus::Completed,
+                output_preview: Some("ok".into()),
+                locations: vec![FileLocation {
+                    path: "src/lib.rs".into(),
+                    line: Some(10),
+                    column: None,
+                }],
+            }],
+            diffs: vec![SavedDiff {
+                call_id: "c1".into(),
+                path: "src/lib.rs".into(),
+                unified_diff: "+new\n".into(),
+            }],
+            permissions: vec![SavedPermission {
+                request_id: "p1".into(),
+                title: "Write file".into(),
+                detail: Some("src/lib.rs".into()),
+                chosen_option_id: "once".into(),
+                decided_by: "local".into(),
+            }],
+            usage: Some(TokenUsage {
+                input_tokens: 100,
+                output_tokens: 50,
+                ..Default::default()
+            }),
+            stop_reason: Some("end_turn".into()),
+            model: Some("gpt-5.4".into()),
+            cost_usd: Some(0.03),
+            context_tokens: Some(4000),
+            context_window: Some(400000),
+            duration_ms: Some(850),
+        }],
+    };
+
+    assert_eq!(
+        execute(
+            &mut ws,
+            Op::LocalStudioSessionUpsert {
+                session: record.clone()
+            }
+        )
+        .await,
+        Op::Ack
+    );
+
+    // Hub origin must be rejected for local studio history
+    assert!(matches!(
+        node.request(Origin::Hub, frame(Op::LocalStudioSessionsList)).await,
+        Packet::Control(f) if matches!(f.payload, Op::Error { .. })
+    ));
+
+    // Listing returns lightweight summaries WITHOUT turns
+    let Op::LocalStudioSessions { sessions } = execute(&mut ws, Op::LocalStudioSessionsList).await
+    else {
+        panic!("expected LocalStudioSessions")
+    };
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].id, "studio-sess-1");
+    assert_eq!(sessions[0].title, "Refactor engine");
+    assert!(sessions[0].turns.is_empty());
+
+    // Get returns the full record including turns, diffs, tools, permissions
+    let Op::LocalStudioSession { session } = execute(
+        &mut ws,
+        Op::LocalStudioSessionGet {
+            id: "studio-sess-1".into(),
+        },
+    )
+    .await
+    else {
+        panic!("expected LocalStudioSession")
+    };
+    assert_eq!(session, record);
+
+    // Path traversal ID is rejected
+    assert!(matches!(
+        execute(
+            &mut ws,
+            Op::LocalStudioSessionGet {
+                id: "../node".into()
+            }
+        )
+        .await,
+        Op::Error { .. }
+    ));
+
+    // Delete removes the session
+    assert_eq!(
+        execute(
+            &mut ws,
+            Op::LocalStudioSessionDelete {
+                id: "studio-sess-1".into()
+            }
+        )
+        .await,
+        Op::Ack
+    );
+    let Op::LocalStudioSessions { sessions } = execute(&mut ws, Op::LocalStudioSessionsList).await
+    else {
+        panic!()
+    };
+    assert!(sessions.is_empty());
 }
