@@ -43,7 +43,9 @@ impl Agent for Probe {
         )))
         .await?;
         send(SessionUpdate::AgentMessageChunk(ContentChunk::new(
-            "editing".into(),
+            std::env::var("NEGIKO_PROBE_MESSAGE")
+                .unwrap_or_else(|_| "editing".into())
+                .into(),
         )))
         .await?;
         let call = ToolCall::new("edit-1", "Edit file")

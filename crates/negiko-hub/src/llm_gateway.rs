@@ -77,15 +77,7 @@ impl Turn {
 }
 
 pub fn start(app: &App, peer: &Peer, f: ControlFrame) {
-    let ControlOp::BotTurnStart {
-        thread_id,
-        provider_id,
-        model,
-        messages,
-        max_output_tokens,
-        parse_think_tags,
-    } = f.payload
-    else {
+    let ControlOp::BotTurnStart { thread_id, .. } = f.payload else {
         return;
     };
     let turn = Turn {
@@ -104,16 +96,7 @@ pub fn start(app: &App, peer: &Peer, f: ControlFrame) {
     }
     let hub = app.clone();
     app.tasks.spawn(async move {
-        let result = run(
-            &hub,
-            &turn,
-            &provider_id,
-            &model,
-            messages,
-            max_output_tokens,
-            parse_think_tags,
-        )
-        .await;
+        let result = run(&hub, &turn, f.payload).await;
         hub.turns.active.lock().unwrap().remove(&key);
         match result {
             Ok(Some(message)) => {
@@ -174,15 +157,23 @@ fn http_error(
     }
 }
 
-async fn run(
-    app: &App,
-    turn: &Turn,
-    provider_id: &str,
-    model: &str,
-    messages: Vec<CanonicalMessage>,
-    mut limit: Option<u32>,
-    parse_think_tags: bool,
-) -> Result<Option<Message>> {
+async fn run(app: &App, turn: &Turn, payload: ControlOp) -> Result<Option<Message>> {
+    let ControlOp::BotTurnStart {
+        provider_id,
+        model,
+        messages,
+        max_output_tokens: mut limit,
+        parse_think_tags,
+        system_prompt,
+        temperature,
+        reasoning_effort,
+        thinking_budget_tokens,
+        ..
+    } = payload
+    else {
+        return Err(INVALID);
+    };
+    let (provider_id, model) = (provider_id.as_str(), model.as_str());
     let uid = &turn.peer.uid;
     let provider = providers::resolve(app, uid, provider_id).await?;
     if messages.is_empty()
@@ -233,6 +224,10 @@ async fn run(
     let mut request = LlmRequest::new(model, &thread);
     request.max_output_tokens = limit;
     request.parse_think_tags = parse_think_tags;
+    request.system_prompt = system_prompt;
+    request.temperature = temperature;
+    request.reasoning_effort = reasoning_effort;
+    request.thinking_budget_tokens = thinking_budget_tokens;
     let key = provider.api_key.as_deref().ok_or(INTERNAL)?;
     let stream = tokio::select! {
         biased;
@@ -246,7 +241,12 @@ async fn run(
             Err(_) => return Err(UPSTREAM),
         },
     };
-    let mut estimate = estimate_tokens(&thread.messages);
+    // A transient instruction is billed input even though it is never persisted.
+    let mut estimate = estimate_tokens(&thread.messages)
+        + request
+            .system_prompt
+            .as_ref()
+            .map_or(0, |p| p.len().div_ceil(4) as u64);
     let result = stream_events(turn, stream, model, &mut estimate).await;
     let mut tx = app.db.begin().await?;
     if let Some((_, day)) = &budget {

@@ -25,7 +25,7 @@ fn flush(input: &mut Vec<Value>, role: Role, parts: &mut Vec<Value>) {
 
 pub(crate) fn body(req: &LlmRequest<'_>) -> Value {
     let mut input = Vec::new();
-    let mut system = Vec::new();
+    let mut system: Vec<_> = req.instruction().into_iter().collect();
     let messages = &req.thread.messages;
     let from = req
         .previous_response_id
@@ -90,6 +90,8 @@ pub(crate) fn body(req: &LlmRequest<'_>) -> Value {
     }
     if let Some(reasoning) = &req.reasoning {
         body["reasoning"] = reasoning.clone();
+    } else if let Some(effort) = &req.reasoning_effort {
+        body["reasoning"] = json!({"effort":effort,"summary":"auto"});
     }
     if !req.tools.is_empty() {
         body["tools"] = Value::Array(

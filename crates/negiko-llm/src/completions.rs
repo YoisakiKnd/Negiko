@@ -37,6 +37,9 @@ impl Message {
 
 pub(crate) fn body(req: &LlmRequest<'_>) -> Value {
     let mut messages = Vec::new();
+    if let Some(prompt) = req.instruction() {
+        messages.push(json!({"role":Role::System,"content":prompt}));
+    }
     let mut current = Message::default();
     for message in &req.thread.messages {
         let mut first = true;
@@ -95,6 +98,9 @@ pub(crate) fn body(req: &LlmRequest<'_>) -> Value {
         "model": req.model, "messages": messages,
         "stream": true, "stream_options": {"include_usage": true}
     });
+    if let Some(effort) = &req.reasoning_effort {
+        body["reasoning_effort"] = json!(effort);
+    }
     if let Some(limit) = req.max_output_tokens {
         body["max_completion_tokens"] = limit.into();
     }

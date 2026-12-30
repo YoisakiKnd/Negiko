@@ -5,6 +5,8 @@
     "windows": true,
     "application": true,
     "clipboard": true,
+    "picker": true,
+    "homeDir": true,
     "network": {
       "hosts": ["127.0.0.1", "localhost", "::1", "[::1]"],
       "http": [{"host": "*", "schemes": ["https", "wss", "http", "ws"], "pathPrefix": "/api/v1"}]

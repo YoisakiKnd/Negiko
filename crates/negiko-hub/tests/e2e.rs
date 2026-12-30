@@ -64,6 +64,14 @@ async fn mock(cancelled: CancellationToken) -> String {
                 Body::from(error.to_string()),
             );
         }
+        if last["content"] == "tuned question" {
+            assert_eq!(
+                body["messages"][0],
+                json!({"role":"system","content":"private instruction"})
+            );
+            assert_eq!(body["temperature"], 0.25);
+            assert_eq!(body["reasoning_effort"], "medium");
+        }
         if last["content"] == "follow-up" {
             assert_eq!(body["messages"][1]["content"], "hello!");
         }
@@ -83,7 +91,27 @@ async fn mock(cancelled: CancellationToken) -> String {
             Body::from_stream(events),
         )
     };
-    let app = Router::new().route("/v1/chat/completions", post(handler));
+    let app = Router::new()
+        .route("/v1/chat/completions", post(handler))
+        .route(
+            "/v1/models",
+            axum::routing::get(|headers: HeaderMap| async move {
+                let name = match headers["authorization"].to_str().unwrap() {
+                    "Bearer secret-personal" => "personal",
+                    "Bearer secret-shared" => "shared",
+                    "Bearer unsaved" => "draft",
+                    _ => panic!("wrong credentials"),
+                };
+                assert_eq!(headers["x-private"], "secret-header");
+                Json(json!({"data":[{"id":name}]}))
+            }),
+        )
+        .route(
+            "/fail/models",
+            axum::routing::get(|| async {
+                (StatusCode::UNAUTHORIZED, "secret-personal secret-header")
+            }),
+        );
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     format!("http://{addr}/v1")
 }
@@ -454,6 +482,13 @@ async fn bidirectional_relay_blocks_cross_tenant_control_and_raw_stdin() {
     )
     .await;
     assert_eq!(recv(&mut b, "error").await["code"], "forbidden_node");
+    for op in [
+        json!({"op":"local.config_get"}),
+        json!({"op":"local.agent_remove","agent_id":"codex"}),
+    ] {
+        send(&mut b, Some(nid), op).await;
+        assert_eq!(recv(&mut b, "error").await["code"], "forbidden_node");
+    }
     let input = binary(FrameKind::PtyStdin, pty);
     b.send(input.clone()).await.unwrap();
     assert_eq!(recv(&mut b, "error").await["code"], "forbidden_session");
@@ -687,7 +722,7 @@ async fn streaming_history_tenant_scoping_and_shared_quota() {
     let created = json_response(h.post(&h.a, "threads").json(&json!({"title":"Title"}))).await;
     let thread = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
     let path = format!("threads/{thread}");
-    start(&mut a, thread, "shared", "question").await;
+    send(&mut a,None,json!({"op":"bot.turn_start","thread_id":thread,"provider_id":"shared","model":"model","temperature":0.25,"reasoning_effort":"medium","system_prompt":"private instruction","messages":[{"role":"user","id":Uuid::new_v4(),"created_at_ms":123,"blocks":[{"type":"text","text":"tuned question"}]}]})).await;
     completed(&mut a, thread).await;
     let saved: CanonicalThread =
         serde_json::from_value(json_response(h.get(&h.a, &path)).await).unwrap();
@@ -843,4 +878,99 @@ fn production_requires_master_key() {
         .unwrap();
     assert!(!result.status.success());
     assert!(String::from_utf8_lossy(&result.stderr).contains("NEGIKO_MASTER_KEY"));
+}
+
+#[tokio::test]
+async fn scoped_provider_edits_reuse_ciphertext_and_probe_without_leaking_secrets() {
+    let h = TestHub::new().await;
+    h.personal().await;
+    let probe = "providers/probe";
+    let malformed = h
+        .post(&h.b, probe)
+        .json(&json!({"protocol":"secret-accidentally-in-wrong-field"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(malformed.status(), StatusCode::BAD_REQUEST);
+    assert!(!malformed.text().await.unwrap().contains("secret-"));
+    let secrets = |id: &'static str| {
+        sqlx::query_as::<_, (Vec<u8>, Vec<u8>)>(
+            "SELECT encrypted_api_key,extra_headers_json FROM providers WHERE id=?",
+        )
+        .bind(id)
+        .fetch_one(&h.db)
+    };
+    for (id, path, user) in [
+        ("personal", "providers/personal", &h.b),
+        ("shared", "admin/providers/shared", &h.a),
+    ] {
+        let before = secrets(id).await.unwrap();
+        let mut edit = h.provider(id);
+        let obj = edit.as_object_mut().unwrap();
+        obj.remove("id");
+        obj.remove("extra_headers");
+        obj.remove("api_key");
+        edit["name"] = json!("Changed");
+        let updated = json_response(
+            h.http
+                .put(h.url(&format!("{path}/{id}")))
+                .bearer_auth(user)
+                .json(&edit),
+        )
+        .await;
+        assert_eq!(updated["provider_id"], id);
+        assert_eq!(updated["display_name"], "Changed");
+        assert!(!updated.to_string().contains("secret-"));
+        assert_eq!(before, secrets(id).await.unwrap());
+        edit["id"] = json!(id);
+        edit["api_key"] = json!("");
+        json_response(h.post(user, path).json(&edit)).await;
+        assert_eq!(before, secrets(id).await.unwrap());
+        let found = json_response(h.post(&h.b, probe).json(&json!({"provider_id":id}))).await;
+        assert_eq!(found["models"][0]["id"], id);
+        assert!(!found.to_string().contains("secret-"));
+    }
+    status(
+        h.http.post(h.url(probe)).json(&json!({})),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    status(
+        h.post(&h.a, probe).json(&json!({"provider_id":"personal"})),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    status(
+        h.post(&h.b, probe)
+            .json(&json!({"provider_id":"shared","base_url":h.upstream})),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    status(
+        h.http
+            .put(h.url("providers/personal/personal"))
+            .bearer_auth(&h.a)
+            .json(&h.provider("personal")),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    let draft = json!({"base_url":h.upstream,"protocol":"openai_responses","api_key":"unsaved","extra_headers":{"x-private":"secret-header"}});
+    assert_eq!(
+        json_response(h.post(&h.b, probe).json(&draft)).await["models"][0]["id"],
+        "draft"
+    );
+    let failed = h
+        .post(&h.b, probe)
+        .json(&json!({"provider_id":"personal","base_url":h.upstream.replace("/v1","/fail")}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(failed.status(), StatusCode::BAD_GATEWAY);
+    assert!(!failed.text().await.unwrap().contains("secret-"));
+    assert_eq!(
+        json_response(h.post(&h.b, probe).json(&json!({"provider_id":"personal"}))).await["models"]
+            [0]["id"],
+        "personal"
+    );
+    h.server.shutdown().await.unwrap();
 }

@@ -23,7 +23,7 @@ pub fn routes() -> Router<App> {
 pub struct User {
     pub id: String,
     username: String,
-    role: String,
+    pub(crate) role: String,
     daily_token_quota: Option<i64>,
 }
 

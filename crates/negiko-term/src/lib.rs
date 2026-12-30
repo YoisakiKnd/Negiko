@@ -32,6 +32,8 @@ pub struct ScreenState {
     parser: Parser<Title>,
     dirty: BTreeSet<u16>,
     baseline: Vec<Cell>,
+    scrollback_max: usize,
+    zoom: f32,
 }
 
 fn validate(rows: u16, cols: u16) -> Result<(), ScreenError> {
@@ -54,13 +56,21 @@ impl ScreenState {
             parser: Parser::new_with_callbacks(rows, cols, HISTORY, Title::default()),
             dirty: (0..rows).collect(),
             baseline: Vec::new(),
+            scrollback_max: 0,
+            zoom: 1.,
         })
     }
     pub fn size(&self) -> (u16, u16) {
         self.parser.screen().size()
     }
     pub fn cell(&self, row: u16, col: u16) -> Option<&Cell> {
-        self.parser.screen().cell(row, col)
+        // History rows keep their original width when the live screen grows.
+        static BLANK: std::sync::LazyLock<Cell> =
+            std::sync::LazyLock::new(|| Parser::new(1, 1, 0).screen().cell(0, 0).unwrap().clone());
+        self.parser.screen().cell(row, col).or_else(|| {
+            let (rows, cols) = self.size();
+            (row < rows && col < cols).then_some(&*BLANK)
+        })
     }
     pub fn contents(&self) -> String {
         self.parser.screen().contents()
@@ -72,42 +82,89 @@ impl ScreenState {
         self.parser.screen().cursor_position()
     }
     pub fn cursor_visible(&self) -> bool {
-        !self.parser.screen().hide_cursor()
+        self.scrollback_offset() == 0 && !self.parser.screen().hide_cursor()
+    }
+    pub fn scrollback_offset(&self) -> usize {
+        self.parser.screen().scrollback()
+    }
+    pub fn scrollback_max(&self) -> usize {
+        self.scrollback_max
+    }
+    pub fn set_scrollback(&mut self, offset: usize) {
+        let old = self.scrollback_offset();
+        self.parser.screen_mut().set_scrollback(offset);
+        if self.scrollback_offset() != old {
+            self.dirty.extend(0..self.size().0);
+        }
+    }
+    /// Positive deltas move toward older rows. Zero offset follows the live tail.
+    pub fn scroll_by(&mut self, delta: i32) {
+        self.set_scrollback(
+            self.scrollback_offset()
+                .saturating_add_signed(delta as isize),
+        )
+    }
+    pub fn zoom(&self) -> f32 {
+        self.zoom
+    }
+    pub fn set_zoom(&mut self, zoom: f32) {
+        let zoom = if zoom.is_nan() {
+            1.
+        } else {
+            zoom.clamp(0.70, 2.20)
+        };
+        if self.zoom != zoom {
+            self.zoom = zoom;
+            self.dirty.extend(0..self.size().0);
+        }
+    }
+    pub fn clear(&mut self) {
+        let (rows, cols) = self.size();
+        self.parser = Parser::new_with_callbacks(rows, cols, HISTORY, Title::default());
+        self.scrollback_max = 0;
+        self.dirty.extend(0..rows);
+        self.baseline.clear();
     }
     pub fn dirty_rows(&self) -> &BTreeSet<u16> {
         &self.dirty
     }
     pub fn clear_dirty(&mut self) {
         let (_, cols) = self.size();
-        let screen = self.parser.screen();
         for row in std::mem::take(&mut self.dirty) {
             for col in 0..cols {
                 let index = usize::from(row) * usize::from(cols) + usize::from(col);
-                let cell = screen
+                let cell = self
                     .cell(row, col)
-                    .expect("grid coordinates are in bounds");
+                    .expect("grid coordinates are in bounds")
+                    .clone();
                 if index == self.baseline.len() {
-                    self.baseline.push(cell.clone());
+                    self.baseline.push(cell);
                 } else {
-                    self.baseline[index].clone_from(cell);
+                    self.baseline[index] = cell;
                 }
             }
         }
     }
     pub fn process(&mut self, bytes: &[u8]) {
         let before = (self.cursor_position(), self.cursor_visible());
+        // vt100 automatically advances a nonzero offset as lines enter history,
+        // even at capacity. Query the clamped maximum in O(1), without cloning it.
         self.parser.process(bytes);
+        let screen = self.parser.screen_mut();
+        let offset = screen.scrollback();
+        screen.set_scrollback(HISTORY);
+        self.scrollback_max = screen.scrollback();
+        screen.set_scrollback(offset);
         let after = (self.cursor_position(), self.cursor_visible());
         if before != after {
             self.dirty.extend([before.0.0, after.0.0]);
         }
         let (rows, cols) = self.size();
-        let screen = self.parser.screen();
         for row in 0..rows {
             if !self.dirty.contains(&row)
                 && (0..cols).any(|col| {
                     let index = usize::from(row) * usize::from(cols) + usize::from(col);
-                    screen.cell(row, col) != self.baseline.get(index)
+                    self.cell(row, col) != self.baseline.get(index)
                 })
             {
                 self.dirty.insert(row);
@@ -194,7 +251,15 @@ impl ScreenState {
         out.extend(cols.to_le_bytes());
         out.extend((self.title().len() as u32).to_le_bytes());
         out.extend(self.title().as_bytes());
-        let screen = self.parser.screen();
+        // Snapshot the PTY tail, not a client's historical viewport.
+        let mut live;
+        let screen = if self.scrollback_offset() == 0 {
+            self.parser.screen()
+        } else {
+            live = self.parser.screen().clone();
+            live.set_scrollback(0);
+            &live
+        };
         let mut repaint = Vec::new();
         for line in self.recent_scrollback() {
             repaint.extend(line.as_bytes());
@@ -253,6 +318,51 @@ impl ScreenSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn anchored_history_dirty_rows_resize_snapshot_and_clear() {
+        let mut s = ScreenState::new(3, 6).unwrap();
+        s.process(b"one\r\ntwo\r\nthree\r\nfour\r\nfive");
+        assert_eq!(s.scrollback_max(), 2);
+        s.clear_dirty();
+        s.scroll_by(1);
+        assert_eq!(s.scrollback_offset(), 1);
+        assert_eq!(s.dirty_rows().len(), 3);
+        assert!(!s.cursor_visible());
+        assert_eq!(s.cell(0, 0).unwrap().contents(), "t");
+        assert_eq!(s.extract_selection(0, 0, 0, 5), "two");
+        s.clear_dirty();
+        let old = s.contents();
+        s.process(b"\r\nsix");
+        assert_eq!(s.scrollback_offset(), 2);
+        assert_eq!(s.contents(), old);
+        let snapshot = ScreenSnapshot::decode(&s.encode_snapshot()).unwrap();
+        assert!(snapshot.contents().ends_with("six"));
+        s.set_scrollback(usize::MAX);
+        assert_eq!(s.scrollback_offset(), 3);
+        assert!(s.contents().starts_with("one"));
+        s.resize(3, 12).unwrap();
+        s.clear_dirty();
+        assert_eq!(s.cell(0, 11).unwrap().contents(), "");
+        s.scroll_by(i32::MIN);
+        assert!(s.cursor_visible());
+        assert!(s.contents().ends_with("six"));
+        s.process(&b"x\r\n".repeat(5010));
+        assert_eq!(s.scrollback_max(), 5000);
+        s.scroll_by(4999);
+        s.process(b"y\r\n");
+        assert_eq!(s.scrollback_offset(), 5000);
+        s.set_zoom(9.);
+        assert_eq!(s.zoom(), 2.2);
+        s.set_zoom(0.);
+        assert_eq!(s.zoom(), 0.7);
+        s.clear();
+        assert_eq!(s.scrollback_max(), 0);
+        assert_eq!(s.scrollback_offset(), 0);
+        assert_eq!(s.contents(), "");
+        assert_eq!(s.zoom(), 0.7);
+        assert_eq!(s.dirty_rows().len(), 3);
+    }
+
     #[test]
     fn style_wide_selection_and_dirty_rows() {
         let mut s = ScreenState::new(4, 16).unwrap();

@@ -60,6 +60,13 @@ fn private_provider_crud_is_atomic_shared_and_persistent() {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o077, 0);
     }
+    for key in [None, Some(String::new())] {
+        let mut edit = p.clone();
+        edit.api_key = key;
+        edit.extra_headers.clear();
+        other.upsert_local_provider(edit).unwrap();
+        assert_eq!(paths.load().unwrap().providers, [p.clone()]);
+    }
     p.display_name = "renamed".into();
     p.api_key = Some("rotated".into());
     other.upsert_local_provider(p.clone()).unwrap();

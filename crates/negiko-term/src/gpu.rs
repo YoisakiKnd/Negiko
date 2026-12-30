@@ -52,12 +52,17 @@ fn rgb(color: Color, default: Rgb) -> Rgb {
 
 pub type Position = (u16, u16);
 pub type Selection = (Position, Position);
+pub fn cell_metrics(screen: &ScreenState) -> [f32; 2] {
+    [CELL_WIDTH * screen.zoom(), CELL_HEIGHT * screen.zoom()]
+}
+
 /// Hit testing and drawing use the same metrics, regardless of display scale.
 pub fn cell_at(screen: &ScreenState, x: f32, y: f32) -> Position {
     let (rows, cols) = screen.size();
+    let [w, h] = cell_metrics(screen);
     (
-        ((y / CELL_HEIGHT) as u16).min(rows - 1),
-        ((x / CELL_WIDTH) as u16).min(cols - 1),
+        ((y / h) as u16).min(rows - 1),
+        ((x / w) as u16).min(cols - 1),
     )
 }
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -253,7 +258,9 @@ impl Renderer {
             mapped_at_creation: false,
         })
     }
-    pub fn update(&mut self, screen: &mut ScreenState, view: Viewport) {
+    pub fn update(&mut self, screen: &mut ScreenState, mut view: Viewport) {
+        // Glyphon rasterizes from these same physical quad dimensions.
+        view.scale *= screen.zoom();
         let all =
             self.last.replace(view) != Some(view) || self.lines.len() != screen.size().0 as usize;
         self.lines

@@ -106,12 +106,13 @@ async fn run() {
         node_name: "workstation".into(),
         security_mode: SecurityMode::FullTrust,
         allowed_roots: vec![workspace],
-        ..Default::default()
+        ..paths.load_or_init().unwrap()
     })
     .unwrap();
     let bridge = node.clone();
     let task = tokio::spawn(async move { bridge.connect_hub(creds).await });
     presence(&mut web, &nid, true).await;
+    live_catalog(&mut web, &nid, &paths, &cwd).await;
     send(&mut web, &nid, "latency", Op::NodePing { timestamp_ms: 42 }).await;
     let pong = control(&mut web).await;
     assert_eq!(pong.id, "latency");
@@ -201,4 +202,98 @@ async fn run() {
     web.close(None).await.unwrap();
     drop(node);
     hub.shutdown().await.unwrap();
+}
+
+async fn live_catalog(web: &mut Socket, nid: &str, paths: &ConfigPaths, cwd: &str) {
+    use negiko_protocol::{AgentDefinition, RecipeDefinition};
+    let agent = AgentDefinition {
+        id: "probe".into(),
+        label: "Probe".into(),
+        command: "/bin/true".into(),
+        args: vec![],
+        env: [("TEST_VAR".into(), "not-in-presence".into())].into(),
+    };
+    let recipe = RecipeDefinition {
+        id: "echo".into(),
+        label: "Echo".into(),
+        command: "/bin/echo".into(),
+        args: vec!["from-config".into()],
+        run_in_pty: false,
+    };
+    for (edit, has_agent, has_recipe) in [
+        (
+            Op::LocalAgentUpsert {
+                agent: agent.clone(),
+            },
+            true,
+            false,
+        ),
+        (
+            Op::LocalRecipeUpsert {
+                recipe: recipe.clone(),
+            },
+            true,
+            true,
+        ),
+        (
+            Op::LocalAgentRemove {
+                agent_id: agent.id.clone(),
+            },
+            false,
+            true,
+        ),
+        (
+            Op::LocalRecipeRemove {
+                recipe_id: recipe.id.clone(),
+            },
+            false,
+            false,
+        ),
+    ] {
+        send(web, nid, "edit", edit).await;
+        let reply = control(web).await;
+        assert_eq!(reply.id, "edit");
+        assert_eq!(reply.target_node_id.as_deref(), Some(nid));
+        let Op::LocalConfigState {
+            agents, recipes, ..
+        } = &reply.payload
+        else {
+            panic!("{reply:?}")
+        };
+        assert_eq!(agents.contains(&agent), has_agent);
+        assert_eq!(recipes.contains(&recipe), has_recipe);
+        let Op::NodePresence { nodes } = control(web).await.payload else {
+            panic!("missing presence")
+        };
+        assert_eq!(nodes[0].node_id, nid);
+        assert_eq!(nodes[0].agents.contains(&agent.id), has_agent);
+        assert_eq!(nodes[0].recipes.contains(&recipe.id), has_recipe);
+        let disk = paths.load().unwrap();
+        assert_eq!(disk.acp_agents.contains_key("probe"), has_agent);
+        assert_eq!(disk.recipes.contains(&recipe), has_recipe);
+        if has_agent {
+            assert_eq!(disk.acp_agents["probe"].env, agent.env);
+        }
+        send(web, nid, "get", Op::LocalConfigGet).await;
+        assert_eq!(control(web).await.payload, reply.payload);
+        if has_agent && has_recipe {
+            send(
+                web,
+                nid,
+                "run",
+                Op::LocalRunRecipe {
+                    recipe_id: "echo".into(),
+                    cwd: cwd.into(),
+                },
+            )
+            .await;
+            assert!(matches!(
+                control(web).await.payload,
+                Op::LocalRecipeStarted { .. }
+            ));
+            assert!(
+                matches!(control(web).await.payload,Op::LocalRecipeFinished{output,..} if output.trim()=="from-config")
+            );
+        }
+    }
 }

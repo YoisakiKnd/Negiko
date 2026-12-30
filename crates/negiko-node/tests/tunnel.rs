@@ -127,6 +127,14 @@ async fn pairing_reverse_bridge_reconnect_heartbeat_and_remote_operations() {
             assert!(agents.contains(&"codex".into()));
             assert!(recipes.is_empty());
             assert_eq!(allowed_roots, std::slice::from_ref(&root));
+            if attempt == 1 {
+                let edit = Op::LocalAgentRemove {
+                    agent_id: "codex".into(),
+                };
+                assert!(
+                    matches!(node.request(Origin::Local,frame(edit)).await,Packet::Control(f) if matches!(f.payload,Op::LocalConfigState{..}))
+                );
+            }
             ws.send(wire(Op::NodeWelcome {
                 node_id,
                 version,
@@ -138,6 +146,11 @@ async fn pairing_reverse_bridge_reconnect_heartbeat_and_remote_operations() {
                 ws.close(None).await.unwrap();
                 continue;
             }
+            let Op::NodePresence { nodes } = next(&mut ws).await else {
+                panic!("lost catalog edit during handshake")
+            };
+            assert_eq!(nodes[0].node_id, "paired");
+            assert!(!nodes[0].agents.contains(&"codex".into()));
             let Op::NodePing { timestamp_ms } = next(&mut ws).await else {
                 panic!("no ping")
             };
@@ -251,6 +264,10 @@ x-project="negiko"
         }],
         max_output_tokens: Some(128),
         parse_think_tags: true,
+        system_prompt: Some("temporary".into()),
+        temperature: Some(0.5),
+        reasoning_effort: Some("low".into()),
+        thinking_budget_tokens: None,
     };
     let mut events = node.subscribe();
     assert!(
@@ -261,7 +278,10 @@ x-project="negiko"
     );
     let (mut sock, headers, body) =
         http(server.accept().await.unwrap().0, "/v1/chat/completions").await;
-    assert_eq!(body["messages"][0]["content"], "hey");
+    assert_eq!(body["messages"][0]["content"], "temporary");
+    assert_eq!(body["messages"][1]["content"], "hey");
+    assert_eq!(body["reasoning_effort"], "low");
+    assert_eq!(body["temperature"], 0.5);
     assert_eq!(body["max_completion_tokens"], 128);
     assert_eq!(headers["x-project"], "negiko");
     assert_eq!(headers["authorization"], "Bearer private");

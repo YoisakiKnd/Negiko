@@ -572,3 +572,132 @@ async fn first_tool_fragment_is_observable_before_the_server_sends_done() {
     .await
     .expect("driver buffered until connection close");
 }
+
+#[tokio::test]
+async fn transient_generation_options_reach_each_wire_protocol() {
+    let t = thread();
+    let original = t.clone();
+    let mut req = LlmRequest::new("m", &t);
+    req.system_prompt = Some("Only now".into());
+    req.temperature = Some(0.7);
+    req.reasoning_effort = Some("high".into());
+    async fn body(protocol: WireProtocol, req: &LlmRequest<'_>) -> Value {
+        exchange(protocol, Bearer, req, "200 OK", "data: [DONE]\n\n", 16)
+            .await
+            .0
+            .body
+    }
+    let r = body(OpenAiResponses, &req).await;
+    assert_eq!(r["instructions"], "Only now\nBe concise");
+    assert_eq!(r["temperature"], 0.7);
+    assert_eq!(r["reasoning"], json!({"effort":"high","summary":"auto"}));
+    req.reasoning = Some(json!({"effort":"low"}));
+    assert_eq!(
+        body(OpenAiResponses, &req).await["reasoning"],
+        json!({"effort":"low"})
+    );
+    let c = body(OpenAiCompletions, &req).await;
+    assert_eq!(
+        c["messages"][0],
+        json!({"role":"system","content":"Only now"})
+    );
+    assert_eq!(c["messages"][1]["content"], "Be concise");
+    assert_eq!(c["temperature"], 0.7);
+    assert_eq!(c["reasoning_effort"], "high");
+    for (effort, budget) in [("low", 2048), ("medium", 8192), ("high", 16384)] {
+        req.reasoning_effort = Some(effort.into());
+        let a = body(AnthropicMessages, &req).await;
+        assert_eq!(a["system"][0]["text"], "Only now");
+        assert!(a.get("temperature").is_none());
+        assert_eq!(
+            a["thinking"],
+            json!({"type":"enabled","budget_tokens":budget})
+        );
+        assert!(a["max_tokens"].as_i64().unwrap() > budget);
+    }
+    req.thinking_budget_tokens = Some(3500);
+    assert_eq!(
+        body(AnthropicMessages, &req).await["thinking"]["budget_tokens"],
+        3500
+    );
+    req.max_output_tokens = Some(3000);
+    assert_eq!(
+        body(AnthropicMessages, &req).await["thinking"]["budget_tokens"],
+        2999
+    );
+    req.thinking_budget_tokens = None;
+    req.reasoning_effort = None;
+    assert_eq!(body(AnthropicMessages, &req).await["temperature"], 0.7);
+    assert_eq!(original, t);
+}
+
+#[tokio::test]
+async fn real_discovery_auth_headers_and_model_list_variants() {
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+        net::TcpListener,
+    };
+    let client = LlmClient::new().unwrap();
+    for (protocol, style, body) in [
+        (
+            OpenAiResponses,
+            Bearer,
+            json!({"data":[{"id":"z"},{"id":"a"},{"id":"z"}]}),
+        ),
+        (OpenAiCompletions, Bearer, json!(["z",{"id":"a"}])),
+        (
+            AnthropicMessages,
+            XApiKey,
+            json!({"data":[{"id":"z"},{"id":"a","display_name":"Claude","max_input_tokens":200000}]}),
+        ),
+        (
+            AnthropicMessages,
+            Bearer,
+            json!({"models":[{"id":"z"},{"id":"a","display_name":"Claude","max_input_tokens":200000}]}),
+        ),
+        (
+            OpenAiCompletions,
+            Bearer,
+            json!({"data":[{"id":"z"},{"id":"a","name":"Router","context_length":32000,"architecture":{"input_modalities":["image"]},"supported_parameters":["tools","reasoning"]}]}),
+        ),
+    ] {
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let profile=serde_json::from_value(json!({"id":"test","name":"Test","base_url":format!("http://{}/v1/",server.local_addr().unwrap()),"scope":"local","protocol":protocol,"auth_style":style,"extra_headers":{"x-project":"negiko"}})).unwrap();
+        let serve = async {
+            let mut reader = BufReader::new(server.accept().await.unwrap().0);
+            let mut request = String::new();
+            while !request.ends_with("\r\n\r\n") {
+                assert!(reader.read_line(&mut request).await.unwrap() > 0);
+            }
+            assert!(request.starts_with("GET /v1/models HTTP/1.1\r\n"));
+            assert!(request.contains("x-project: negiko"));
+            assert!(request.contains("accept: application/json"));
+            assert!(request.contains(if style == XApiKey {
+                "x-api-key: key"
+            } else {
+                "authorization: Bearer key"
+            }));
+            assert_eq!(
+                request.contains("anthropic-version: 2023-06-01"),
+                protocol == AnthropicMessages
+            );
+            reader.get_mut().write_all(format!("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\n\r\n{body}").as_bytes()).await.unwrap();
+        };
+        let (_, models) = tokio::join!(serve, client.discover_models(&profile, "key"));
+        let models = models.unwrap();
+        assert_eq!(
+            models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            ["a", "z"]
+        );
+        let m = &models[0];
+        if protocol == AnthropicMessages {
+            assert_eq!(m.display_name.as_deref(), Some("Claude"));
+            assert_eq!(m.context_window, Some(200000));
+        }
+        if body["data"][1]["name"] == "Router" {
+            assert!(m.supports_vision && m.supports_reasoning && m.supports_tools);
+            assert_eq!(m.context_window, Some(32000));
+            assert_eq!(m.display_name.as_deref(), Some("Router"));
+        }
+    }
+}

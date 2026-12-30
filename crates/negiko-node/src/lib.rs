@@ -6,6 +6,7 @@ pub mod hub_connector;
 pub mod local_ops;
 pub mod pty_manager;
 
+mod definitions;
 mod transport;
 use acp_host::AcpHost;
 use anyhow::{Context, Result, bail, ensure};
@@ -112,6 +113,8 @@ struct Policy {
 
 struct Core {
     config: NodeConfig,
+    definitions: Mutex<config::Definitions>,
+    catalog_changed: watch::Sender<()>,
     policy: watch::Sender<Policy>,
     providers: Mutex<Vec<ProviderProfile>>,
     confirm: Arc<dyn LocalConfirmation>,
@@ -154,6 +157,11 @@ impl NodeHandle {
                 disconnect_epoch: 0,
             })
             .0,
+            catalog_changed: watch::channel(()).0,
+            definitions: Mutex::new(config::Definitions {
+                acp_agents: std::mem::take(&mut config.acp_agents),
+                recipes: std::mem::take(&mut config.recipes),
+            }),
             providers: Mutex::new(std::mem::take(&mut config.providers)),
             config,
             confirm,
@@ -219,7 +227,34 @@ impl NodeHandle {
         *providers = next;
         Ok(true)
     }
+    pub async fn probe_provider(
+        &self,
+        input: negiko_protocol::ProviderProbe,
+    ) -> Result<Vec<negiko_protocol::ModelDescriptor>> {
+        let stored = self
+            .0
+            .providers
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|p| Some(&p.provider_id) == input.provider_id.as_ref())
+            .cloned();
+        let profile = input.profile(stored).context("invalid provider profile")?;
+        self.0
+            .client
+            .discover_models(&profile, profile.api_key.as_deref().unwrap_or_default())
+            .await
+            .map_err(|_| anyhow::anyhow!("model discovery failed"))
+    }
     pub fn upsert_local_provider(&self, profile: ProviderProfile) -> Result<PublicProviderInfo> {
+        let replace_headers = !profile.extra_headers.is_empty();
+        self.save_local_provider(profile, replace_headers)
+    }
+    pub fn save_local_provider(
+        &self,
+        mut profile: ProviderProfile,
+        replace_headers: bool,
+    ) -> Result<PublicProviderInfo> {
         ensure!(
             profile.scope == ProviderScope::Local,
             "expected a local provider"
@@ -231,6 +266,12 @@ impl NodeHandle {
                 .iter_mut()
                 .find(|p| p.provider_id == profile.provider_id)
             {
+                if profile.api_key.as_ref().is_none_or(|k| k.trim().is_empty()) {
+                    profile.api_key = existing.api_key.take();
+                }
+                if !replace_headers {
+                    profile.extra_headers = std::mem::take(&mut existing.extra_headers);
+                }
                 *existing = profile;
             } else {
                 list.push(profile);
@@ -248,14 +289,15 @@ impl NodeHandle {
     }
     pub fn summary(&self, node_id: String) -> NodeSummary {
         let cfg = &self.0.config;
+        let defs = self.0.definitions.lock().unwrap();
         NodeSummary {
             node_id,
             display_name: cfg.node_name.clone(),
             os_info: std::env::consts::OS.into(),
             online: true,
             security_mode: self.security_mode(),
-            agents: cfg.acp_agents.keys().cloned().collect(),
-            recipes: cfg.recipes.iter().map(|r| r.id.clone()).collect(),
+            agents: defs.acp_agents.keys().cloned().collect(),
+            recipes: defs.recipes.iter().map(|r| r.id.clone()).collect(),
             allowed_roots: cfg
                 .allowed_roots
                 .iter()
@@ -335,7 +377,9 @@ impl NodeHandle {
             }
             Op::AcpSpawn { agent, cwd } => {
                 let config = core
-                    .config
+                    .definitions
+                    .lock()
+                    .unwrap()
                     .acp_agents
                     .get(&agent)
                     .context("unknown agent")?
@@ -376,6 +420,10 @@ impl NodeHandle {
                 messages,
                 max_output_tokens,
                 parse_think_tags,
+                system_prompt,
+                temperature,
+                reasoning_effort,
+                thinking_budget_tokens,
             } => {
                 ensure!(
                     origin == Origin::Local,
@@ -410,6 +458,10 @@ impl NodeHandle {
                         let mut req = LlmRequest::new(&model, &thread);
                         req.max_output_tokens = max_output_tokens;
                         req.parse_think_tags = parse_think_tags;
+                        req.system_prompt = system_prompt;
+                        req.temperature = temperature;
+                        req.reasoning_effort = reasoning_effort;
+                        req.thinking_budget_tokens = thinking_budget_tokens;
                         let mut events = client
                             .stream_turn(
                                 &provider,
@@ -442,6 +494,11 @@ impl NodeHandle {
                 let _ = sender.send(());
                 Op::Ack
             }
+            Op::LocalConfigGet => self.config_state(),
+            Op::LocalAgentUpsert { .. }
+            | Op::LocalAgentRemove { .. }
+            | Op::LocalRecipeUpsert { .. }
+            | Op::LocalRecipeRemove { .. } => self.edit_definitions(origin, op).await?,
             other => self.local(other, id, origin).await?,
         };
         Ok(Packet::control(id, reply))

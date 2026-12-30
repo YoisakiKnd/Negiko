@@ -124,6 +124,8 @@ impl NodeHandle {
         auth.set_sensitive(true);
         request.headers_mut().insert("authorization", auth);
         let (mut ws, _) = time::timeout(Duration::from_secs(15), connect_async(request)).await??;
+        // Subscribe before hello so edits during the handshake are not lost.
+        let catalog = self.0.catalog_changed.subscribe();
         let n = self.summary(creds.node_id.clone());
         let hello = Op::NodeHello {
             node_id: n.node_id,
@@ -163,6 +165,7 @@ impl NodeHandle {
                 Duration::from_millis(heartbeat_ms),
                 n.security_mode,
             )),
+            catalog,
         )
         .await
     }

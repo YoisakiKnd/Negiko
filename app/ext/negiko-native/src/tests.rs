@@ -21,6 +21,8 @@ fn desktop_manifest_grants_the_first_window_and_client_io() {
         .unwrap();
     assert!(access.allows_application());
     assert!(access.allows_clipboard());
+    assert!(access.allows_picker());
+    assert!(access.allows_home_dir());
     for host in ["127.0.0.1", "localhost", "[::1]"] {
         assert!(
             access.allows_websocket(&format!("ws://{host}:49152/ws")),
@@ -32,7 +34,7 @@ fn desktop_manifest_grants_the_first_window_and_client_io() {
         "http://[::1]:8787",
         "https://hub.example",
     ] {
-        for method in ["GET", "POST", "PATCH", "DELETE"] {
+        for method in ["GET", "POST", "PUT", "PATCH", "DELETE"] {
             assert!(access.allows_http(method, &format!("{origin}/api/v1/threads")));
         }
         let ws = origin.replacen("http", "ws", 1);
@@ -159,41 +161,132 @@ async fn offscreen_terminal_cells_and_gpu_readback() {
         mapped_at_creation: false,
     });
     let mut renderer = Renderer::new(&device, &queue, format);
-    renderer.update(
-        &mut grid,
-        Viewport {
-            width: 64,
-            height: 36,
-            scale: 1.,
-            selection: Some(((1, 3), (1, 1))),
-        },
-    );
-    let mut encoder = device.create_command_encoder(&Default::default());
-    renderer.draw(&texture.create_view(&Default::default()), &mut encoder);
-    encoder.copy_texture_to_buffer(
-        texture.as_image_copy(),
-        TexelCopyBufferInfo {
-            buffer: &readback,
-            layout: TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(256),
-                rows_per_image: None,
+    for historical in [false, true] {
+        if historical {
+            grid.process(b"\r\nnow\r\nlive");
+            grid.set_scrollback(1);
+            grid.set_zoom(2.);
+            assert_eq!(grid.cell(0, 0).unwrap().contents(), "A");
+            assert_eq!(cell_at(&grid, 16.5, 7.), (0, 1));
+        }
+        renderer.update(
+            &mut grid,
+            Viewport {
+                width: 64,
+                height: 36,
+                scale: 1.,
+                selection: Some(((1, 3), (1, 1))),
             },
-        },
-        size,
-    );
-    queue.submit([encoder.finish()]);
-    readback.map_async(MapMode::Read, .., |res| res.unwrap());
-    device.poll(PollType::wait_indefinitely()).unwrap();
-    let data = readback.get_mapped_range(..).unwrap();
-    let pixel = |x: usize, y: usize| &data[y * 256 + x * 4..][..3];
-    for x in [0, 8, 16] {
-        assert!(
-            (0..18).any(|y| (x..x + 8).any(|i| pixel(i, y) == [205, 49, 49])),
-            "missing ink at x={x}"
         );
+        let mut encoder = device.create_command_encoder(&Default::default());
+        renderer.draw(&texture.create_view(&Default::default()), &mut encoder);
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(256),
+                    rows_per_image: None,
+                },
+            },
+            size,
+        );
+        queue.submit([encoder.finish()]);
+        readback.map_async(MapMode::Read, .., |res| res.unwrap());
+        device.poll(PollType::wait_indefinitely()).unwrap();
+        let data = readback.get_mapped_range(..).unwrap();
+        let pixel = |x: usize, y: usize| &data[y * 256 + x * 4..][..3];
+        if historical {
+            // The old green character is rendered in ANSI red across two enlarged cells.
+            // Both halves must have ink outside the previous 24x18 glyph bounds.
+            for x in [16, 32] {
+                assert!((18..36).any(|y| (x..x + 16).any(|i| pixel(i, y) == [205, 49, 49])));
+            }
+            assert_eq!(pixel(48, 0), [15, 25, 29]);
+        } else {
+            for x in [0, 8, 16] {
+                assert!(
+                    (0..18).any(|y| (x..x + 8).any(|i| pixel(i, y) == [205, 49, 49])),
+                    "missing ink at x={x}"
+                );
+            }
+            assert_eq!(pixel(24, 0), [112, 234, 190]); // cursor after three cells
+            assert_eq!(pixel(7, 18), [15, 25, 29]);
+            assert_eq!(pixel(8, 18), [220, 231, 228]); // reverse drag
+        }
+        drop(data);
+        readback.unmap();
     }
-    assert_eq!(pixel(24, 0), [112, 234, 190]); // cursor after three cells
-    assert_eq!(pixel(7, 18), [15, 25, 29]);
-    assert_eq!(pixel(8, 18), [220, 231, 228]); // reverse drag
+}
+
+#[test]
+fn bridge_history_zoom_metadata_and_reset() {
+    let mut grid = TerminalBuffer::new(2, 10).unwrap();
+    let meta =
+        |grid: &TerminalBuffer| serde_json::from_str::<Value>(&grid.metadata().unwrap()).unwrap();
+    assert_eq!(meta(&grid)["zoom"], 1.0);
+    grid.process(b"old\r\nnext\r\nlast".to_vec());
+    grid.set_scrollback(40);
+    grid.set_zoom(1.5);
+    assert!(grid.contents().starts_with("old"));
+    assert_eq!(grid.cell_at(23., 28.), [1, 1]);
+    let state = meta(&grid);
+    assert_eq!(state["scrollback_offset"], 1);
+    assert_eq!(state["scrollback_max"], 1);
+    assert_eq!(state["cell"], json!([12.0, 27.0]));
+    assert_eq!(state["zoom"], 1.5);
+    grid.scroll_by(-1);
+    assert!(grid.contents().ends_with("last"));
+    grid.restore(grid.snapshot()).unwrap();
+    assert_eq!(meta(&grid)["zoom"], 1.5);
+    grid.clear();
+    assert_eq!(grid.contents(), "");
+    assert_eq!(meta(&grid)["scrollback_max"], 0);
+}
+
+#[tokio::test]
+async fn native_probe_merges_omitted_local_credentials_without_saving_overrides() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let host = EmbeddedNode::new(Some(dir.path().to_string_lossy().into_owned())).unwrap();
+    let mut profile = json!({"id":"lab","name":"Lab","scope":"local","protocol":"openai_responses","base_url":"http://127.0.0.1:1/v1","api_key":"local-secret","extra_headers":{"x-private":"header-secret"}});
+    host.upsert_local_provider(profile.to_string()).unwrap();
+    profile.as_object_mut().unwrap().remove("extra_headers");
+    profile["api_key"] = json!("");
+    host.upsert_local_provider(profile.to_string()).unwrap();
+    let instance = Instance::new(host);
+    let before = std::fs::read(dir.path().join("providers.toml")).unwrap();
+    let serve = async {
+        let mut socket = BufReader::new(server.accept().await.unwrap().0);
+        let mut request = String::new();
+        while !request.ends_with("\r\n\r\n") {
+            assert!(socket.read_line(&mut request).await.unwrap() > 0);
+        }
+        assert!(request.starts_with("GET /v1/models "));
+        assert!(request.contains("authorization: Bearer local-secret"));
+        assert!(request.contains("x-private: header-secret"));
+        socket
+            .get_mut()
+            .write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n[\"remote\"]")
+            .await
+            .unwrap();
+    };
+    let input = json!({"provider_id":"lab","base_url":format!("http://{}/v1",server.local_addr().unwrap())});
+    let (_, result) = tokio::join!(
+        serve,
+        EmbeddedNode::probe_provider(instance.clone(), input.to_string())
+    );
+    let result = result.unwrap();
+    assert!(!result.contains("secret"));
+    assert_eq!(
+        serde_json::from_str::<Value>(&result).unwrap()[0]["id"],
+        "remote"
+    );
+    assert_eq!(
+        before,
+        std::fs::read(dir.path().join("providers.toml")).unwrap()
+    );
+    instance.dispose();
 }

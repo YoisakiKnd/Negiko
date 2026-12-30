@@ -1,7 +1,7 @@
 use futures_util::{SinkExt, StreamExt};
 use negiko_node::{
     NodeHandle, Origin, Packet,
-    config::{AgentConfig, ConfigPaths, NodeConfig},
+    config::{ConfigPaths, NodeConfig},
     local_ops::LocalConfirmation,
 };
 use negiko_protocol::{ControlOp as Op, UnifiedEvent as Event, *};
@@ -109,7 +109,7 @@ async fn execute(ws: &mut Socket, payload: Op) -> Op {
 #[tokio::test]
 async fn acp_subprocess_diff_dual_approval_and_session_grants() {
     let dir = repo();
-    let mut cfg = config(&dir);
+    let cfg = config(&dir);
     // A targeted cargo test may not have built examples. Build the actual SDK
     // peer outside the node's workspace, then spawn its executable directly.
     let built = Command::new(env!("CARGO"))
@@ -134,16 +134,20 @@ async fn acp_subprocess_diff_dual_approval_and_session_grants() {
         .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
         .find_map(|v| v["executable"].as_str().map(str::to_owned))
         .unwrap();
-    cfg.acp_agents.insert(
-        "probe".into(),
-        AgentConfig {
-            label: "probe".into(),
-            command: exe,
-            args: vec![],
-        },
-    );
     let node = NodeHandle::new(cfg).unwrap();
     let (url, mut ws) = serve(node.clone()).await;
+    let agent = AgentDefinition {
+        id: "probe".into(),
+        label: "probe".into(),
+        command: exe,
+        args: vec![],
+        env: [("NEGIKO_PROBE_MESSAGE".into(), "from live config".into())].into(),
+    };
+    assert!(matches!(
+        execute(&mut ws, Op::LocalAgentUpsert { agent }).await,
+        Op::LocalConfigState { .. }
+    ));
+    assert!(matches!(op(&mut ws).await, Op::NodePresence { .. }));
     let mut observer = connect_async(url).await.unwrap().0;
     let reply = execute(
         &mut ws,
@@ -184,7 +188,7 @@ async fn acp_subprocess_diff_dual_approval_and_session_grants() {
                     seen.push("thought");
                 }
                 Event::TextDelta { text } => {
-                    assert_eq!(text, "editing");
+                    assert_eq!(text, "from live config");
                     seen.push("text");
                 }
                 Event::ToolCallStarted { call_id, .. } => {
@@ -667,4 +671,59 @@ async fn git_rename_and_multiple_worktrees_are_not_split_on_spaces() {
     assert_eq!(changes[0].path, "renamed text");
     assert_eq!(worktrees.len(), 2);
     assert!(worktrees.iter().any(|path| path.ends_with("second tree")));
+}
+
+#[tokio::test]
+async fn config_edits_gate_hub_mutations_and_rollback_failed_persistence() {
+    struct Gate(AtomicBool);
+    #[async_trait::async_trait]
+    impl LocalConfirmation for Gate {
+        async fn confirm(&self, description: &str, path: &Path) -> bool {
+            assert!(description.contains("codex"));
+            assert!(path.ends_with("custom.toml"));
+            self.0.store(true, Ordering::SeqCst);
+            false
+        }
+    }
+    let dir = tempdir().unwrap();
+    let paths = ConfigPaths::resolve(Some(dir.path().join("custom.toml"))).unwrap();
+    fs::write(
+        &paths.node_file,
+        "# preserve this
+node_name='custom'
+[hub]
+enabled=false
+",
+    )
+    .unwrap();
+    let gate = Arc::new(Gate(AtomicBool::new(false)));
+    let node = NodeHandle::with_confirmation(paths.load().unwrap(), gate.clone()).unwrap();
+    let remove = Op::LocalAgentRemove {
+        agent_id: "codex".into(),
+    };
+    assert!(
+        matches!(node.request(Origin::Hub,frame(remove.clone())).await,Packet::Control(f) if matches!(f.payload,Op::Error{..}))
+    );
+    assert!(gate.0.swap(false, Ordering::SeqCst));
+    assert!(paths.load().unwrap().acp_agents.contains_key("codex"));
+    assert!(
+        matches!(node.request(Origin::Local,frame(remove)).await,Packet::Control(f) if matches!(f.payload,Op::LocalConfigState{..}))
+    );
+    assert!(!gate.0.load(Ordering::SeqCst));
+    let saved = paths.load().unwrap();
+    assert!(!saved.acp_agents.contains_key("codex"));
+    assert!(!saved.hub.enabled);
+    assert_eq!(saved.node_name, "custom");
+    assert!(
+        fs::read_to_string(&paths.node_file)
+            .unwrap()
+            .contains("# preserve this")
+    );
+    let before = node.summary("local".into());
+    fs::remove_file(&paths.node_file).unwrap();
+    fs::create_dir(&paths.node_file).unwrap();
+    assert!(
+        matches!(node.request(Origin::Local,frame(Op::LocalAgentRemove{agent_id:"gemini".into()})).await,Packet::Control(f) if matches!(f.payload,Op::Error{..}))
+    );
+    assert_eq!(node.summary("local".into()), before);
 }

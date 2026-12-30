@@ -10,8 +10,8 @@ use axum::{
     routing::{delete, get, post},
 };
 use negiko_protocol::{
-    AnthropicAuthStyle, ModelDescriptor, ProviderProfile, ProviderScope, PublicProviderInfo,
-    WireProtocol,
+    AnthropicAuthStyle, ModelDescriptor, ProviderProbe, ProviderProfile, ProviderScope,
+    PublicProviderInfo, WireProtocol,
 };
 use serde::Deserialize;
 use sqlx::{Row, sqlite::SqliteRow, types::Json as DbJson};
@@ -22,9 +22,16 @@ pub(crate) fn routes() -> Router<App> {
     Router::new()
         .route("/providers", get(list))
         .route("/providers/personal", post(personal))
-        .route("/providers/personal/{id}", delete(remove_personal))
+        .route(
+            "/providers/personal/{id}",
+            delete(remove_personal).put(edit_personal),
+        )
         .route("/admin/providers/shared", post(shared))
-        .route("/admin/providers/shared/{id}", delete(remove_shared))
+        .route(
+            "/admin/providers/shared/{id}",
+            delete(remove_shared).put(edit_shared),
+        )
+        .route("/providers/probe", post(probe))
 }
 
 #[derive(Deserialize)]
@@ -44,7 +51,7 @@ pub struct ProviderInput {
     pub base_url: String,
     pub api_key: Option<String>,
     #[serde(default)]
-    pub extra_headers: BTreeMap<String, String>,
+    pub extra_headers: Option<BTreeMap<String, String>>,
     #[serde(default)]
     pub auth_style: AnthropicAuthStyle,
     #[serde(default)]
@@ -59,10 +66,7 @@ pub(crate) async fn store(
     input: ProviderInput,
 ) -> Result<PublicProviderInfo> {
     let url = reqwest::Url::parse(&input.base_url).map_err(|_| INVALID)?;
-    let key = input
-        .api_key
-        .filter(|k| !k.trim().is_empty())
-        .ok_or(INVALID)?;
+    let key = input.api_key.filter(|k| !k.trim().is_empty());
     let id = input.id.unwrap_or_else(|| Uuid::new_v4().to_string());
     if id.is_empty()
         || id.contains('/')
@@ -91,11 +95,32 @@ pub(crate) async fn store(
     } else {
         ProviderScope::UserPersonal
     };
-    let encrypted = app.vault.seal(&format!("key:{id}"), key.as_bytes())?;
-    let headers = app.vault.seal(
-        &format!("headers:{id}"),
-        &serde_json::to_vec(&input.extra_headers)?,
-    )?;
+    // Serialize read/merge/write so an omitted key cannot roll back a concurrent rotation.
+    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    let existing = sqlx::query(
+        "SELECT encrypted_api_key, extra_headers_json
+         FROM providers
+         WHERE id=? AND scope=json_extract(?,'$') AND owner_user_id IS ?",
+    )
+    .bind(&id)
+    .bind(DbJson(badge))
+    .bind(owner)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let encrypted = match key {
+        Some(k) => app.vault.seal(&format!("key:{id}"), k.as_bytes())?,
+        None => existing
+            .as_ref()
+            .ok_or(INVALID)?
+            .try_get("encrypted_api_key")?,
+    };
+    let headers = match (input.extra_headers, existing) {
+        (None, Some(row)) => row.try_get("extra_headers_json")?,
+        (headers, _) => app.vault.seal(
+            &format!("headers:{id}"),
+            &serde_json::to_vec(&headers.unwrap_or_default())?,
+        )?,
+    };
     let result = sqlx::query(
         "INSERT INTO providers(id, scope, owner_user_id, name, protocol, base_url,
          encrypted_api_key, extra_headers_json, auth_style, models_json, enabled)
@@ -121,11 +146,12 @@ pub(crate) async fn store(
     .bind(DbJson(input.auth_style))
     .bind(DbJson(&models))
     .bind(input.enabled.unwrap_or(true))
-    .execute(&app.db)
+    .execute(&mut *tx)
     .await?;
     if result.rows_affected() == 0 {
         return Err(CONFLICT);
     }
+    tx.commit().await?;
     Ok(PublicProviderInfo {
         provider_id: id,
         display_name: input.name,
@@ -234,4 +260,56 @@ async fn remove_shared(
             .execute(&app.db)
             .await?,
     )
+}
+
+fn with_id(mut input: ProviderInput, id: String) -> Result<ProviderInput> {
+    if input.id.as_ref().is_some_and(|body| body != &id) {
+        return Err(INVALID);
+    }
+    input.id = Some(id);
+    Ok(input)
+}
+async fn edit_personal(
+    s: Session,
+    app: State<App>,
+    Path(id): Path<String>,
+    Json(input): Json<ProviderInput>,
+) -> Result<Json<PublicProviderInfo>> {
+    personal(s, app, Json(with_id(input, id)?)).await
+}
+async fn edit_shared(
+    admin: Admin,
+    app: State<App>,
+    Path(id): Path<String>,
+    Json(input): Json<ProviderInput>,
+) -> Result<Json<PublicProviderInfo>> {
+    shared(admin, app, Json(with_id(input, id)?)).await
+}
+
+async fn probe(
+    s: Session,
+    State(app): State<App>,
+    body: std::result::Result<Json<ProviderProbe>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<serde_json::Value>> {
+    // Axum's default rejection may contain an offending value from a secret field.
+    let Json(input) = body.map_err(|_| INVALID)?;
+    let stored = if let Some(id) = input.provider_id.as_deref().filter(|id| !id.is_empty()) {
+        let p = resolve(&app, &s.user.id, id).await?;
+        // A shared key (including custom credential headers) must never be directed to a user's URL.
+        if p.scope == ProviderScope::ServerShared && s.user.role != "admin" && input.has_overrides()
+        {
+            return Err(FORBIDDEN);
+        }
+        Some(p)
+    } else {
+        None
+    };
+    let profile = input.profile(stored).ok_or(INVALID)?;
+    let key = profile.api_key.as_deref().ok_or(INVALID)?;
+    let models = app
+        .llm
+        .discover_models(&profile, key)
+        .await
+        .map_err(|_| Error(StatusCode::BAD_GATEWAY, "model_discovery_failed"))?;
+    Ok(Json(serde_json::json!({"models":models})))
 }

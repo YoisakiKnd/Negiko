@@ -67,7 +67,9 @@ impl NodeHandle {
                     Ok(response)
                 });
                 if let Ok(Ok(ws)) = time::timeout(Duration::from_secs(10), upgrade).await {
-                    let _ = node.pump(ws, None).await;
+                    let _ = node
+                        .pump(ws, None, node.0.catalog_changed.subscribe())
+                        .await;
                 }
             });
         }
@@ -76,6 +78,7 @@ impl NodeHandle {
         &self,
         mut ws: WebSocketStream<S>,
         hub: Option<(&str, Duration, SecurityMode)>,
+        mut catalog: tokio::sync::watch::Receiver<()>,
     ) -> Result<()> {
         let origin = if hub.is_some() {
             Origin::Hub
@@ -113,6 +116,11 @@ impl NodeHandle {
                     let timestamp_ms = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as i64;
                     Packet::control(&Uuid::new_v4().to_string(), Op::NodePing { timestamp_ms })
                 }
+                update=catalog.changed(), if hub.is_some()=>{
+                    update?;
+                    let node_id=hub.context("missing hub identity")?.0;
+                    Packet::control("",Op::NodePresence{nodes:vec![self.summary(node_id.into())]})
+                },
                 event = events.recv() => match event {
                     Ok(packet)=>packet,
                     Err(RecvError::Closed)=>return Ok(()),

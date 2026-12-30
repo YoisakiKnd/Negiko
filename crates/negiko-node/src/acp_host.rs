@@ -468,6 +468,7 @@ async fn run(
 ) -> Result<()> {
     let mut child = Command::new(cfg.command)
         .args(cfg.args)
+        .envs(&cfg.env)
         .current_dir(&host.cwd)
         .kill_on_drop(true)
         .stdin(Stdio::piped())

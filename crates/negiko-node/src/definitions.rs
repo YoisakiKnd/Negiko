@@ -1,0 +1,129 @@
+use crate::{NodeHandle, Origin, config::AgentConfig};
+use anyhow::{Result, bail, ensure};
+use negiko_protocol::{AgentDefinition, ControlOp as Op};
+use std::path::Path;
+
+impl NodeHandle {
+    pub(crate) fn config_state(&self) -> Op {
+        let defs = self.0.definitions.lock().unwrap();
+        Op::LocalConfigState {
+            agents: defs
+                .acp_agents
+                .iter()
+                .map(|(id, a)| AgentDefinition {
+                    id: id.clone(),
+                    label: a.label.clone(),
+                    command: a.command.clone(),
+                    args: a.args.clone(),
+                    env: a.env.clone(),
+                })
+                .collect(),
+            recipes: defs.recipes.clone(),
+            allowed_roots: self
+                .0
+                .config
+                .allowed_roots
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect(),
+        }
+    }
+    pub(crate) async fn edit_definitions(&self, origin: Origin, op: Op) -> Result<Op> {
+        let description = match &op {
+            Op::LocalAgentUpsert { agent: a } => {
+                validate(&a.id, &a.label, &a.command, &a.args)?;
+                ensure!(
+                    a.env.iter().all(|(k, v)| !k.is_empty()
+                        && !k.contains(['=', '\0'])
+                        && !v.contains('\0')),
+                    "invalid environment"
+                );
+                format!(
+                    "set agent {:?}: {:?} {:?} (environment keys: {:?})",
+                    a.id,
+                    a.command,
+                    a.args,
+                    a.env.keys()
+                )
+            }
+            Op::LocalRecipeUpsert { recipe: r } => {
+                validate(&r.id, &r.label, &r.command, &r.args)?;
+                format!(
+                    "set recipe {:?}: {:?} {:?} (PTY: {})",
+                    r.id, r.command, r.args, r.run_in_pty
+                )
+            }
+            Op::LocalAgentRemove { agent_id } => format!("remove agent {agent_id:?}"),
+            Op::LocalRecipeRemove { recipe_id } => format!("remove recipe {recipe_id:?}"),
+            _ => bail!("not a configuration edit"),
+        };
+        if origin == Origin::Hub {
+            let path = self
+                .0
+                .config
+                .paths
+                .as_ref()
+                .map_or(Path::new("node.toml"), |p| p.node_file.as_path());
+            self.confirm_program(&description, path).await?;
+            self.authorize(origin)?;
+        }
+        let mut current = self.0.definitions.lock().unwrap();
+        let mut next = current.clone();
+        match op {
+            Op::LocalAgentUpsert { agent: a } => {
+                next.acp_agents.insert(
+                    a.id,
+                    AgentConfig {
+                        label: a.label,
+                        command: a.command,
+                        args: a.args,
+                        env: a.env,
+                    },
+                );
+            }
+            Op::LocalRecipeUpsert { recipe } => {
+                if let Some(old) = next.recipes.iter_mut().find(|r| r.id == recipe.id) {
+                    *old = recipe;
+                } else {
+                    next.recipes.push(recipe);
+                }
+            }
+            Op::LocalAgentRemove { agent_id } => {
+                ensure!(next.acp_agents.remove(&agent_id).is_some(), "unknown agent");
+            }
+            Op::LocalRecipeRemove { recipe_id } => {
+                next.recipes.retain(|r| r.id != recipe_id);
+                ensure!(
+                    next.recipes.len() != current.recipes.len(),
+                    "unknown recipe"
+                );
+            }
+            _ => bail!("not a configuration edit"),
+        }
+        if let Some(paths) = &self.0.config.paths {
+            paths.save_definitions(&next)?;
+        }
+        *current = next;
+        drop(current);
+        // A slow Hub connection needs only the latest catalog, not the full
+        // history of edits. Do not put environment values in presence events.
+        self.0.catalog_changed.send_replace(());
+        self.0.bus.scoped(Origin::Local).emit(
+            "",
+            Op::NodePresence {
+                nodes: vec![self.summary("local".into())],
+            },
+        );
+        Ok(self.config_state())
+    }
+}
+fn validate(id: &str, label: &str, command: &str, args: &[String]) -> Result<()> {
+    ensure!(
+        [id, label, command]
+            .iter()
+            .all(|v| !v.trim().is_empty() && !v.contains(char::is_control))
+            && args.iter().all(|v| !v.contains('\0')),
+        "invalid program definition"
+    );
+    Ok(())
+}

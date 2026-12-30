@@ -6,12 +6,12 @@ use negiko_node::{
 };
 use negiko_protocol::{ControlFrame, ControlOp, SecurityMode};
 use nsh_core::prelude::*;
-use std::{fs, io::Write, net::TcpListener, path::PathBuf};
+use std::{fs, net::TcpListener, path::PathBuf};
 use tokio::{
     runtime::{Builder, Runtime},
     task::JoinHandle,
 };
-use toml_edit::{Array, DocumentMut, Item, value};
+use toml_edit::{Array, Item, value};
 
 // Each listener owns its tasks, including accepted sockets. Replacing roots must
 // also close existing connections to the previous authorization boundary.
@@ -117,15 +117,7 @@ impl EmbeddedNode {
         Ok(host)
     }
     fn persist(paths: &ConfigPaths, key: &str, item: Item) -> anyhow::Result<()> {
-        let mut doc = fs::read_to_string(&paths.node_file)?
-            .parse::<DocumentMut>()
-            .map_err(|_| anyhow::anyhow!("invalid node.toml"))?;
-        doc[key] = item;
-        let mut tmp = tempfile::NamedTempFile::new_in(&paths.directory)?;
-        tmp.write_all(doc.to_string().as_bytes())?;
-        tmp.as_file().sync_all()?;
-        tmp.persist(&paths.node_file)?;
-        Ok(())
+        paths.edit_node(|doc| doc[key] = item)
     }
     fn replace_roots(&mut self, roots: Vec<String>) -> anyhow::Result<()> {
         ensure!(!self.pairing, "pairing in progress");
@@ -174,8 +166,29 @@ impl EmbeddedNode {
     }
     /// Save a private local profile and return only its public descriptor.
     pub fn upsert_local_provider(&self, profile: String) -> Result<String, String> {
-        let profile = serde_json::from_str(&profile).map_err(|_| "invalid provider profile")?;
-        json(&self.node.upsert_local_provider(profile).map_err(error)?)
+        let value: serde_json::Value =
+            serde_json::from_str(&profile).map_err(|_| "invalid provider profile")?;
+        let replace_headers = value.get("extra_headers").is_some();
+        let profile = serde_json::from_value(value).map_err(|_| "invalid provider profile")?;
+        json(
+            &self
+                .node
+                .save_local_provider(profile, replace_headers)
+                .map_err(error)?,
+        )
+    }
+    /// Probe a local profile without writing credentials or returning them to JS.
+    pub async fn probe_provider(
+        this: Instance<Self>,
+        profile_json: String,
+    ) -> Result<String, String> {
+        let input = serde_json::from_str(&profile_json).map_err(|_| "invalid provider profile")?;
+        let task = this.with(|host| {
+            let node = host.node.clone();
+            host.runtime()
+                .spawn(async move { node.probe_provider(input).await })
+        });
+        json(&task.await.map_err(error)?.map_err(error)?)
     }
     /// Remove a local provider by ID.
     pub fn remove_local_provider(&self, id: String) -> Result<bool, String> {

@@ -60,14 +60,32 @@ impl TerminalBuffer {
     pub fn resize(&mut self, rows: u16, cols: u16) -> Result<(), String> {
         self.screen().resize(rows, cols).map_err(error)
     }
+    /// Set the distance in rows from the live tail.
+    pub fn set_scrollback(&mut self, offset: u32) {
+        self.screen().set_scrollback(offset as usize)
+    }
+    /// Positive deltas move toward older history.
+    pub fn scroll_by(&mut self, delta: i32) {
+        self.screen().scroll_by(delta)
+    }
+    /// Scale logical terminal metrics, independently of device scale.
+    pub fn set_zoom(&mut self, zoom: f32) {
+        self.screen().set_zoom(zoom)
+    }
+    /// Reset the grid and its scrollback without changing zoom or dimensions.
+    pub fn clear(&mut self) {
+        self.screen().clear()
+    }
     /// Encode a compressed screen snapshot.
     pub fn snapshot(&self) -> Vec<u8> {
         self.screen().encode_snapshot()
     }
     /// Replace this grid from a validated snapshot.
     pub fn restore(&mut self, bytes: Vec<u8>) -> Result<(), String> {
-        let next = ScreenSnapshot::decode(&bytes).map_err(error)?.into_state();
-        *self.screen() = next;
+        let mut next = ScreenSnapshot::decode(&bytes).map_err(error)?.into_state();
+        let mut screen = self.screen();
+        next.set_zoom(screen.zoom());
+        *screen = next;
         Ok(())
     }
     /// Read visible plain text, e.g. for the accessible transcript.
@@ -94,7 +112,7 @@ impl TerminalBuffer {
     pub fn metadata(&self) -> Result<String, String> {
         let s = self.screen();
         json(
-            &json!({"size":s.size(),"cell":[gpu::CELL_WIDTH,gpu::CELL_HEIGHT],"title":s.title(),"cursor":s.cursor_position(),"visible":s.cursor_visible()}),
+            &json!({"size":s.size(),"cell":gpu::cell_metrics(&s),"zoom":s.zoom(),"scrollback_offset":s.scrollback_offset(),"scrollback_max":s.scrollback_max(),"title":s.title(),"cursor":s.cursor_position(),"visible":s.cursor_visible()}),
         )
     }
 }

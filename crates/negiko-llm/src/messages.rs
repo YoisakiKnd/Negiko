@@ -48,6 +48,9 @@ fn cache_tail(blocks: &mut [Value]) {
 
 pub(crate) fn body(req: &LlmRequest<'_>) -> Result<Value, LlmError> {
     let mut system = Vec::new();
+    if let Some(prompt) = req.instruction() {
+        system.push(json!({"type":"text","text":prompt}));
+    }
     let mut turns: Vec<(Role, Vec<Value>)> = Vec::new();
     for msg in &req.thread.messages {
         let role = if msg.role == Role::Tool {
@@ -84,15 +87,37 @@ pub(crate) fn body(req: &LlmRequest<'_>) -> Result<Value, LlmError> {
         }
         messages.push(json!({"role":role,"content":parts}));
     }
+    let budget = req
+        .thinking_budget_tokens
+        .or(match req.reasoning_effort.as_deref() {
+            Some("low") => Some(2048),
+            Some("medium") => Some(8192),
+            Some("high") => Some(16384),
+            _ => None,
+        });
+    let max_tokens = req.max_output_tokens.unwrap_or_else(|| {
+        budget
+            .filter(|_| req.thinking.is_none())
+            .unwrap_or_default()
+            .saturating_add(4096)
+    });
     let mut body = json!({
         "model": req.model, "stream": true,
-        "max_tokens": req.max_output_tokens.unwrap_or(4096), "messages": messages
+        "max_tokens": max_tokens, "messages": messages
     });
     if !system.is_empty() {
         body["system"] = Value::Array(system);
     }
     if let Some(thinking) = &req.thinking {
         body["thinking"] = thinking.clone();
+    } else if let Some(budget) = budget {
+        let budget = budget.min(max_tokens.saturating_sub(1));
+        if budget < 1024 {
+            return Err(LlmError::InvalidRequest(
+                "Anthropic thinking requires at least 1024 tokens below max_tokens",
+            ));
+        }
+        body["thinking"] = json!({"type":"enabled","budget_tokens":budget});
     }
     if !req.tools.is_empty() {
         body["tools"] = Value::Array(

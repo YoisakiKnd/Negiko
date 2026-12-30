@@ -1760,6 +1760,7 @@ dependencies = [
  "futures-util",
  "negiko-protocol",
  "reqwest",
+ "serde",
  "serde_json",
  "thiserror 2.0.27",
  "uuid",
@@ -1812,6 +1813,7 @@ dependencies = [
  "tokio-tungstenite",
  "tokio-util",
  "toml 0.9.12+spec-1.1.0",
+ "toml_edit 0.25.22+spec-1.1.0",
  "uuid",
 ]
 

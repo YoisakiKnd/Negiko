@@ -8,22 +8,21 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AgentConfig {
     pub label: String,
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
 }
-#[derive(Clone, Debug, Deserialize)]
-pub struct Recipe {
-    pub id: String,
-    pub label: String,
-    pub command: String,
-    #[serde(default)]
-    pub args: Vec<String>,
-    #[serde(default)]
-    pub run_in_pty: bool,
+pub use negiko_protocol::RecipeDefinition as Recipe;
+
+#[derive(Clone, Serialize)]
+pub(crate) struct Definitions {
+    pub acp_agents: BTreeMap<String, AgentConfig>,
+    pub recipes: Vec<Recipe>,
 }
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default)]
@@ -110,6 +109,7 @@ fn presets() -> BTreeMap<String, AgentConfig> {
                 label: label.into(),
                 command: command.into(),
                 args,
+                env: BTreeMap::new(),
             },
         );
     }
@@ -118,8 +118,17 @@ fn presets() -> BTreeMap<String, AgentConfig> {
 impl NodeConfig {
     pub fn parse(text: &str) -> Result<Self> {
         let mut cfg: Self = toml::from_str(text).context("invalid node.toml")?;
-        for (id, preset) in presets() {
-            cfg.acp_agents.entry(id).or_insert(preset);
+        // Legacy files override a subset of presets. After the first live edit the
+        // saved map is authoritative, including removal of built-in agents.
+        #[derive(Deserialize)]
+        struct Options {
+            #[serde(default)]
+            managed_agents: bool,
+        }
+        if !toml::from_str::<Options>(text)?.managed_agents {
+            for (id, preset) in presets() {
+                cfg.acp_agents.entry(id).or_insert(preset);
+            }
         }
         let mut ids = HashSet::new();
         for recipe in &cfg.recipes {
@@ -223,6 +232,33 @@ enabled = true
         Ok(Some(toml::from_str(&fs::read_to_string(file)?).map_err(
             |_| anyhow::anyhow!("invalid credentials.toml"),
         )?))
+    }
+    /// All in-process writers (including the desktop host) edit the latest file.
+    pub fn edit_node(&self, edit: impl FnOnce(&mut toml_edit::DocumentMut)) -> Result<()> {
+        static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = WRITER.lock().unwrap();
+        let mut doc = fs::read_to_string(&self.node_file)?
+            .parse::<toml_edit::DocumentMut>()
+            .map_err(|_| anyhow::anyhow!("invalid node.toml"))?;
+        edit(&mut doc);
+        let text = doc.to_string();
+        NodeConfig::parse(&text).map_err(|_| anyhow::anyhow!("invalid node configuration"))?;
+        let mut file = tempfile::NamedTempFile::new_in(&self.directory)?;
+        file.write_all(text.as_bytes())?;
+        file.as_file().sync_all()?;
+        file.persist(&self.node_file)?;
+        Ok(())
+    }
+    pub(crate) fn save_definitions(&self, next: &Definitions) -> Result<()> {
+        let mut defs = toml::to_string(next)?
+            .parse::<toml_edit::DocumentMut>()
+            .map_err(|_| anyhow::anyhow!("invalid definitions"))?;
+        self.edit_node(|doc| {
+            for key in ["acp_agents", "recipes"] {
+                doc[key] = std::mem::take(&mut defs[key]);
+            }
+            doc["managed_agents"] = toml_edit::value(true);
+        })
     }
     pub fn save_credentials(&self, creds: &Credentials) -> Result<()> {
         self.save_private("credentials.toml", creds)

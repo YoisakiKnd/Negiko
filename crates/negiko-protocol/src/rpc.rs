@@ -2,7 +2,29 @@
 //! by session UUID. Security policy announcements originate at the node only.
 use crate::{CanonicalMessage, ContentBlock, UnifiedEvent};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use uuid::Uuid;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentDefinition {
+    pub id: String,
+    pub label: String,
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecipeDefinition {
+    pub id: String,
+    pub label: String,
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub run_in_pty: bool,
+}
 
 #[derive(Debug, Clone, Default, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -25,7 +47,7 @@ pub struct NodeSummary {
     pub allowed_roots: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ControlFrame {
     pub id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -33,7 +55,7 @@ pub struct ControlFrame {
     pub payload: ControlOp,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", deny_unknown_fields)]
 pub enum ControlOp {
     /// Request a snapshot of the authenticated user's paired nodes.
@@ -75,6 +97,14 @@ pub enum ControlOp {
         max_output_tokens: Option<u32>,
         #[serde(default)]
         parse_think_tags: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        system_prompt: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        temperature: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reasoning_effort: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thinking_budget_tokens: Option<u32>,
     },
     #[serde(rename = "bot.turn_cancel")]
     BotTurnCancel { thread_id: Uuid },
@@ -136,6 +166,22 @@ pub enum ControlOp {
     #[serde(rename = "pty.snapshot_request")]
     PtySnapshotRequest { session_id: Uuid },
 
+    #[serde(rename = "local.config_get")]
+    LocalConfigGet,
+    #[serde(rename = "local.config_state")]
+    LocalConfigState {
+        agents: Vec<AgentDefinition>,
+        recipes: Vec<RecipeDefinition>,
+        allowed_roots: Vec<String>,
+    },
+    #[serde(rename = "local.agent_upsert")]
+    LocalAgentUpsert { agent: AgentDefinition },
+    #[serde(rename = "local.agent_remove")]
+    LocalAgentRemove { agent_id: String },
+    #[serde(rename = "local.recipe_upsert")]
+    LocalRecipeUpsert { recipe: RecipeDefinition },
+    #[serde(rename = "local.recipe_remove")]
+    LocalRecipeRemove { recipe_id: String },
     #[serde(rename = "local.open_app")]
     LocalOpenApp {
         app: String,
@@ -194,4 +240,21 @@ pub struct GitChange {
     pub original_path: Option<String>,
     pub index_status: char,
     pub worktree_status: char,
+}
+
+#[cfg(test)]
+#[test]
+fn generation_options_are_optional_and_round_trip() {
+    use serde_json::json;
+    let mut old = json!({"op":"bot.turn_start","thread_id":Uuid::nil(),"provider_id":"p","model":"m","messages":[],"max_output_tokens":null,"parse_think_tags":false});
+    for new in [false, true] {
+        if new {
+            old["system_prompt"] = json!("brief");
+            old["temperature"] = json!(0.7);
+            old["reasoning_effort"] = json!("low");
+            old["thinking_budget_tokens"] = json!(2048);
+        }
+        let op: ControlOp = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(serde_json::to_value(op).unwrap(), old);
+    }
 }

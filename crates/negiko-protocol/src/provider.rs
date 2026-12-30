@@ -75,6 +75,62 @@ impl fmt::Debug for ProviderProfile {
     }
 }
 
+/// Flat, transient discovery parameters. No values are persisted by a probe.
+#[derive(Deserialize)]
+pub struct ProviderProbe {
+    #[serde(alias = "id")]
+    pub provider_id: Option<String>,
+    pub base_url: Option<String>,
+    pub protocol: Option<WireProtocol>,
+    pub api_key: Option<String>,
+    pub auth_style: Option<AnthropicAuthStyle>,
+    pub extra_headers: Option<BTreeMap<String, String>>,
+}
+impl ProviderProbe {
+    pub fn has_overrides(&self) -> bool {
+        self.base_url.is_some()
+            || self.protocol.is_some()
+            || self.auth_style.is_some()
+            || self.api_key.is_some()
+            || self.extra_headers.is_some()
+    }
+    pub fn profile(self, stored: Option<ProviderProfile>) -> Option<ProviderProfile> {
+        let mut p = match stored {
+            Some(p) => p,
+            None => ProviderProfile {
+                provider_id: self.provider_id.unwrap_or_default(),
+                display_name: String::new(),
+                scope: ProviderScope::Local,
+                owner_user_id: None,
+                protocol: self.protocol?,
+                base_url: String::new(),
+                api_key: None,
+                extra_headers: BTreeMap::new(),
+                auth_style: Default::default(),
+                models: vec![],
+                daily_requests_per_user: None,
+                daily_tokens_per_user: None,
+            },
+        };
+        if let Some(url) = self.base_url {
+            p.base_url = url;
+        }
+        if let Some(protocol) = self.protocol {
+            p.protocol = protocol;
+        }
+        if let Some(style) = self.auth_style {
+            p.auth_style = style;
+        }
+        if let Some(headers) = self.extra_headers {
+            p.extra_headers = headers;
+        }
+        if let Some(key) = self.api_key.filter(|k| !k.trim().is_empty()) {
+            p.api_key = Some(key);
+        }
+        (!p.base_url.trim().is_empty()).then_some(p)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PublicProviderInfo {
     pub provider_id: String,

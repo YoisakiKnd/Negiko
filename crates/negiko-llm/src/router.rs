@@ -3,8 +3,8 @@ use async_trait::async_trait;
 use eventsource_stream::{Event, EventStreamError, Eventsource};
 use futures_util::{StreamExt, stream::BoxStream};
 use negiko_protocol::{
-    AnthropicAuthStyle, CanonicalThread, ContentBlock, ProviderProfile, Role, TokenUsage,
-    UnifiedEvent, WireProtocol,
+    AnthropicAuthStyle, CanonicalThread, ContentBlock, ModelDescriptor, ProviderProfile, Role,
+    TokenUsage, UnifiedEvent, WireProtocol,
 };
 use reqwest::{
     Client, StatusCode,
@@ -15,7 +15,7 @@ use std::time::Duration;
 use thiserror::Error;
 use uuid::Uuid;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct ToolDefinition {
     pub name: String,
     pub description: String,
@@ -28,7 +28,7 @@ impl ToolDefinition {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct LlmRequest<'a> {
     pub model: &'a str,
     pub thread: &'a CanonicalThread,
@@ -42,9 +42,22 @@ pub struct LlmRequest<'a> {
     /// subsequent messages (plus system instructions) are then sent.
     pub previous_response_id: Option<&'a str>,
     pub parse_think_tags: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_budget_tokens: Option<u32>,
 }
 
 impl<'a> LlmRequest<'a> {
+    pub(crate) fn instruction(&self) -> Option<&str> {
+        self.system_prompt
+            .as_deref()
+            .filter(|v| !v.trim().is_empty())
+    }
     pub fn new(model: &'a str, thread: &'a CanonicalThread) -> Self {
         Self {
             model,
@@ -55,6 +68,10 @@ impl<'a> LlmRequest<'a> {
             thinking: None,
             previous_response_id: None,
             parse_think_tags: false,
+            system_prompt: None,
+            temperature: None,
+            reasoning_effort: None,
+            thinking_budget_tokens: None,
         }
     }
 }
@@ -121,6 +138,104 @@ impl LlmClient {
         Ok(Self { http })
     }
 
+    /// Discover models without following redirects or surfacing arbitrary upstream diagnostics.
+    pub async fn discover_models(
+        &self,
+        provider: &ProviderProfile,
+        api_key: &str,
+    ) -> Result<Vec<ModelDescriptor>, LlmError> {
+        let mut auth = headers(provider, api_key)?;
+        auth.insert(header::ACCEPT, HeaderValue::from_static("application/json"));
+        let url = reqwest::Url::parse(&format!(
+            "{}/models",
+            provider.base_url.trim_end_matches('/')
+        ))
+        .map_err(|_| LlmError::InvalidRequest("invalid provider URL"))?;
+        if !matches!(url.scheme(), "https" | "http")
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            return Err(LlmError::InvalidRequest("invalid provider URL"));
+        }
+        let mut response = self
+            .http
+            .get(url)
+            .headers(auth)
+            .timeout(Duration::from_secs(30))
+            .send()
+            .await
+            .map_err(reqwest::Error::without_url)?;
+        if !response.status().is_success() {
+            return Err(LlmError::Status {
+                status: response.status(),
+                code: None,
+                message: "model discovery failed".into(),
+            });
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(reqwest::Error::without_url)?
+        {
+            if bytes.len() + chunk.len() > 8 * 1024 * 1024 {
+                return Err(LlmError::Protocol("model list too large"));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        let json: Value =
+            serde_json::from_slice(&bytes).map_err(|_| LlmError::Protocol("invalid model list"))?;
+        let rows = json
+            .as_array()
+            .or_else(|| json["data"].as_array())
+            .or_else(|| json["models"].as_array())
+            .ok_or(LlmError::Protocol("expected model list"))?;
+        let mut models = std::collections::BTreeMap::new();
+        for row in rows {
+            let Some(id) = row
+                .as_str()
+                .or_else(|| row["id"].as_str())
+                .or_else(|| row["model"].as_str())
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+            else {
+                continue;
+            };
+            let supports = |param: &str| {
+                row["supported_parameters"]
+                    .as_array()
+                    .is_some_and(|params| params.iter().any(|p| p == param))
+            };
+            let display_name = row["display_name"]
+                .as_str()
+                .or_else(|| row["name"].as_str())
+                .map(str::to_owned);
+            let context_window = ["context_window", "context_length", "max_input_tokens"]
+                .iter()
+                .find_map(|k| row[k].as_u64())
+                .or_else(|| row["top_provider"]["context_length"].as_u64());
+            models.entry(id).or_insert_with(|| ModelDescriptor {
+                id: id.to_owned(),
+                display_name,
+                context_window,
+                supports_tools: row["supports_tools"] == true || supports("tools"),
+                supports_vision: row["supports_vision"] == true
+                    || row["architecture"]["input_modalities"]
+                        .as_array()
+                        .is_some_and(|m| m.iter().any(|v| v == "image")),
+                supports_reasoning: row["supports_reasoning"] == true
+                    || supports("reasoning")
+                    || supports("reasoning_effort"),
+            });
+        }
+        if !rows.is_empty() && models.is_empty() {
+            return Err(LlmError::Protocol("model list has no IDs"));
+        }
+        Ok(models.into_values().collect())
+    }
+
     /// Dropping the returned stream cancels the HTTP body, without a background task.
     pub async fn stream_turn(
         &self,
@@ -129,7 +244,7 @@ impl LlmClient {
         req: &LlmRequest<'_>,
     ) -> Result<TurnStream, LlmError> {
         validate(req)?;
-        let (path, body, decoder): (&str, Value, Box<dyn Decoder>) = match provider.protocol {
+        let (path, mut body, decoder): (&str, Value, Box<dyn Decoder>) = match provider.protocol {
             WireProtocol::OpenAiResponses => (
                 "responses",
                 responses::body(req),
@@ -146,6 +261,14 @@ impl LlmClient {
                 Box::<messages::Messages>::default(),
             ),
         };
+        if let Some(temp) = req.temperature
+            && (provider.protocol != WireProtocol::AnthropicMessages
+                || body["thinking"].is_null()
+                || body["thinking"]["type"] == "disabled"
+                || temp == 1.0)
+        {
+            body["temperature"] = json!(temp);
+        }
         let url = format!("{}/{path}", provider.base_url.trim_end_matches('/'));
         let res = self
             .http
@@ -204,6 +327,15 @@ async fn status_error(mut res: reqwest::Response) -> LlmError {
 }
 
 fn validate(req: &LlmRequest<'_>) -> Result<(), LlmError> {
+    if !matches!(
+        req.reasoning_effort.as_deref(),
+        None | Some("low" | "medium" | "high")
+    ) {
+        return Err(LlmError::InvalidRequest("unknown reasoning effort"));
+    }
+    if req.temperature.is_some_and(|n| !n.is_finite() || n < 0.) {
+        return Err(LlmError::InvalidRequest("invalid temperature"));
+    }
     if req.model.trim().is_empty() || req.max_output_tokens == Some(0) {
         return Err(LlmError::InvalidRequest(
             "missing model or zero token budget",

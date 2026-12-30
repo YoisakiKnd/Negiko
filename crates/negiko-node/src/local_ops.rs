@@ -169,12 +169,15 @@ impl NodeHandle {
             Op::LocalRunRecipe { recipe_id, cwd } => {
                 let recipe = self
                     .0
-                    .config
+                    .definitions
+                    .lock()
+                    .unwrap()
                     .recipes
                     .iter()
                     .find(|r| r.id == recipe_id)
-                    .context("unknown recipe")?;
-                self.recipe(recipe, self.cwd(&cwd)?, id, origin).await
+                    .context("unknown recipe")?
+                    .clone();
+                self.recipe(&recipe, self.cwd(&cwd)?, id, origin).await
             }
             _ => bail!("unsupported node request"),
         }

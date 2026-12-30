@@ -218,6 +218,11 @@ impl Relay {
             NodePing { .. }
             | AcpSpawn { .. }
             | PtyOpen { .. }
+            | LocalConfigGet
+            | LocalAgentUpsert { .. }
+            | LocalAgentRemove { .. }
+            | LocalRecipeUpsert { .. }
+            | LocalRecipeRemove { .. }
             | LocalOpenApp { .. }
             | LocalFsTree { .. }
             | LocalFsRead { .. }
@@ -284,6 +289,15 @@ impl Relay {
         }
         let mut opened = vec![];
         match &f.payload {
+            // Only accept the live catalog for this authenticated socket. Never
+            // accept identity, policy or another node's presence from this list.
+            NodePresence { nodes } if nodes.len() == 1 && nodes[0].node_id == nid => {
+                if let Some(node) = self.nodes.get_mut(nid) {
+                    node.summary.agents.clone_from(&nodes[0].agents);
+                    node.summary.recipes.clone_from(&nodes[0].recipes);
+                }
+                return true;
+            }
             NodePolicy { security_mode } => {
                 if let Some(node) = self.nodes.get_mut(nid) {
                     node.summary.security_mode = *security_mode;
@@ -323,6 +337,7 @@ impl Relay {
             Ack
             | Error { .. }
             | NodePong { .. }
+            | LocalConfigState { .. }
             | LocalFsEntries { .. }
             | LocalFsContent { .. }
             | LocalGitState { .. } => {}
