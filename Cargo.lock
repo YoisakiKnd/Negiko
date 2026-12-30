@@ -978,10 +978,12 @@ dependencies = [
  "anyhow",
  "async-trait",
  "clap",
+ "futures-util",
  "negiko-node",
- "negiko-protocol",
+ "serde_json",
  "tempfile",
  "tokio",
+ "tokio-tungstenite",
 ]
 
 [[package]]

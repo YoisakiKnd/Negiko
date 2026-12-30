@@ -75,21 +75,36 @@ impl ConfigPaths {
 
 impl NodeHandle {
     pub async fn connect_hub(&self, credentials: Credentials) -> Result<()> {
-        ensure!(
-            self.0.config.security_mode != SecurityMode::LocalOnly,
-            "local only mode"
-        );
+        ensure!(self.0.config.hub.enabled, "hub disabled by configuration");
         secure_endpoint(&credentials.bridge_ws_url, "wss", "ws")?;
+        let mut policy = self.0.policy.subscribe();
         let mut backoff = Duration::from_millis(250);
         loop {
+            let epoch = policy
+                .wait_for(|p| p.mode != SecurityMode::LocalOnly)
+                .await?
+                .disconnect_epoch;
             let start = Instant::now();
-            if let Err(e) = self.bridge(&credentials).await {
-                eprintln!("hub disconnected: {e}");
+            // Cancel the entire connection future, including a pending handshake,
+            // blocked send, or local approval. Never depend on the PTY event bus.
+            tokio::select! {
+                biased;
+                _ = policy.wait_for(|p|p.disconnect_epoch!=epoch) => {
+                    backoff=Duration::from_millis(250);
+                    continue;
+                }
+                result=self.bridge(&credentials)=>if let Err(e)=result { eprintln!("hub disconnected: {e}"); }
             }
             if start.elapsed() >= Duration::from_secs(60) {
                 backoff = Duration::from_millis(250);
             }
-            time::sleep(backoff).await;
+            tokio::select! {
+                _=policy.wait_for(|p|p.disconnect_epoch!=epoch)=>{
+                    backoff=Duration::from_millis(250);
+                    continue;
+                }
+                _=time::sleep(backoff)=>{}
+            }
             backoff = (backoff * 2).min(Duration::from_secs(30));
         }
     }
@@ -131,7 +146,14 @@ impl NodeHandle {
             node_id == creds.node_id && (1..=300000).contains(&heartbeat_ms),
             "invalid hub identity or heartbeat"
         );
-        self.pump(ws, Some((&node_id, Duration::from_millis(heartbeat_ms))))
-            .await
+        self.pump(
+            ws,
+            Some((
+                &node_id,
+                Duration::from_millis(heartbeat_ms),
+                n.security_mode,
+            )),
+        )
+        .await
     }
 }

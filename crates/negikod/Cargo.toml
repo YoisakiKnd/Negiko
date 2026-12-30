@@ -6,11 +6,13 @@ publish.workspace = true
 
 [dependencies]
 async-trait.workspace = true
-negiko-protocol.workspace = true
 negiko-node.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+futures-util.workspace = true
+serde_json.workspace = true
+tokio-tungstenite.workspace = true
 tempfile.workspace = true

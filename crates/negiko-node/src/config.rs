@@ -25,9 +25,19 @@ pub struct Recipe {
     #[serde(default)]
     pub run_in_pty: bool,
 }
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default)]
 pub struct HubConfig {
+    pub enabled: bool,
     pub url: Option<String>,
+}
+impl Default for HubConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            url: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -41,6 +51,9 @@ pub struct NodeConfig {
     pub recipes: Vec<Recipe>,
     #[serde(skip)]
     pub providers: Vec<ProviderProfile>,
+    /// Set only by ConfigPaths::load. Programmatic configs are memory-only.
+    #[serde(skip)]
+    pub paths: Option<ConfigPaths>,
 }
 impl Default for NodeConfig {
     fn default() -> Self {
@@ -54,6 +67,7 @@ impl Default for NodeConfig {
             acp_agents: presets(),
             recipes: vec![],
             providers: vec![],
+            paths: None,
         }
     }
 }
@@ -124,7 +138,7 @@ pub struct Credentials {
     pub device_token: String,
     pub bridge_ws_url: String,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct Providers {
     providers: Vec<ProviderProfile>,
 }
@@ -162,6 +176,30 @@ impl ConfigPaths {
             })
         }
     }
+    /// Bootstrap without implicitly sharing the directory from which a service
+    /// manager (or a first-time status invocation) happened to launch us.
+    pub fn load_or_init(&self) -> Result<NodeConfig> {
+        if !self.node_file.try_exists()? {
+            fs::create_dir_all(&self.directory)?;
+            let mut tmp = tempfile::NamedTempFile::new_in(&self.directory)?;
+            tmp.write_all(
+                br#"security_mode = "prompt_high_risk"
+# Add absolute workspace paths here before opening sessions.
+allowed_roots = []
+
+[hub]
+enabled = true
+"#,
+            )?;
+            tmp.as_file().sync_all()?;
+            if let Err(e) = tmp.persist_noclobber(&self.node_file)
+                && e.error.kind() != std::io::ErrorKind::AlreadyExists
+            {
+                return Err(e.error.into());
+            }
+        }
+        self.load()
+    }
     pub fn load(&self) -> Result<NodeConfig> {
         let mut config = NodeConfig::parse(
             &fs::read_to_string(&self.node_file)
@@ -174,6 +212,7 @@ impl ConfigPaths {
                 .map_err(|_| anyhow::anyhow!("invalid providers.toml"))?;
             config.providers = cfg.providers;
         }
+        config.paths = Some(self.clone());
         Ok(config)
     }
     pub fn credentials(&self) -> Result<Option<Credentials>> {
@@ -186,11 +225,22 @@ impl ConfigPaths {
         )?))
     }
     pub fn save_credentials(&self, creds: &Credentials) -> Result<()> {
+        self.save_private("credentials.toml", creds)
+    }
+    pub(crate) fn save_providers(&self, profiles: &[ProviderProfile]) -> Result<()> {
+        self.save_private(
+            "providers.toml",
+            &Providers {
+                providers: profiles.to_vec(),
+            },
+        )
+    }
+    fn save_private(&self, name: &str, value: &impl Serialize) -> Result<()> {
         fs::create_dir_all(&self.directory)?;
         let mut file = tempfile::NamedTempFile::new_in(&self.directory)?;
-        file.write_all(toml::to_string(creds)?.as_bytes())?;
+        file.write_all(toml::to_string(value)?.as_bytes())?;
         file.as_file().sync_all()?;
-        file.persist(self.directory.join("credentials.toml"))?;
+        file.persist(self.directory.join(name))?;
         Ok(())
     }
 }

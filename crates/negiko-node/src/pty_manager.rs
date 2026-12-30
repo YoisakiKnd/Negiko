@@ -1,4 +1,4 @@
-use crate::{Bus, Packet};
+use crate::{Bus, Origin, Packet};
 use anyhow::{Context, Result, ensure};
 use negiko_protocol::{ControlOp as Op, FrameKind};
 use negiko_term::ScreenState;
@@ -10,9 +10,11 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
+use tokio::sync::broadcast::{Receiver, error::TryRecvError};
 use uuid::Uuid;
 
 struct Session {
+    shared: bool,
     screen: Arc<Mutex<ScreenState>>,
     master: Mutex<Box<dyn MasterPty + Send>>,
     writer: Mutex<Box<dyn Write + Send>>,
@@ -73,6 +75,7 @@ impl PtyManager {
             drop(pair.slave);
             let session_id = Uuid::new_v4();
             let session = Session {
+                shared: bus.hub.is_some(),
                 screen: screen.clone(),
                 master: Mutex::new(pair.master),
                 writer: Mutex::new(writer),
@@ -168,9 +171,11 @@ impl PtyManager {
     pub fn snapshot(
         &self,
         id: Uuid,
-        receiver: Option<&tokio::sync::broadcast::Receiver<Packet>>,
+        origin: Origin,
+        receiver: Option<&Receiver<Packet>>,
     ) -> Result<(Packet, usize)> {
         let session = self.session(id)?;
+        ensure!(origin == Origin::Local || session.shared, "private PTY");
         let state = session.screen.lock().unwrap();
         // The reader publishes raw output under this same lock. Mark the
         // precise queue boundary already reflected in this repaint.
@@ -179,6 +184,37 @@ impl PtyManager {
             Packet::binary(FrameKind::ScreenSnapshot, id, &state.encode_snapshot()),
             pending,
         ))
+    }
+    /// Rebase a lagged subscriber without replaying old output over the new
+    /// grids. PTY readers hold the same locks through process() and publish().
+    /// Keep surviving control frames, in order. No network I/O under locks.
+    pub fn recover(&self, origin: Origin, events: &mut Receiver<Packet>) -> Vec<Packet> {
+        let pool = self.pool.lock().unwrap();
+        let screens: Vec<_> = pool
+            .iter()
+            .filter(|(_, session)| origin == Origin::Local || session.shared)
+            .map(|(&id, session)| (id, session.screen.lock().unwrap()))
+            .collect();
+        let mut packets = Vec::new();
+        let mut pending = events.len();
+        while pending > 0 {
+            match events.try_recv() {
+                Ok(packet) => {
+                    if matches!(packet, Packet::Control(_)) {
+                        packets.push(packet);
+                    }
+                    pending -= 1;
+                }
+                Err(TryRecvError::Lagged(skipped)) => {
+                    pending = pending.saturating_sub(skipped as usize)
+                }
+                Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+            }
+        }
+        packets.extend(screens.into_iter().map(|(id, screen)| {
+            Packet::binary(FrameKind::ScreenSnapshot, id, &screen.encode_snapshot())
+        }));
+        packets
     }
     pub fn close(&self, id: Uuid) -> Result<()> {
         self.session(id)?.killer.lock().unwrap().kill()?;

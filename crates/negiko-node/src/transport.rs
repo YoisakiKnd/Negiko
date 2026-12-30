@@ -1,8 +1,12 @@
 use crate::{NodeHandle, Origin, Packet};
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::{SinkExt, StreamExt};
-use negiko_protocol::{ControlFrame, ControlOp as Op};
+use negiko_protocol::{ControlFrame, ControlOp as Op, SecurityMode};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::sync::broadcast::{
+    Receiver,
+    error::{RecvError, TryRecvError},
+};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     net::TcpListener,
@@ -71,7 +75,7 @@ impl NodeHandle {
     pub(crate) async fn pump<S: AsyncRead + AsyncWrite + Unpin>(
         &self,
         mut ws: WebSocketStream<S>,
-        hub: Option<(&str, Duration)>,
+        hub: Option<(&str, Duration, SecurityMode)>,
     ) -> Result<()> {
         let origin = if hub.is_some() {
             Origin::Hub
@@ -83,18 +87,40 @@ impl NodeHandle {
             Origin::Hub => self.0.bus.hub.as_ref().context("hub disabled")?.subscribe(),
             Origin::Local => self.subscribe(),
         };
-        let period = hub.map_or(Duration::from_secs(60), |(_, p)| p);
+        // Policy can change between sending hello and receiving welcome.
+        if let Some((_, _, announced)) = hub
+            && announced != self.security_mode()
+        {
+            send(
+                &mut ws,
+                Packet::control(
+                    "",
+                    Op::NodePolicy {
+                        security_mode: self.security_mode(),
+                    },
+                ),
+            )
+            .await?;
+        }
+        let period = hub.map_or(Duration::from_secs(60), |(_, p, _)| p);
         let mut heartbeat = time::interval_at(Instant::now() + period, period);
         heartbeat.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
         let mut last_pong = Instant::now();
-        loop {
+        'socket: loop {
             let packet = tokio::select! {
                 _ = heartbeat.tick(), if hub.is_some() => {
                     ensure!(last_pong.elapsed() < period * 4, "hub heartbeat expired");
                     let timestamp_ms = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as i64;
                     Packet::control(&Uuid::new_v4().to_string(), Op::NodePing { timestamp_ms })
                 }
-                event = events.recv() => event.context("subscriber lagged; reconnect and request a snapshot")?,
+                event = events.recv() => match event {
+                    Ok(packet)=>packet,
+                    Err(RecvError::Closed)=>return Ok(()),
+                    Err(RecvError::Lagged(_))=>{
+                        self.recover(&mut ws,origin,&mut events).await?;
+                        continue;
+                    }
+                },
                 incoming = ws.next() => match incoming.context("socket ended")?? {
                     Message::Close(_) => return Ok(()),
                     Message::Ping(_) => { ws.flush().await?; continue; }
@@ -108,7 +134,7 @@ impl NodeHandle {
                             send(&mut ws, Packet::error("", "invalid control frame")).await?;
                             continue;
                         };
-                        if let Some((node_id, _)) = hub {
+                        if let Some((node_id, _, _)) = hub {
                             if frame.target_node_id.as_deref().is_some_and(|target| target != node_id) {
                                 bail!("wrong target node");
                             }
@@ -118,11 +144,20 @@ impl NodeHandle {
                             }
                         }
                         if let Op::PtySnapshotRequest { session_id } = frame.payload {
-                            match self.0.ptys.snapshot(session_id, Some(&events)) {
+                            match self.0.ptys.snapshot(session_id,origin, Some(&events)) {
                                 Ok((snapshot, pending)) => {
                                     // Anything queued before the snapshot must go first,
                                     // never apply old bytes to a freshly restored screen.
-                                    for _ in 0..pending { send(&mut ws, events.try_recv()?).await?; }
+                                    for _ in 0..pending {
+                                        match events.try_recv() {
+                                            Ok(event)=>send(&mut ws,event).await?,
+                                            Err(TryRecvError::Lagged(_))=>{
+                                                self.recover(&mut ws,origin,&mut events).await?;
+                                                continue 'socket;
+                                            }
+                                            Err(e)=>return Err(e.into()),
+                                        }
+                                    }
                                     snapshot
                                 }
                                 Err(e) => Packet::error(&frame.id, e),
@@ -136,6 +171,30 @@ impl NodeHandle {
             send(&mut ws, packet).await?;
         }
     }
+    async fn recover<S: AsyncRead + AsyncWrite + Unpin>(
+        &self,
+        ws: &mut WebSocketStream<S>,
+        origin: Origin,
+        events: &mut Receiver<Packet>,
+    ) -> Result<()> {
+        for packet in self.0.ptys.recover(origin, events) {
+            send(ws, packet).await?;
+        }
+        if origin == Origin::Hub {
+            // The dropped prefix could have contained the last policy update.
+            send(
+                ws,
+                Packet::control(
+                    "",
+                    Op::NodePolicy {
+                        security_mode: self.security_mode(),
+                    },
+                ),
+            )
+            .await?;
+        }
+        Ok(())
+    }
 }
 
 async fn send<S: AsyncRead + AsyncWrite + Unpin>(
@@ -144,4 +203,156 @@ async fn send<S: AsyncRead + AsyncWrite + Unpin>(
 ) -> Result<()> {
     time::timeout(Duration::from_secs(15), ws.send(packet.wire()?)).await??;
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::{
+        EVENT_CAPACITY,
+        config::{Credentials, NodeConfig},
+    };
+    use negiko_protocol::{BinaryFrame, FrameKind};
+    use negiko_term::ScreenSnapshot;
+
+    fn frame(payload: Op) -> ControlFrame {
+        ControlFrame {
+            id: "probe".into(),
+            target_node_id: None,
+            payload,
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn lag_repaints_shared_ptys_without_disconnect_or_private_snapshots() {
+        time::timeout(Duration::from_secs(10), async {
+            let dir = tempfile::tempdir().unwrap();
+            let node = NodeHandle::new(NodeConfig {
+                security_mode: SecurityMode::FullTrust,
+                allowed_roots: vec![dir.path().to_owned()],
+                ..Default::default()
+            })
+            .unwrap();
+            let mut watch = node.subscribe();
+            let mut shared = Vec::new();
+            for origin in [Origin::Local, Origin::Hub, Origin::Hub] {
+                let open = Op::PtyOpen {
+                    cwd: dir.path().to_string_lossy().into_owned(),
+                    rows: 10,
+                    cols: 40,
+                    program: Some("/bin/sh".into()),
+                    args: vec!["-c".into(), "printf live; exec /bin/cat".into()],
+                };
+                let Packet::Control(reply) = node.request(origin, frame(open)).await else {
+                    panic!()
+                };
+                let Op::PtyOpened { session_id } = reply.payload else {
+                    panic!("{:?}", reply.payload)
+                };
+                if origin == Origin::Hub {
+                    shared.push(session_id);
+                }
+                let mut output = Vec::new();
+                while output.len() < 4 {
+                    let Packet::Binary(data) = watch.recv().await.unwrap() else {
+                        panic!()
+                    };
+                    let frame = BinaryFrame::decode(&data).unwrap();
+                    assert_eq!(frame.session_id, session_id);
+                    output.extend_from_slice(frame.payload);
+                }
+                assert_eq!(output, b"live");
+            }
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let creds = Credentials {
+                node_id: "n".into(),
+                device_token: "key".into(),
+                bridge_ws_url: format!("ws://{}/bridge", listener.local_addr().unwrap()),
+            };
+            let client = node.clone();
+            let task = tokio::spawn(async move { client.connect_hub(creds).await });
+            let mut socket = tokio_tungstenite::accept_async(listener.accept().await.unwrap().0)
+                .await
+                .unwrap();
+            assert!(matches!(socket.next().await, Some(Ok(Message::Text(_)))));
+            send(
+                &mut socket,
+                Packet::control(
+                    "hello",
+                    Op::NodeWelcome {
+                        node_id: "n".into(),
+                        version: 1,
+                        heartbeat_ms: 30000,
+                    },
+                ),
+            )
+            .await
+            .unwrap();
+            send(
+                &mut socket,
+                Packet::control("ping", Op::NodePing { timestamp_ms: 1 }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                socket.next().await.unwrap().unwrap(),
+                Packet::control("ping", Op::NodePong { timestamp_ms: 1 })
+                    .wire()
+                    .unwrap()
+            );
+            // The single-thread executor cannot poll the bridge during this burst.
+            // Saturate the real broadcast ring without relying on TCP buffer sizes.
+            assert_eq!(EVENT_CAPACITY, 4096);
+            for _ in 0..=EVENT_CAPACITY {
+                node.0
+                    .bus
+                    .send(Packet::binary(FrameKind::PtyStdout, shared[0], b"stale"));
+            }
+            node.0.bus.emit("survivor", Op::Ack);
+            assert_eq!(
+                socket.next().await.unwrap().unwrap(),
+                Packet::control("survivor", Op::Ack).wire().unwrap()
+            );
+            for _ in 0..2 {
+                let Message::Binary(bytes) = socket.next().await.unwrap().unwrap() else {
+                    panic!("missing repaint")
+                };
+                let binary = BinaryFrame::decode(&bytes).unwrap();
+                assert_eq!(binary.kind, FrameKind::ScreenSnapshot);
+                assert!(shared.contains(&binary.session_id));
+                shared.retain(|id| *id != binary.session_id);
+                assert_eq!(
+                    ScreenSnapshot::decode(binary.payload).unwrap().contents(),
+                    "live"
+                );
+            }
+            assert_eq!(
+                socket.next().await.unwrap().unwrap(),
+                Packet::control(
+                    "",
+                    Op::NodePolicy {
+                        security_mode: SecurityMode::FullTrust
+                    }
+                )
+                .wire()
+                .unwrap()
+            );
+            send(
+                &mut socket,
+                Packet::control("still-open", Op::NodePing { timestamp_ms: 2 }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                socket.next().await.unwrap().unwrap(),
+                Packet::control("still-open", Op::NodePong { timestamp_ms: 2 })
+                    .wire()
+                    .unwrap()
+            );
+            task.abort();
+            let _ = task.await;
+        })
+        .await
+        .unwrap();
+    }
 }

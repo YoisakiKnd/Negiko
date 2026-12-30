@@ -226,7 +226,7 @@ display_name="Local"
 scope="local"
 protocol="openai_completions"
 base_url="http://{addr}/v1"
-api_key="private"
+api_key="old"
 [providers.extra_headers]
 x-project="negiko"
 "#
@@ -234,6 +234,9 @@ x-project="negiko"
     )
     .unwrap();
     let node = NodeHandle::new(paths.load().unwrap()).unwrap();
+    let mut updated = paths.load().unwrap().providers.remove(0);
+    updated.api_key = Some("private".into());
+    node.upsert_local_provider(updated).unwrap();
     let thread_id = Uuid::new_v4();
     let op = Op::BotTurnStart {
         thread_id,
@@ -301,4 +304,46 @@ x-project="negiko"
         }
     }
     assert_eq!(seen, ["started", "thinking", "text"]);
+}
+
+#[tokio::test]
+async fn only_local_policy_can_suspend_and_resume_the_same_connector() {
+    use SecurityMode::*;
+    use negiko_node::config::Credentials;
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let node = NodeHandle::new(NodeConfig::default()).unwrap();
+    let creds = Credentials {
+        node_id: "n".into(),
+        device_token: "secret".into(),
+        bridge_ws_url: format!("ws://{}/bridge", server.local_addr().unwrap()),
+    };
+    let client = node.clone();
+    let task = tokio::spawn(async move { client.connect_hub(creds).await });
+    timeout(Duration::from_secs(6),async {
+        let mut ws=tokio_tungstenite::accept_async(server.accept().await.unwrap().0).await.unwrap();
+        assert!(matches!(next(&mut ws).await,Op::NodeHello{security_mode:PromptHighRisk,..}));
+        ws.send(wire(Op::NodeWelcome{node_id:"n".into(),version:1,heartbeat_ms:30000})).await.unwrap();
+        ws.send(wire(Op::NodePolicy{security_mode:FullTrust})).await.unwrap();
+        assert!(matches!(next(&mut ws).await,Op::Error{..}));
+        assert_eq!(node.security_mode(),PromptHighRisk);
+        for security_mode in [FullTrust,PromptHighRisk,LocalOnly] {
+            let change=Op::NodePolicy{security_mode};
+            let reply=node.request(Origin::Local,frame(change.clone())).await;
+            assert!(matches!(reply,Packet::Control(f) if f.payload==Op::Ack));
+            assert_eq!(node.summary("n".into()).security_mode,security_mode);
+            if security_mode!=LocalOnly {assert_eq!(next(&mut ws).await,change);}
+        }
+        assert!(matches!(ws.next().await,None|Some(Err(_))|Some(Ok(Message::Close(_)))));
+        for op in [Op::NodeList,Op::NodePolicy{security_mode:FullTrust}] {
+            assert!(matches!(node.request(Origin::Hub,frame(op)).await,Packet::Control(f) if matches!(f.payload,Op::Error{..})));
+        }
+        assert!(matches!(node.request(Origin::Local,frame(Op::NodeList)).await,Packet::Control(f) if matches!(f.payload,Op::NodePresence{..})));
+        assert!(timeout(Duration::from_millis(450),server.accept()).await.is_err());
+        assert!(!task.is_finished());
+        node.request(Origin::Local,frame(Op::NodePolicy{security_mode:FullTrust})).await;
+        let mut resumed=tokio_tungstenite::accept_async(server.accept().await.unwrap().0).await.unwrap();
+        assert!(matches!(next(&mut resumed).await,Op::NodeHello{security_mode:FullTrust,..}));
+    }).await.unwrap();
+    task.abort();
+    let _ = task.await;
 }

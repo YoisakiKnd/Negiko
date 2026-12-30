@@ -27,7 +27,6 @@ enum Action {
 
 use anyhow::{Context, Result, ensure};
 use negiko_node::{NodeHandle, config::ConfigPaths, local_ops::LocalConfirmation};
-use negiko_protocol::SecurityMode;
 use std::{
     fs::{self, File},
     io::{IsTerminal, Write},
@@ -59,7 +58,7 @@ impl LocalConfirmation for Console {
 async fn main() -> Result<()> {
     let cli = Cli::parse();
     let paths = ConfigPaths::resolve(cli.config)?;
-    let cfg = paths.load()?;
+    let cfg = paths.load_or_init()?;
     let state = paths.directory.join("negikod.lock");
     match cli.command {
         Action::Pair { code, hub } => {
@@ -100,7 +99,9 @@ async fn main() -> Result<()> {
                 .context("daemon already running or lock unavailable")?;
             let listener = TcpListener::bind(listen).await?;
             let endpoint = format!("ws://{}/ws", listener.local_addr()?);
-            let creds = if cfg.security_mode != SecurityMode::LocalOnly {
+            // A paired connector waits while LocalOnly is active, so a live
+            // policy change can resume it without restarting the daemon.
+            let creds = if cfg.hub.enabled {
                 paths.credentials()?
             } else {
                 None

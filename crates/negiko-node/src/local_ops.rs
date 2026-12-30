@@ -26,6 +26,23 @@ impl LocalConfirmation for DenyUnlisted {
     }
 }
 
+/// Normalize the editor name before both policy checks and execution.
+fn editor_command(app: &str) -> Option<(&'static str, &'static str)> {
+    match app {
+        "vscode" | "code" => Some(("code", "Visual Studio Code")),
+        "cursor" => Some(("cursor", "Cursor")),
+        "zed" => Some(("zed", "Zed")),
+        _ => None,
+    }
+}
+
+fn launch(cmd: &mut Command) -> std::io::Result<tokio::process::Child> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+}
+
 pub(crate) fn canonical_dir(path: &Path) -> Result<PathBuf> {
     let path = path.canonicalize()?;
     ensure!(path.is_dir(), "not a directory");
@@ -51,7 +68,7 @@ impl NodeHandle {
         Ok(path)
     }
     pub(crate) async fn confirm_program(&self, program: &str, target: &Path) -> Result<()> {
-        if self.0.config.security_mode == SecurityMode::PromptHighRisk {
+        if self.security_mode() == SecurityMode::PromptHighRisk {
             ensure!(
                 self.0.confirm.confirm(program, target).await,
                 "local approval required"
@@ -109,15 +126,21 @@ impl NodeHandle {
                 column,
             } => {
                 let target = self.checked(target)?;
-                let editor = matches!(app.as_str(), "cursor" | "code" | "zed");
-                if !editor && !matches!(app.as_str(), "finder" | "open") {
+                let editor = editor_command(&app);
+                if editor.is_none() && !matches!(app.as_str(), "finder" | "open") {
                     self.confirm_program(&app, &target).await?;
+                    self.authorize(origin)?;
                 }
-                let mut cmd = Command::new(if app == "finder" { "open" } else { &app });
+                let program = editor.map(|(cli, _)| cli).unwrap_or(if app == "finder" {
+                    "open"
+                } else {
+                    &app
+                });
+                let mut cmd = Command::new(program);
                 if app == "finder" {
                     cmd.arg("-R");
                 }
-                if let Some(line) = line.filter(|_| editor) {
+                if let Some(line) = line.filter(|_| editor.is_some()) {
                     if app != "zed" {
                         cmd.arg("--goto");
                     }
@@ -127,13 +150,17 @@ impl NodeHandle {
                         column.unwrap_or(1)
                     ));
                 } else {
-                    cmd.arg(target);
+                    cmd.arg(&target);
                 }
-                let mut child = cmd
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn()?;
+                let mut child = match (launch(&mut cmd), editor) {
+                    (Err(e), Some((_, bundle)))
+                        if cfg!(target_os = "macos")
+                            && e.kind() == std::io::ErrorKind::NotFound =>
+                    {
+                        launch(Command::new("open").args(["-a", bundle]).arg(&target))?
+                    }
+                    (result, _) => result?,
+                };
                 tokio::spawn(async move {
                     let _ = child.wait().await;
                 });

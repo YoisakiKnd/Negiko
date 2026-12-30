@@ -15,14 +15,14 @@ use local_ops::{DenyUnlisted, LocalConfirmation, canonical_dir};
 use negiko_llm::{LlmClient, LlmRequest};
 use negiko_protocol::{
     BinaryFrame, CanonicalThread, ControlFrame, ControlOp as Op, FrameKind, NodeSummary,
-    SecurityMode, UnifiedEvent,
+    ProviderProfile, ProviderScope, PublicProviderInfo, SecurityMode, UnifiedEvent,
 };
 use pty_manager::PtyManager;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
 };
-use tokio::sync::{broadcast, oneshot};
+use tokio::sync::{broadcast, oneshot, watch};
 use uuid::Uuid;
 
 /// Assigned by the transport, never deserialized from a peer.
@@ -101,8 +101,19 @@ impl Bus {
     }
 }
 
+const EVENT_CAPACITY: usize = 4096;
+
+#[derive(Clone, Copy)]
+struct Policy {
+    mode: SecurityMode,
+    // Even a quick LocalOnly -> FullTrust must invalidate the previous socket.
+    disconnect_epoch: u64,
+}
+
 struct Core {
     config: NodeConfig,
+    policy: watch::Sender<Policy>,
+    providers: Mutex<Vec<ProviderProfile>>,
     confirm: Arc<dyn LocalConfirmation>,
     bus: Bus,
     ptys: PtyManager,
@@ -134,10 +145,16 @@ impl NodeHandle {
             *root = canonical_dir(root)?;
         }
         let bus = Bus {
-            local: broadcast::channel(512).0,
-            hub: Some(broadcast::channel(512).0),
+            local: broadcast::channel(EVENT_CAPACITY).0,
+            hub: Some(broadcast::channel(EVENT_CAPACITY).0),
         };
         Ok(Self(Arc::new(Core {
+            policy: watch::channel(Policy {
+                mode: config.security_mode,
+                disconnect_epoch: 0,
+            })
+            .0,
+            providers: Mutex::new(std::mem::take(&mut config.providers)),
             config,
             confirm,
             ptys: PtyManager::new(bus.clone()),
@@ -150,6 +167,85 @@ impl NodeHandle {
     pub fn subscribe(&self) -> broadcast::Receiver<Packet> {
         self.0.bus.local.subscribe()
     }
+    pub fn security_mode(&self) -> SecurityMode {
+        self.0.policy.borrow().mode
+    }
+
+    fn set_policy(&self, id: &str, security_mode: SecurityMode) {
+        self.0.policy.send_if_modified(|state| {
+            if state.mode == security_mode {
+                return false;
+            }
+            let previous = state.mode;
+            state.mode = security_mode;
+            if security_mode == SecurityMode::LocalOnly {
+                state.disconnect_epoch += 1;
+            }
+            let update = Op::NodePolicy { security_mode };
+            if security_mode == SecurityMode::LocalOnly || previous == SecurityMode::LocalOnly {
+                // Reconnection announces the current policy in NodeHello.
+                self.0.bus.scoped(Origin::Local).emit(id, update);
+            } else {
+                self.0.bus.emit(id, update);
+            }
+            true
+        });
+    }
+
+    pub fn public_providers(&self) -> Vec<PublicProviderInfo> {
+        self.0
+            .providers
+            .lock()
+            .unwrap()
+            .iter()
+            .map(PublicProviderInfo::from)
+            .collect()
+    }
+
+    /// Serialize mutations across all clones. Publish only once the atomic
+    /// file replacement succeeds; failed saves leave the live list untouched.
+    fn update_providers(
+        &self,
+        edit: impl FnOnce(&mut Vec<ProviderProfile>) -> bool,
+    ) -> Result<bool> {
+        let mut providers = self.0.providers.lock().unwrap();
+        let mut next = providers.clone();
+        if !edit(&mut next) {
+            return Ok(false);
+        }
+        if let Some(paths) = &self.0.config.paths {
+            paths.save_providers(&next)?;
+        }
+        *providers = next;
+        Ok(true)
+    }
+    pub fn upsert_local_provider(&self, profile: ProviderProfile) -> Result<PublicProviderInfo> {
+        ensure!(
+            profile.scope == ProviderScope::Local,
+            "expected a local provider"
+        );
+        ensure!(!profile.provider_id.trim().is_empty(), "empty provider ID");
+        let public = PublicProviderInfo::from(&profile);
+        self.update_providers(|list| {
+            if let Some(existing) = list
+                .iter_mut()
+                .find(|p| p.provider_id == profile.provider_id)
+            {
+                *existing = profile;
+            } else {
+                list.push(profile);
+            }
+            true
+        })?;
+        Ok(public)
+    }
+    pub fn remove_local_provider(&self, provider_id: &str) -> Result<bool> {
+        self.update_providers(|list| {
+            let len = list.len();
+            list.retain(|p| p.provider_id != provider_id);
+            list.len() != len
+        })
+    }
     pub fn summary(&self, node_id: String) -> NodeSummary {
         let cfg = &self.0.config;
         NodeSummary {
@@ -157,7 +253,7 @@ impl NodeHandle {
             display_name: cfg.node_name.clone(),
             os_info: std::env::consts::OS.into(),
             online: true,
-            security_mode: cfg.security_mode,
+            security_mode: self.security_mode(),
             agents: cfg.acp_agents.keys().cloned().collect(),
             recipes: cfg.recipes.iter().map(|r| r.id.clone()).collect(),
             allowed_roots: cfg
@@ -169,7 +265,7 @@ impl NodeHandle {
     }
     fn authorize(&self, origin: Origin) -> Result<()> {
         ensure!(
-            origin == Origin::Local || self.0.config.security_mode != SecurityMode::LocalOnly,
+            origin == Origin::Local || self.security_mode() != SecurityMode::LocalOnly,
             "node is local only"
         );
         Ok(())
@@ -190,6 +286,14 @@ impl NodeHandle {
         self.authorize(origin)?;
         let core = &self.0;
         let reply = match op {
+            Op::NodePolicy { security_mode } => {
+                ensure!(
+                    origin == Origin::Local,
+                    "only a local operator can change node policy"
+                );
+                self.set_policy(id, security_mode);
+                Op::Ack
+            }
             Op::NodeList => Op::NodePresence {
                 nodes: vec![self.summary("local".into())],
             },
@@ -205,6 +309,7 @@ impl NodeHandle {
                 if origin == Origin::Hub {
                     self.confirm_program(program.as_deref().unwrap_or("default shell"), &cwd)
                         .await?;
+                    self.authorize(origin)?;
                 }
                 let session_id = core
                     .ptys
@@ -226,7 +331,7 @@ impl NodeHandle {
                 Op::Ack
             }
             Op::PtySnapshotRequest { session_id } => {
-                return Ok(core.ptys.snapshot(session_id, None)?.0);
+                return Ok(core.ptys.snapshot(session_id, origin, None)?.0);
             }
             Op::AcpSpawn { agent, cwd } => {
                 let config = core
@@ -277,8 +382,9 @@ impl NodeHandle {
                     "local providers are not exposed to the hub"
                 );
                 let provider = core
-                    .config
                     .providers
+                    .lock()
+                    .unwrap()
                     .iter()
                     .find(|p| p.provider_id == provider_id)
                     .context("unknown local provider")?
