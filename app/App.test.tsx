@@ -349,18 +349,18 @@ test('PTY snapshot, stdout, drag selection, input and control bytes', async () =
 
 test('Focused workspace Git, editor, files and recipe', async () => {
   const app = await terminal();
+  await app.waitFor('workspace-inspector');
   await app.press('git-status');
-  await app.waitFor('/work2');
+  await app.waitFor('M lib.rs');
   expect(app.texts().join(' ')).toContain('main · 1 changed');
-  await app.press('git-status');
   await app.press('Files');
   await app.press('lib.rs');
-  await app.waitFor('fn main() {}');
-  await app.press('Close');
+  await app.waitFor('inspector-editor');
   await app.press('VS Code');
   await app.press('Transcript');
   expect(app.texts().join(' ')).toContain('opened vscode');
   await app.press('Close');
+  await app.press('Recipes');
   await app.press('Run lint');
   await app.waitFor('Exit 0 · Checked lint');
 });
@@ -406,6 +406,7 @@ test('Public cleartext Hub is rejected before login', async () => {
 test('Single, Split and Grid retain PTYs, the attached recipe and ACP priority', async () => {
   const app = await terminal();
   await app.press('Split');
+  await app.press('Recipes');
   await app.press('Run watch');
   await app.waitFor('watch · Build Mac');
   await app.press('Grid');
@@ -681,7 +682,7 @@ test('Studio v2 pins nested projects, creates subfolders, filters and prefills n
   await app.waitFor('Tab 1');
   await app.press('Pin workspace');
   await app.press('Browse subfolders');
-  await app.press('projects');
+  await app.press('id:workspace-picker >> projects');
   await app.press('app-a');
   await app.waitFor('Selected: /work/projects/app-a');
   await app.press('..');
@@ -788,6 +789,7 @@ test('Studio v2 parent, child and recipe PTY survive layout changes and collapse
   await app.waitFor('Tab 2');
   await app.press('▾ 1 个已完成');
   await app.press('session-' + root.id);
+  await app.press('Recipes');
   await app.press('Run watch');
   await app.waitFor('watch · Build Mac');
   await app.waitUntil(() =>
@@ -827,7 +829,7 @@ test('Studio v2 ACP sends image, text file and searchable workspace mention, rev
   await app.waitFor('local.txt');
   await app.press('Mention file');
   await app.type('file-search', 'lib');
-  await app.press('lib.rs');
+  await app.press('id:mention-browser >> lib.rs');
   await app.waitFor('@lib.rs');
   await app.type('acp-input', 'Rich review');
   await app.press('Prompt');
@@ -939,9 +941,12 @@ test('Studio v2 compact drawer, rename, dock toggle and project unpin', async ()
   await app.press('+ Terminal');
   await app.press('Open terminal');
   await app.waitFor('terminal-grid');
-  const height = app.layout('terminal-grid')!.height;
-  await app.press('Toggle dock');
-  expect(app.layout('terminal-grid')!.height > height).toBe(true);
+  // At narrow viewport (710px), right inspector auto-collapses and can be toggled on/off
+  expect(app.layout('workspace-inspector')).toBeNull();
+  await app.press('toggle-inspector');
+  await app.waitFor('workspace-inspector');
+  await app.press('toggle-inspector');
+  await app.waitUntil(() => !app.layout('workspace-inspector'));
   await app.press('Rename session');
   await app.clear('session-name');
   await app.type('session-name', 'Named task');
@@ -960,6 +965,8 @@ test('Stage 3 Studio CLI controls: Pi RPC model/thinking/mode, Plan, slash autoc
   await app.press('pi');
   await app.press('Start agent');
   await app.waitFor('cli-control-bar');
+  // CLI control bar lives inside the bottom composer toolbar below the text input
+  expect(app.layout('cli-control-bar')!.y).toBeGreaterThanOrEqual(app.layout('acp-input')!.y);
   expect(app.texts()).toContain('Pi');
   expect(app.texts()).toContain('Ctx 25%');
   expect(app.texts()).toContain('$0.04');
@@ -968,7 +975,7 @@ test('Stage 3 Studio CLI controls: Pi RPC model/thinking/mode, Plan, slash autoc
   await app.press('cli-model-picker');
   await app.waitFor('GPT-5.4 · openai');
   await app.press('GPT-5.4 · openai');
-  await app.waitFor('Model: gpt-5.4');
+  await app.waitFor('GPT-5.4');
 
   await app.press('cli-thinking-picker');
   await app.waitFor('xhigh');
@@ -978,7 +985,7 @@ test('Stage 3 Studio CLI controls: Pi RPC model/thinking/mode, Plan, slash autoc
   await app.press('cli-mode-picker');
   await app.waitFor('Architect');
   await app.press('Architect');
-  await app.waitFor('Mode: architect');
+  await app.waitFor('Mode: Architect');
 
   // Slash command autocomplete fills `/fix-tests `
   await app.type('acp-input', '/fix');
@@ -1097,8 +1104,20 @@ test('Stage 3 Studio WorkspaceInspector Files Editor/Save, Git Diff/Stage/Commit
   await app.press('codex');
   await app.press('Start agent');
   await app.waitFor('acp-input');
+  await app.waitFor('cli-control-bar');
 
-  // Open right collapsible WorkspaceInspector
+  // Verify ACP agent advertising BOTH available_modes AND a duplicate `mode` config_option
+  // renders ONLY ONE Mode selector inside the bottom composer toolbar!
+  expect(app.layout('cli-control-bar')!.y).toBeGreaterThanOrEqual(app.layout('acp-input')!.y);
+  expect(app.texts()).toContain('Gemini 4 Neon');
+  expect(app.texts()).toContain('Thinking: high');
+  expect(app.texts().filter((t) => t.startsWith('Mode:'))).toEqual(['Mode: Default']);
+  expect(app.layout('cli-config-mode')).toBeNull();
+
+  // Right WorkspaceInspector opens by default on wide desktop (1280px) and can be toggled
+  await app.waitFor('workspace-inspector');
+  await app.press('toggle-inspector');
+  await app.waitUntil(() => !app.layout('workspace-inspector'));
   await app.press('toggle-inspector');
   await app.waitFor('workspace-inspector');
 
@@ -1109,7 +1128,7 @@ test('Stage 3 Studio WorkspaceInspector Files Editor/Save, Git Diff/Stage/Commit
   await app.press('Save file');
   await app.waitUntil(() => app.texts().join(' ').includes('Saved'));
 
-  // Git & Worktrees tab: inspect diff, Stage, Commit, + Worktree, Merge & Remove
+  // Git & Worktrees tab: inspect diff, Stage, Commit, + Worktree, Diff vs Base, Merge & Remove
   await app.press('Git & Worktrees');
   await app.waitFor('M lib.rs');
   await app.press('M lib.rs');
@@ -1124,6 +1143,8 @@ test('Stage 3 Studio WorkspaceInspector Files Editor/Save, Git Diff/Stage/Commit
   await app.type('worktree-name', 'wt-alpha');
   await app.press('+ Worktree');
   await app.waitFor('negiko/wt-alpha');
+  await app.press('Diff vs Base');
+  await app.waitFor('workspace-diff');
   await app.press('Merge & Remove');
   await app.waitUntil(() => app.texts().join(' ').includes('Merged worktree'));
 

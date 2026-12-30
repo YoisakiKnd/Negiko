@@ -69,7 +69,7 @@ export function Browser(props: BrowserProps) {
     });
   };
   return (
-    <View style={{ gap: 8 }}>
+    <View testID="mention-browser" style={{ gap: 8 }}>
       <Text style={{ ...label, color: colors().ink }}>{workspace + '/' + dir()}</Text>
       <If when={!mention}>
         <View style={wrap}>

@@ -2,10 +2,10 @@ import { signal, View, Text } from 'nsh';
 import { Input, ResizablePanelGroup, ResizablePanel } from 'nsh/base';
 import { AcpAgentPane } from '../components/AcpAgentPane';
 import { TerminalPane } from '../components/TerminalPane';
-import { LocalActionDock } from '../components/LocalActionDock';
 import { WorkspaceInspector } from '../components/WorkspaceInspector';
 import { WorkspacePicker } from '../components/WorkspacePicker';
 import { SessionSidebar } from '../components/SessionSidebar';
+import { SessionIcon } from '../components/icons';
 import { Action, Field, Flag, Sheet, label, row, wrap } from '../components/kit';
 import { colors } from '../theme';
 import type { Workspace } from '../workspace';
@@ -191,7 +191,7 @@ function Tile(props: Panels & { pane: Pane }) {
         minWidth: 0,
         borderWidth: 1,
         borderRadius: 12,
-        borderColor: s.focused() === p ? colors().accent : colors().line,
+        borderColor: s.layout() > 1 && s.focused() === p ? colors().accent : colors().line,
         gap: 6,
         padding: 8,
         backgroundColor: colors().card,
@@ -201,7 +201,16 @@ function Tile(props: Panels & { pane: Pane }) {
       <If
         when={editing()}
         else={
-          <View style={{ ...wrap, gap: 2 }}>
+          <View
+            style={{
+              ...wrap,
+              gap: 6,
+              paddingHorizontal: 10,
+              paddingVertical: 6,
+              minHeight: 34,
+              alignItems: 'center',
+            }}
+          >
             <View
               role="button"
               testID="Rename session"
@@ -211,14 +220,36 @@ function Tile(props: Panels & { pane: Pane }) {
                 title.set(p.title());
                 editing.set(true);
               }}
-              style={{ flex: 1, minWidth: 60 }}
+              style={{ ...row, flex: 1, minWidth: 140, gap: 8 }}
             >
-              <Text style={{ ...label, color: colors().ink, numberOfLines: 1 }}>
-                {p.name + ' · ' + s.machine(p.node)}
-              </Text>
+              <SessionIcon name={p.name} kind={p.kind} />
               <Text
                 style={{
-                  fontSize: 11,
+                  fontSize: 13,
+                  fontWeight: 600,
+                  color: colors().ink,
+                  numberOfLines: 1,
+                  flexShrink: 1,
+                }}
+              >
+                {p.name + ' · ' + s.machine(p.node)}
+              </Text>
+              <View
+                style={{
+                  width: 6,
+                  height: 6,
+                  borderRadius: 3,
+                  backgroundColor: p.pending.length
+                    ? colors().amber
+                    : p.closed() || !online()
+                      ? colors().secondary
+                      : colors().jade,
+                }}
+              />
+              <Text
+                style={{
+                  fontSize: 12,
+                  lineHeight: 16,
                   numberOfLines: 1,
                   color: p.pending.length
                     ? colors().amber
@@ -230,19 +261,21 @@ function Tile(props: Panels & { pane: Pane }) {
                 {p.closed() || (!online() ? 'Offline' : p.status)}
               </Text>
             </View>
-            <Action text="+ Sub-session" disabled={!online()} on={() => child(p)} />
-            <If when={p.closed()}>
+            <View style={{ ...row, gap: 4 }}>
+              <Action text="+ Sub-session" disabled={!online()} on={() => child(p)} />
+              <If when={p.closed()}>
+                <Action
+                  text={p.kind === 'acp' && p.externalSessionId() ? 'Resume' : 'Reopen'}
+                  disabled={!online()}
+                  on={() => s.reopen(p)}
+                />
+              </If>
               <Action
-                text={p.kind === 'acp' && p.externalSessionId() ? 'Resume' : 'Reopen'}
-                disabled={!online()}
-                on={() => s.reopen(p)}
+                text={p.closed() ? 'Remove' : p.kind === 'pty' ? 'Close PTY' : 'Close ACP'}
+                disabled={p.closing()}
+                on={() => s.end(p)}
               />
-            </If>
-            <Action
-              text={p.closed() ? 'Remove' : p.kind === 'pty' ? 'Close PTY' : 'Close ACP'}
-              disabled={p.closing()}
-              on={() => s.end(p)}
-            />
+            </View>
           </View>
         }
       >
@@ -323,12 +356,23 @@ export function StudioView(props: { w: Workspace }) {
     launcher = signal<Target | null>(null),
     compact = signal(false),
     drawer = signal(false),
-    dock = signal(true),
-    inspector = signal(false);
+    inspector = signal(true),
+    inspectorTouched = signal(false);
   const open = (kind: LaunchKind) => launcher.set({ kind });
   const child = (parent: Pane) => launcher.set({ kind: parent.kind, parent });
+  const toggleInspector = () => {
+    inspectorTouched.set(true);
+    inspector.set(!inspector());
+  };
   return (
-    <View style={{ flex: 1 }} onLayout={(e) => compact.set(e.bounds.size.width < 760)}>
+    <View
+      style={{ flex: 1 }}
+      onLayout={(e) => {
+        const w = e.bounds.size.width;
+        compact.set(w < 760);
+        if (!inspectorTouched()) inspector.set(w >= 960);
+      }}
+    >
       <ResizablePanelGroup
         style={{ flex: 1 }}
         handleAccessibilityLabel="Resize workspaces"
@@ -372,14 +416,7 @@ export function StudioView(props: { w: Workspace }) {
                     icon="code"
                     active={inspector()}
                     disabled={!s.focused()}
-                    on={() => inspector.set(!inspector())}
-                  />
-                  <Action
-                    compact
-                    icon="sliders"
-                    text="Toggle dock"
-                    active={dock()}
-                    on={() => dock.set(!dock())}
+                    on={toggleInspector}
                   />
                 </View>
                 <If
@@ -409,12 +446,6 @@ export function StudioView(props: { w: Workspace }) {
                     </ResizablePanel>
                   </ResizablePanelGroup>
                 </If>
-                <Each
-                  of={dock() && s.focused() && !s.focused()!.closed() ? [s.focused()!] : []}
-                  key={(p) => p.id}
-                >
-                  {(p) => <LocalActionDock studio={s} pane={p()} />}
-                </Each>
               </View>
             }
           >
@@ -429,14 +460,21 @@ export function StudioView(props: { w: Workspace }) {
         </ResizablePanel>
         <ResizablePanel
           fixed
-          size={360}
+          size={340}
           minSize={260}
           maxSize={560}
           visible={inspector() && !!s.focused()}
         >
           <Each of={inspector() && s.focused() ? [s.focused()!] : []} key={(p) => p.id}>
             {(p) => (
-              <WorkspaceInspector studio={s} pane={p()} close={() => inspector.set(false)} />
+              <WorkspaceInspector
+                studio={s}
+                pane={p()}
+                close={() => {
+                  inspectorTouched.set(true);
+                  inspector.set(false);
+                }}
+              />
             )}
           </Each>
         </ResizablePanel>

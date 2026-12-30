@@ -201,7 +201,7 @@ const dial: Dial = async (url) => {
             return reply({
               op: 'local.git_diff_preview',
               path: p.path ?? null,
-              unified_diff: `--- a/${p.path || 'lib.rs'}\n+++ b/${p.path || 'lib.rs'}\n@@ -1 +1 @@\n-old line\n+new line\n`,
+              unified_diff: `--- a/${p.path || 'lib.rs'} (${p.base_ref || 'HEAD'} @ ${p.cwd})\n+++ b/${p.path || 'lib.rs'}\n@@ -1 +1 @@\n-old line\n+new line\n`,
               truncated: false,
             });
           case 'local.git_stage':
@@ -372,7 +372,43 @@ const dial: Dial = async (url) => {
               throw Error('Wrong agent');
             actorCwd = p.cwd;
             if (p.cwd === '/work/cli' && ++launches > 1) throw Error('Spawned twice');
-            return reply({ op: 'acp.spawned', session_id: agent });
+            reply({ op: 'acp.spawned', session_id: agent, driver: 'acp', external_session_id: 'acp-ext-1' });
+            return acp({
+              kind: 'session_state',
+              state: {
+                driver: 'acp',
+                external_session_id: 'acp-ext-1',
+                current_model: 'gemini-4-neon',
+                available_models: [{ id: 'gemini-4-neon', name: 'Gemini 4 Neon' }],
+                thinking_level: 'high',
+                available_thinking_levels: ['low', 'high'],
+                current_mode: 'default',
+                available_modes: [
+                  { id: 'default', name: 'Default' },
+                  { id: 'plan', name: 'Plan' },
+                ],
+                config_options: [
+                  {
+                    id: 'mode',
+                    name: 'Mode',
+                    category: 'mode',
+                    current_value: 'default',
+                    options: [
+                      { id: 'default', name: 'Default' },
+                      { id: 'plan', name: 'Plan' },
+                    ],
+                  },
+                  {
+                    id: 'model',
+                    name: 'Model',
+                    category: 'model',
+                    current_value: 'gemini-4-neon',
+                    options: [{ id: 'gemini-4-neon', name: 'Gemini 4 Neon' }],
+                  },
+                ],
+                slash_commands: [],
+              },
+            });
           case 'acp.prompt': {
             const prompt = p.blocks[0].text;
             if (p.session_id === piSession) {

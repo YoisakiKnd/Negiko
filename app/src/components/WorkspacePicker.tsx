@@ -71,7 +71,7 @@ export function WorkspacePicker(props: { s: Studio; node: Signal<string>; cwd: S
       if (node() === target) await read(path);
     });
   return (
-    <View style={{ gap: 8 }}>
+    <View testID="workspace-picker" style={{ gap: 8 }}>
       <Text style={label}>WORKSPACE</Text>
       <View style={wrap}>
         <Each of={paths()}>

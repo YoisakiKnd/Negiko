@@ -6,22 +6,31 @@ import type { Pane, Studio } from '../studio';
 import { Action, card, label, wrap, row } from './kit';
 import { imageBlock, source, Browser } from './Composer';
 import { Icon } from './icons';
-import type { Block, PromptDelivery, SubagentReport } from '../types';
+import type { Block, CliConfigOption, PromptDelivery, SubagentReport } from '../types';
 import { StreamMessage, Patch } from './StreamMessage';
+
+function isModeConfig(opt: CliConfigOption): boolean {
+  const key = (opt.category || opt.id || '').toLowerCase();
+  if (key === 'mode' || key === 'session_mode') return true;
+  return opt.name.trim().toLowerCase() === 'mode';
+}
 
 function ChoiceMenu(p: {
   id: string;
   title: string;
+  showTitle?: boolean;
   current: string;
   items: { id: string; label: string; detail?: string | null; extra?: string | null }[];
   onPick: (id: string, extra?: string | null) => void;
 }) {
   const open = signal(false);
+  const displayLabel = () => p.items.find((item) => item.id === p.current)?.label || p.current;
+  const triggerText = () => (p.showTitle ? p.title + ': ' + displayLabel() : displayLabel());
   return (
     <Popover
       open={open()}
       onOpenChange={(e) => open.set(e.open)}
-      placement="bottom"
+      placement="top"
       popupStyle={{ ...card, width: 260, maxHeight: 320, padding: 8, gap: 4 }}
       trigger={
         <View
@@ -38,7 +47,7 @@ function ChoiceMenu(p: {
           }}
         >
           <Text style={{ fontSize: 11, fontWeight: 600, color: colors().ink, numberOfLines: 1 }}>
-            {p.title + ': ' + p.current}
+            {triggerText()}
           </Text>
           <Icon name="chevronDown" size={12} />
         </View>
@@ -78,19 +87,36 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
     isPi() ||
     (state()?.slash_commands ?? []).some((c) => c.name.replace(/^\//, '') === 'compact');
   const canResume = () => !!p.closed() && !!p.externalSessionId();
+  const hasNativeModes = () => (state()?.available_modes.length ?? 0) > 0;
+  const fallbackModeConfig = () =>
+    hasNativeModes() ? null : ((state()?.config_options ?? []).find(isModeConfig) ?? null);
   const extraConfigs = () =>
-    (state()?.config_options ?? []).filter(
-      (opt) =>
-        !['model', 'thought_level', 'thinking', 'thinking_level', 'reasoning', 'reasoning_effort', 'effort'].includes(
-          opt.category ?? opt.id,
-        ),
-    );
-  const slashQuery = () => (p.input().startsWith('/') ? p.input().slice(1).split(/\s/)[0].toLowerCase() : '');
+    (state()?.config_options ?? []).filter((opt) => {
+      const key = (opt.category || opt.id || '').toLowerCase();
+      if (
+        [
+          'model',
+          'thought_level',
+          'thinking',
+          'thinking_level',
+          'reasoning',
+          'reasoning_effort',
+          'effort',
+        ].includes(key)
+      )
+        return false;
+      if (isModeConfig(opt)) return false;
+      return true;
+    });
+  const slashQuery = () =>
+    p.input().startsWith('/') ? p.input().slice(1).split(/\s/)[0].toLowerCase() : '';
   const matchingCommands = () => {
     const cmds = state()?.slash_commands ?? [];
     if (!cmds.length) return [];
     const q = slashQuery();
-    return cmds.filter((c) => !q || c.name.toLowerCase().includes(q) || c.description.toLowerCase().includes(q));
+    return cmds.filter(
+      (c) => !q || c.name.toLowerCase().includes(q) || c.description.toLowerCase().includes(q),
+    );
   };
   const showSlash = () =>
     !p.closed() &&
@@ -152,127 +178,6 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
 
   return (
     <View style={{ flex: 1, minHeight: 0, gap: 7 }}>
-      <If when={!p.closed() && (state() || p.driver())}>
-        <View
-          testID="cli-control-bar"
-          style={{
-            ...wrap,
-            gap: 5,
-            paddingHorizontal: 6,
-            paddingVertical: 5,
-            borderRadius: 9,
-            backgroundColor: colors().canvas,
-            borderWidth: 1,
-            borderColor: colors().line,
-          }}
-        >
-          <Text
-            style={{
-              fontSize: 10,
-              fontWeight: 700,
-              color: isPi() ? '#E5A8FF' : colors().jade,
-              backgroundColor: colors().soft,
-              paddingHorizontal: 6,
-              paddingVertical: 3,
-              borderRadius: 5,
-            }}
-          >
-            {isPi() ? 'Pi' : 'ACP'}
-          </Text>
-          <If when={(state()?.available_models.length ?? 0) > 0}>
-            <ChoiceMenu
-              id="cli-model-picker"
-              title="Model"
-              current={state()?.current_model || state()?.available_models[0]?.id || 'Auto'}
-              items={(state()?.available_models ?? []).map((m) => ({
-                id: m.id,
-                label: m.name || m.id,
-                detail: m.provider,
-                extra: m.provider,
-              }))}
-              onPick={(id, provider) => s.setModel(p, id, provider)}
-            />
-          </If>
-          <If when={(state()?.available_thinking_levels.length ?? 0) > 0}>
-            <ChoiceMenu
-              id="cli-thinking-picker"
-              title="Thinking"
-              current={state()?.thinking_level || 'default'}
-              items={(state()?.available_thinking_levels ?? []).map((lvl) => ({
-                id: lvl,
-                label: lvl,
-              }))}
-              onPick={(level) => s.setThinking(p, level)}
-            />
-          </If>
-          <If when={(state()?.available_modes.length ?? 0) > 0}>
-            <ChoiceMenu
-              id="cli-mode-picker"
-              title="Mode"
-              current={state()?.current_mode || state()?.available_modes[0]?.id || 'default'}
-              items={(state()?.available_modes ?? []).map((m) => ({
-                id: m.id,
-                label: m.name || m.id,
-                detail: m.description,
-              }))}
-              onPick={(modeId) => s.setMode(p, modeId)}
-            />
-          </If>
-          <Each of={extraConfigs()} key={(opt) => opt.id}>
-            {(opt) => (
-              <ChoiceMenu
-                id={'cli-config-' + opt().id}
-                title={opt().name}
-                current={opt().current_value}
-                items={opt().options.map((o) => ({
-                  id: o.id,
-                  label: o.name || o.id,
-                  detail: o.description,
-                }))}
-                onPick={(val) => s.setConfig(p, opt().id, val)}
-              />
-            )}
-          </Each>
-          <If when={canCompact()}>
-            <Action text="Compact" disabled={p.running()} on={() => s.compact(p)} />
-          </If>
-          <View style={{ flex: 1 }} />
-          <If when={state()?.context_percent != null || state()?.cost_usd != null}>
-            <View style={{ ...row, gap: 6 }}>
-              <If when={state()?.context_percent != null}>
-                <View style={{ ...row, gap: 5 }}>
-                  <Progress
-                    value={Math.round(state()?.context_percent ?? 0)}
-                    accessibilityLabel="Context window usage"
-                    style={{ width: 46, height: 6 }}
-                    trackStyle={{
-                      height: 6,
-                      borderRadius: 3,
-                      backgroundColor: colors().hover,
-                      overflow: 'hidden',
-                    }}
-                    indicatorStyle={{
-                      height: 6,
-                      borderRadius: 3,
-                      backgroundColor:
-                        (state()?.context_percent ?? 0) > 80 ? colors().amber : colors().jade,
-                    }}
-                  />
-                  <Text style={{ fontSize: 11, fontWeight: 600, color: colors().secondary }}>
-                    {'Ctx ' + Math.round(state()?.context_percent ?? 0) + '%'}
-                  </Text>
-                </View>
-              </If>
-              <If when={state()?.cost_usd != null}>
-                <Text style={{ fontSize: 11, fontWeight: 600, color: colors().jade }}>
-                  {'$' + (state()?.cost_usd ?? 0).toFixed(2)}
-                </Text>
-              </If>
-            </View>
-          </If>
-        </View>
-      </If>
-
       <If when={p.plan().length > 0}>
         <View
           testID="cli-plan-drawer"
@@ -532,54 +437,41 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
       </If>
 
       <If when={!p.closed() || canResume()}>
-        <If when={p.attachments().length}>
-          <View style={wrap}>
-            <Each of={p.attachments()}>
-              {(f, i) => (
-                <Action
-                  text={f().name}
-                  icon="close"
-                  on={() => p.attachments.update((list) => list.filter((_, k) => k !== i()))}
-                />
-              )}
-            </Each>
-          </View>
-        </If>
-        <View style={{ ...row, gap: 2 }}>
-          <If when={!p.closed()}>
-            <Action compact icon="image" text="Attach Image" on={() => void attach(true)} />
-            <Action compact icon="paperclip" text="Attach File" on={() => void attach(false)} />
-            <If when={(state()?.slash_commands.length ?? 0) > 0}>
-              <Action
-                text="/"
-                id="slash-commands-btn"
-                active={slashOpen()}
-                on={() => slashOpen.set(!slashOpen())}
-              />
-            </If>
-            <Popover
-              open={mention()}
-              onOpenChange={(e) => mention.set(e.open)}
-              placement="top"
-              popupStyle={{ ...card, width: 310, maxHeight: 420 }}
-              trigger={
-                <View
-                  role="button"
-                  testID="Mention file"
-                  accessibilityLabel="Mention file"
-                  style={{ padding: 8 }}
-                >
-                  <Icon name="atSign" />
-                </View>
-              }
-            >
-              <If when={mention()}>
-                <Browser studio={s} pane={p} mention close={() => mention.set(false)} />
-              </If>
-            </Popover>
+        <View
+          style={{
+            ...card,
+            padding: 10,
+            gap: 6,
+            borderRadius: 12,
+            backgroundColor: colors().canvas,
+          }}
+        >
+          <If when={p.attachments().length}>
+            <View style={wrap}>
+              <Each of={p.attachments()}>
+                {(f, i) => (
+                  <View style={row}>
+                    <If when={f().block.type === 'image'}>
+                      <Image
+                        src={source(f().block)}
+                        style={{ width: 34, height: 34, borderRadius: 6 }}
+                      />
+                    </If>
+                    <Action
+                      text={f().name}
+                      icon="close"
+                      on={() => p.attachments.update((list) => list.filter((_, k) => k !== i()))}
+                    />
+                  </View>
+                )}
+              </Each>
+            </View>
           </If>
+
           <Input
             testID="acp-input"
+            multiline
+            submitBehavior="submit"
             value={p.input()}
             placeholder={
               canResume()
@@ -591,38 +483,216 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
             onChange={(e) => p.input.set(e.value)}
             onSubmit={() => submit(p.running() && isPi() ? 'steer' : 'immediate')}
             style={{
-              flex: 1,
-              borderWidth: 1,
-              borderColor: colors().line,
-              borderRadius: 10,
-              padding: 10,
+              height: 48,
+              paddingHorizontal: 6,
+              paddingVertical: 4,
               fontSize: 14,
               color: colors().ink,
+              placeholderColor: colors().secondary,
             }}
           />
-          <If
-            when={canResume()}
-            else={
-              <If when={p.running()} else={<Action text="Prompt" primary on={() => submit('immediate')} />}>
-                <If when={isPi()}>
-                  <Action text="Steer" active on={() => submit('steer')} />
-                  <Action text="Queue" on={() => submit('follow_up')} />
-                </If>
-                <Action text="Cancel" danger on={() => s.cancel(p)} />
-              </If>
-            }
+
+          <View
+            testID="cli-control-bar"
+            style={{
+              ...wrap,
+              gap: 4,
+              alignItems: 'center',
+            }}
           >
-            <Action
-              id="acp-resume-submit"
-              text={s.launching() ? 'Resuming…' : 'Resume'}
-              primary
-              disabled={s.launching()}
-              on={() => {
-                if (p.input().trim()) submit('immediate');
-                else void s.resume(p).catch(s.fail);
-              }}
-            />
-          </If>
+            <If when={!p.closed()}>
+              <Action compact icon="image" text="Attach Image" on={() => void attach(true)} />
+              <Action compact icon="paperclip" text="Attach File" on={() => void attach(false)} />
+              <If when={(state()?.slash_commands.length ?? 0) > 0}>
+                <Action
+                  text="/"
+                  id="slash-commands-btn"
+                  active={slashOpen()}
+                  on={() => slashOpen.set(!slashOpen())}
+                />
+              </If>
+              <Popover
+                open={mention()}
+                onOpenChange={(e) => mention.set(e.open)}
+                placement="top"
+                popupStyle={{ ...card, width: 310, maxHeight: 420 }}
+                trigger={
+                  <View
+                    role="button"
+                    testID="Mention file"
+                    accessibilityLabel="Mention file"
+                    style={{ padding: 6 }}
+                  >
+                    <Icon name="atSign" size={15} />
+                  </View>
+                }
+              >
+                <If when={mention()}>
+                  <Browser studio={s} pane={p} mention close={() => mention.set(false)} />
+                </If>
+              </Popover>
+
+              <If when={state() || p.driver()}>
+                <Text
+                  style={{
+                    fontSize: 10,
+                    fontWeight: 700,
+                    color: isPi() ? '#E5A8FF' : colors().jade,
+                    backgroundColor: colors().soft,
+                    paddingHorizontal: 6,
+                    paddingVertical: 3,
+                    borderRadius: 5,
+                  }}
+                >
+                  {isPi() ? 'Pi' : 'ACP'}
+                </Text>
+                <If when={(state()?.available_models.length ?? 0) > 0}>
+                  <ChoiceMenu
+                    id="cli-model-picker"
+                    title="Model"
+                    current={state()?.current_model || state()?.available_models[0]?.id || 'Auto'}
+                    items={(state()?.available_models ?? []).map((m) => ({
+                      id: m.id,
+                      label: m.name || m.id,
+                      detail: m.provider,
+                      extra: m.provider,
+                    }))}
+                    onPick={(id, provider) => s.setModel(p, id, provider)}
+                  />
+                </If>
+                <If when={(state()?.available_thinking_levels.length ?? 0) > 0}>
+                  <ChoiceMenu
+                    id="cli-thinking-picker"
+                    title="Thinking"
+                    showTitle
+                    current={state()?.thinking_level || 'default'}
+                    items={(state()?.available_thinking_levels ?? []).map((lvl) => ({
+                      id: lvl,
+                      label: lvl,
+                    }))}
+                    onPick={(level) => s.setThinking(p, level)}
+                  />
+                </If>
+                <If
+                  when={hasNativeModes()}
+                  else={
+                    <If when={fallbackModeConfig()}>
+                      {(cfg) => (
+                        <ChoiceMenu
+                          id="cli-mode-picker"
+                          title="Mode"
+                          showTitle
+                          current={cfg().current_value}
+                          items={cfg().options.map((o) => ({
+                            id: o.id,
+                            label: o.name || o.id,
+                            detail: o.description,
+                          }))}
+                          onPick={(val) => s.setConfig(p, cfg().id, val)}
+                        />
+                      )}
+                    </If>
+                  }
+                >
+                  <ChoiceMenu
+                    id="cli-mode-picker"
+                    title="Mode"
+                    showTitle
+                    current={state()?.current_mode || state()?.available_modes[0]?.id || 'default'}
+                    items={(state()?.available_modes ?? []).map((m) => ({
+                      id: m.id,
+                      label: m.name || m.id,
+                      detail: m.description,
+                    }))}
+                    onPick={(modeId) => s.setMode(p, modeId)}
+                  />
+                </If>
+                <Each of={extraConfigs()} key={(opt) => opt.id}>
+                  {(opt) => (
+                    <ChoiceMenu
+                      id={'cli-config-' + opt().id}
+                      title={opt().name}
+                      showTitle
+                      current={opt().current_value}
+                      items={opt().options.map((o) => ({
+                        id: o.id,
+                        label: o.name || o.id,
+                        detail: o.description,
+                      }))}
+                      onPick={(val) => s.setConfig(p, opt().id, val)}
+                    />
+                  )}
+                </Each>
+                <If when={canCompact()}>
+                  <Action text="Compact" disabled={p.running()} on={() => s.compact(p)} />
+                </If>
+              </If>
+            </If>
+
+            <View style={{ flex: 1 }} />
+
+            <If when={!p.closed() && (state()?.context_percent != null || state()?.cost_usd != null)}>
+              <View style={{ ...row, gap: 6, marginRight: 4 }}>
+                <If when={state()?.context_percent != null}>
+                  <View style={{ ...row, gap: 5 }}>
+                    <Progress
+                      value={Math.round(state()?.context_percent ?? 0)}
+                      accessibilityLabel="Context window usage"
+                      style={{ width: 42, height: 6 }}
+                      trackStyle={{
+                        height: 6,
+                        borderRadius: 3,
+                        backgroundColor: colors().hover,
+                        overflow: 'hidden',
+                      }}
+                      indicatorStyle={{
+                        height: 6,
+                        borderRadius: 3,
+                        backgroundColor:
+                          (state()?.context_percent ?? 0) > 80 ? colors().amber : colors().jade,
+                      }}
+                    />
+                    <Text style={{ fontSize: 11, fontWeight: 600, color: colors().secondary }}>
+                      {'Ctx ' + Math.round(state()?.context_percent ?? 0) + '%'}
+                    </Text>
+                  </View>
+                </If>
+                <If when={state()?.cost_usd != null}>
+                  <Text style={{ fontSize: 11, fontWeight: 600, color: colors().jade }}>
+                    {'$' + (state()?.cost_usd ?? 0).toFixed(2)}
+                  </Text>
+                </If>
+              </View>
+            </If>
+
+            <If
+              when={canResume()}
+              else={
+                <If
+                  when={p.running()}
+                  else={<Action icon="send" text="Prompt" primary on={() => submit('immediate')} />}
+                >
+                  <If when={isPi()}>
+                    <Action text="Steer" active on={() => submit('steer')} />
+                    <Action text="Queue" on={() => submit('follow_up')} />
+                  </If>
+                  <Action text="Cancel" danger on={() => s.cancel(p)} />
+                </If>
+              }
+            >
+              <Action
+                id="acp-resume-submit"
+                icon="send"
+                text={s.launching() ? 'Resuming…' : 'Resume'}
+                primary
+                disabled={s.launching()}
+                on={() => {
+                  if (p.input().trim()) submit('immediate');
+                  else void s.resume(p).catch(s.fail);
+                }}
+              />
+            </If>
+          </View>
         </View>
       </If>
     </View>

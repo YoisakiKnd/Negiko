@@ -270,19 +270,15 @@ async function run() {
     await eventually(() => fs.readFileSync(file, 'utf8') === 'original\nedited\n');
     const git = page.getByRole('button', { name: /trunk.*untracked/ }).first();
     await git.click();
-    await visible('WORKTREES');
-    await git.click();
+    await visible('WORKTREES (1)');
     await button('Open file.txt');
     await eventually(() => fs.existsSync(record) && fs.readFileSync(record, 'utf8') === file);
     await button('Files');
     await button('file.txt');
-    await page
-      .getByText(/original.*edited/s)
-      .first()
-      .waitFor();
-    await button('Close');
+    await page.getByTestId('inspector-editor').waitFor();
     await button('VS Code');
     await eventually(() => fs.existsSync(record) && fs.readFileSync(record, 'utf8') === root);
+    await button('Recipes');
     await button('Run check');
     await page
       .getByText(/recipe-output/)
@@ -361,7 +357,7 @@ async function run() {
     await button('Transcript');
     await page.getByText(/^PASS/).first().waitFor();
     await button('Close');
-    await button('Toggle dock');
+    await button('Inspector');
     await button('Grid');
     await page.getByRole('button', { name: '+ Sub-session', exact: true }).last().click();
     await button('Open terminal');

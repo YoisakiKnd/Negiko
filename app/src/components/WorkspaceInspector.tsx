@@ -7,7 +7,7 @@ import { Action, Segments, card, label, row, wrap } from './kit';
 import { Patch } from './StreamMessage';
 import type { FileEntry, WorktreeInfo } from '../types';
 
-const editors = { vscode: 'VS Code', cursor: 'Cursor', zed: 'Zed', finder: 'Finder' };
+const editors = { cursor: 'Cursor', vscode: 'VS Code', zed: 'Zed', finder: 'Finder' };
 
 async function sha256Hex(text: string): Promise<string | null> {
   try {
@@ -321,6 +321,20 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
   const parentDir = () =>
     dir().slice(0, Math.max(p.cwd.length, dir().lastIndexOf('/'), dir().lastIndexOf('\\')));
   const machine = () => s.w.nodes.find((n) => n.node_id === p.node);
+  const git = () => p.git();
+  const untrackedCount = () =>
+    git()?.changes.filter((c) => c.index_status === '?' || c.worktree_status === '?').length ?? 0;
+  const gitSummary = () =>
+    git()
+      ? (git()!.branch || 'Detached') +
+        ' · ' +
+        (git()!.changes.length - untrackedCount()) +
+        ' changed · ' +
+        untrackedCount() +
+        ' untracked'
+      : p.gitError()
+        ? 'Git unavailable'
+        : 'Git status';
   const stagedChanges = () =>
     (p.git()?.changes ?? []).filter((c) => c.index_status !== ' ' && c.index_status !== '?');
   const unstagedChanges = () =>
@@ -338,11 +352,26 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
         gap: 8,
       }}
     >
-      <View style={row}>
-        <Text style={{ color: colors().ink, fontWeight: 700, fontSize: 14, flex: 1 }}>
-          {'Inspector · ' + leaf(p.cwd)}
-        </Text>
-        <Action compact icon="close" text="Close inspector" on={close} />
+      <View style={{ ...card, padding: 10, gap: 6 }}>
+        <View style={row}>
+          <Text style={{ color: colors().ink, fontWeight: 700, fontSize: 14, flex: 1 }}>
+            {'Workspace · ' + leaf(p.cwd)}
+          </Text>
+          <Action compact icon="close" text="Close inspector" on={close} />
+        </View>
+        <Text style={{ ...label, numberOfLines: 1 }}>{s.machine(p.node) + ' · ' + p.cwd}</Text>
+        <View style={wrap}>
+          <Action
+            id="git-status"
+            icon="gitBranch"
+            text={gitSummary()}
+            active={tab() === 'Git & Worktrees'}
+            on={() => {
+              tab.set('Git & Worktrees');
+              refreshBranches();
+            }}
+          />
+        </View>
       </View>
       <Segments
         items={['Files', 'Git & Worktrees', 'Recipes']}
@@ -472,11 +501,6 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
               />
             </View>
           </If>
-          <View style={wrap}>
-            <Each of={Object.entries(editors)}>
-              {(item) => <Action text={item()[1]} on={() => s.openApp(p, item()[0])} />}
-            </Each>
-          </View>
         </View>
       </If>
 
@@ -677,6 +701,20 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
           </If>
         </Scroll>
       </If>
+
+      <View
+        style={{
+          ...wrap,
+          gap: 4,
+          paddingTop: 8,
+          borderTopWidth: 1,
+          borderColor: colors().line,
+        }}
+      >
+        <Each of={Object.entries(editors)}>
+          {(item) => <Action text={item()[1]} on={() => s.openApp(p, item()[0])} />}
+        </Each>
+      </View>
     </View>
   );
 }
