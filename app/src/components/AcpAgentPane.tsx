@@ -1,14 +1,38 @@
+import { leaf } from '../sessions';
 import { colors } from '../theme';
-import { Scroll, Text, View, type ScrollRef } from 'nsh';
-import { Input } from 'nsh/base';
+import { Picker, signal, Image, Scroll, Text, View, type ScrollRef } from 'nsh';
+import { Input, Popover } from 'nsh/base';
 import type { Pane, Studio } from '../studio';
-import { Action, label, wrap, row } from './kit';
-import { StreamMessage } from './StreamMessage';
+import { Action, card, label, wrap, row } from './kit';
+import { imageBlock, source, Browser } from './Composer';
+import { Icon } from './icons';
+import type { Block } from '../types';
+import { StreamMessage, Patch } from './StreamMessage';
 
 export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
   const { studio: s, pane: p } = props;
   let scroller: ScrollRef | undefined;
-  const submit = () => void s.prompt(p, p.input()).catch(s.fail);
+  const mention = signal(false),
+    editor = signal('VS Code');
+  const submit = () => {
+    const blocks: Block[] = p.input().trim() ? [{ type: 'text', text: p.input() }] : [];
+    void s.prompt(p, [...blocks, ...p.attachments().map((f) => f.block)]).catch(s.fail);
+  };
+  const attach = (image: boolean) =>
+    s.w.run(async () => {
+      const add = (name: string, block: Block) =>
+        p.attachments.update((list) => [...list, { name, block }]);
+      if (image) {
+        for (const f of await Picker.pickImages({ multiple: true, limit: 4, maxDimension: 1800 }))
+          add(f.file.name, await imageBlock(f.file));
+      } else
+        for (const f of await Picker.pickFiles({ multiple: true, maxSize: 131072 })) {
+          if (!f.file) throw Error(f.name + ' exceeds 128 KiB');
+          const text = await f.file.text();
+          if (text.includes('\0')) throw Error('Choose a text file');
+          add(f.name, { type: 'text', text: '@file:' + f.name + '\n' + text });
+        }
+    });
   return (
     <View style={{ flex: 1, minHeight: 0, gap: 7 }}>
       <Scroll
@@ -28,15 +52,38 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
                   selectable
                   style={{ backgroundColor: colors().soft, borderRadius: 12, padding: 12 }}
                 >
+                  <Each of={turn().attachments}>
+                    {(f) => (
+                      <If when={source(f().block)} else={<Text style={label}>{f().name}</Text>}>
+                        {(src) => (
+                          <Image src={src()} style={{ width: 110, height: 72, borderRadius: 6 }} />
+                        )}
+                      </If>
+                    )}
+                  </Each>
                   <Text style={{ color: colors().ink }}>{turn().prompt}</Text>
                 </View>
                 <StreamMessage draft={turn().data()} completed={turn().done()} />
                 <View style={wrap}>
+                  <If when={Object.keys(turn().locations()).length}>
+                    <Action
+                      text={'IDE: ' + editor()}
+                      on={() =>
+                        editor.set(
+                          editor() === 'VS Code' ? 'Cursor' : editor() === 'Cursor' ? 'Zed' : 'VS Code',
+                        )
+                      }
+                    />
+                  </If>
                   <Each of={Object.values(turn().locations()).flat()}>
                     {(location) => (
                       <Action
-                        text={location().path + (location().line ? ':' + location().line : '')}
-                        on={() => s.openApp(p, 'vscode', location())}
+                        text={
+                          location().line
+                            ? leaf(location().path) + ':' + location().line
+                            : 'Open ' + leaf(location().path)
+                        }
+                        on={() => s.openApp(p, editor().toLowerCase().replace(' ', ''), location())}
                       />
                     )}
                   </Each>
@@ -52,32 +99,7 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
                       }}
                     >
                       <Text style={{ ...label, padding: 10 }}>{diff().path}</Text>
-                      <View selectable>
-                        <Each of={diff().unified_diff.split('\n')} key="index">
-                          {(ln) => (
-                            <Text
-                              style={{
-                                fontFamily: 'monospace',
-                                fontSize: 13,
-                                paddingHorizontal: 8,
-                                lineHeight: 20,
-                                backgroundColor: ln().startsWith('+')
-                                  ? colors().soft
-                                  : ln().startsWith('-')
-                                    ? colors().danger + '20'
-                                    : colors().canvas,
-                                color: ln().startsWith('+')
-                                  ? colors().jade
-                                  : ln().startsWith('-')
-                                    ? colors().danger
-                                    : colors().secondary,
-                              }}
-                            >
-                              {ln()}
-                            </Text>
-                          )}
-                        </Each>
-                      </View>
+                      <Patch patch={diff().unified_diff} path={diff().path} />
                     </View>
                   )}
                 </Each>
@@ -132,7 +154,42 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
         </Scroll>
       </If>
       <If when={!p.closed()}>
-        <View style={row}>
+        <If when={p.attachments().length}>
+          <View style={wrap}>
+            <Each of={p.attachments()}>
+              {(f, i) => (
+                <Action
+                  text={f().name}
+                  icon="close"
+                  on={() => p.attachments.update((list) => list.filter((_, k) => k !== i()))}
+                />
+              )}
+            </Each>
+          </View>
+        </If>
+        <View style={{ ...row, gap: 2 }}>
+          <Action compact icon="image" text="Attach Image" on={() => void attach(true)} />
+          <Action compact icon="paperclip" text="Attach File" on={() => void attach(false)} />
+          <Popover
+            open={mention()}
+            onOpenChange={(e) => mention.set(e.open)}
+            placement="top"
+            popupStyle={{ ...card, width: 310, maxHeight: 420 }}
+            trigger={
+              <View
+                role="button"
+                testID="Mention file"
+                accessibilityLabel="Mention file"
+                style={{ padding: 8 }}
+              >
+                <Icon name="atSign" />
+              </View>
+            }
+          >
+            <If when={mention()}>
+              <Browser studio={s} pane={p} mention close={() => mention.set(false)} />
+            </If>
+          </Popover>
           <Input
             testID="acp-input"
             value={p.input()}

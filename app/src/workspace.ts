@@ -1,4 +1,5 @@
 import { Resident, newBot, type BotSpec, type RecordBot } from './resident';
+import { inside } from './sessions';
 import { Studio } from './studio';
 import { signal, Storage, UrlScheme, host } from 'nsh';
 import * as Native from 'negiko-native';
@@ -97,6 +98,7 @@ export class Workspace {
     }
     if (this.host) {
       this.mode.set('Local');
+      await this.studio.restore('Local');
       await this.loadLocal();
       await this.refreshProviders();
       this.local.open(this.host.url);
@@ -121,6 +123,8 @@ export class Workspace {
     this.api = hub;
     this.origin.set(hub.origin);
     this.account.set(user);
+    await this.studio.restore('Cloud');
+    if (this.closed || this.api !== hub) return;
     this.cloud.open(hub.socket());
     await this.switchMode('Cloud');
   }
@@ -188,7 +192,7 @@ export class Workspace {
       throw Error('Finish the active turn before changing workspaces');
     this.host.setAllowedRoots(roots);
     for (const bot of this.bots()) bot.lost('Local');
-    this.studio.reset('Local');
+    this.studio.restartLocal();
     this.local.open(this.host.url);
     this.refreshLocal();
   }
@@ -305,6 +309,7 @@ export class Workspace {
       throw Error('Choose a configured agent');
     if (
       spec.backend === 'api' &&
+      (this.choices.length > 0 || spec.model || spec.provider_id) &&
       !this.choices.some((c) => c.model === spec.model && c.provider.provider_id === spec.provider_id)
     )
       throw Error('Choose a model from Providers');
@@ -314,7 +319,7 @@ export class Workspace {
       spec = { ...spec, workspace_dir: this.host.ensureBotWorkspace(spec.id) };
       if (old !== this.host.url) {
         for (const bot of this.bots()) bot.lost('Local');
-        this.studio.reset('Local');
+        this.studio.restartLocal();
         this.local.open(this.host.url);
         this.refreshLocal();
       }
@@ -402,11 +407,7 @@ export class Workspace {
   }
   handoff(nodeId: string, agent: string, cwd: string, note: string, through: number) {
     const node = this.nodes.find((n) => n.node_id === nodeId);
-    if (
-      !node ||
-      !node.agents.includes(agent) ||
-      !node.allowed_roots.some((r) => r === cwd || cwd.startsWith(r + '/') || cwd.startsWith(r + '\\'))
-    )
+    if (!node || !node.agents.includes(agent) || !node.allowed_roots.some((r) => inside(r, cwd)))
       throw Error('Choose an online node, allowed workspace and agent');
     const thread = this.selected()!.thread();
     const brief = Native.Protocol.buildDispatchBrief(

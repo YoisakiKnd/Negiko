@@ -173,6 +173,22 @@ impl ScreenState {
     }
     pub fn resize(&mut self, rows: u16, cols: u16) -> Result<(), ScreenError> {
         validate(rows, cols)?;
+        // vt100 truncates the bottom on shrink. Scroll the cursor's row into
+        // the retained area first, moving displaced lines to normal history.
+        // Use a separate decoder for CSI SU so we never splice escape bytes
+        // into an incomplete UTF-8 sequence or control string from the PTY.
+        let shift = (self.cursor_position().0 + 1).saturating_sub(rows);
+        if shift > 0 && !self.parser.screen().alternate_screen() {
+            let mut resize = Parser::new(1, 1, 0);
+            std::mem::swap(resize.screen_mut(), self.parser.screen_mut());
+            resize.process(format!("\x1b[{shift}S").as_bytes());
+            std::mem::swap(resize.screen_mut(), self.parser.screen_mut());
+            let screen = self.parser.screen_mut();
+            let offset = screen.scrollback();
+            screen.set_scrollback(HISTORY);
+            self.scrollback_max = screen.scrollback();
+            screen.set_scrollback(offset);
+        }
         self.parser.screen_mut().set_size(rows, cols);
         self.baseline.clear();
         self.dirty = (0..rows).collect();
@@ -318,6 +334,17 @@ impl ScreenSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn shrinking_keeps_live_tail_and_partial_utf8() {
+        let mut s = ScreenState::new(4, 12).unwrap();
+        s.process(b"one\r\ntwo\r\nthree\r\nlast \xe4");
+        s.resize(2, 10).unwrap();
+        s.process(b"\xb8\xad");
+        assert_eq!(s.contents(), "three\nlast 中");
+        assert_eq!(s.scrollback_max(), 2);
+        s.scroll_by(2);
+        assert_eq!(s.contents(), "one\ntwo");
+    }
     #[test]
     fn anchored_history_dirty_rows_resize_snapshot_and_clear() {
         let mut s = ScreenState::new(3, 6).unwrap();

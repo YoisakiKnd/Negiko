@@ -17,8 +17,16 @@ const dial: Dial = async (url) => {
     actorCwd = '',
     commands = 0,
     launches = 0;
+  const sizes = new Map<string, string>();
   const agents = new Map(),
     recipes = new Map();
+  const folders = new Map<string, string[]>([
+    ['/work', ['projects']],
+    ['/work/projects', ['app-a', 'app-ab']],
+    ['/work/projects/app-a', []],
+    ['/work/main', ['src']],
+    ['/work/main/src', []],
+  ]);
   const agent = uuid(),
     prompts = new Set<string>();
   const queue: Wire[] = [];
@@ -50,6 +58,8 @@ const dial: Dial = async (url) => {
         const header = JSON.parse(Protocol.decodeBinary(data));
         if (header.kind !== 1 || header.session_id !== pty) throw Error('Invalid stdin');
         const body = data.subarray(header.payload_offset);
+        if (new TextDecoder().decode(body) === ':size')
+          return send(Protocol.encodeBinary(2, pty, bytes('resized ' + sizes.get(pty))));
         send(Protocol.encodeBinary(2, pty, body.length === 1 && body[0] === 3 ? bytes('SIGINT') : body));
         return;
       }
@@ -107,9 +117,16 @@ const dial: Dial = async (url) => {
             written = p.content;
             return reply({ op: 'ack' });
           case 'acp.close':
-            return reply({ op: 'ack' });
+            if (p.session_id !== agent) throw Error('Wrong ACP session');
+            reply({ op: 'ack' });
+            return reply({ op: 'acp.closed', session_id: p.session_id, reason: 'ACP closed' });
           case 'acp.spawn':
-            if (p.agent !== 'codex' || !['/work', '/work/main', '/work/cli'].includes(p.cwd))
+            if (
+              p.agent !== 'codex' ||
+              !['/work', '/work/main', '/work/cli', '/work/projects/app-a', '/work/main/src'].includes(
+                p.cwd,
+              )
+            )
               throw Error('Wrong agent');
             actorCwd = p.cwd;
             if (p.cwd === '/work/cli' && ++launches > 1) throw Error('Spawned twice');
@@ -127,7 +144,17 @@ const dial: Dial = async (url) => {
               acp({ kind: 'text_delta', text: 'Agent in ' + actorCwd + ' · ' + prompts.size });
               return acp({ kind: 'turn_completed', stop_reason: 'end_turn' });
             }
-            if (!prompt.includes('Add tests')) throw Error('No dispatch note');
+            if (prompt === 'Rich review') {
+              const [, image, file, mention] = p.blocks;
+              if (
+                image?.type !== 'image' ||
+                !image.data_base64.startsWith('iVBOR') ||
+                file?.text !== '@file:local.txt\nlocal context' ||
+                mention?.text !== '@file:lib.rs\nfn main() {}'
+              )
+                throw Error('Missing ACP attachments');
+              acp({ kind: 'text_delta', text: 'Verified attachment blocks' });
+            } else if (!prompt.includes('Add tests')) throw Error('No dispatch note');
             acp({ kind: 'tool_call_started', call_id: 'edit', name: 'write' });
             acp({
               kind: 'tool_call_status',
@@ -186,27 +213,45 @@ const dial: Dial = async (url) => {
             return send(Protocol.encodeBinary(2, p.session_id, bytes(' output ')));
           }
           case 'pty.resize':
+            sizes.set(p.session_id, p.cols + ' × ' + p.rows);
             return reply({ op: 'ack' });
           case 'pty.close':
             reply({ op: 'ack' });
             return reply({ op: 'pty.closed', session_id: p.session_id, exit_code: 0 });
           case 'local.git_status':
-            if (p.cwd !== '/work') throw Error('Wrong root');
+            if (!folders.has(p.cwd) && p.cwd !== '/work/cli') throw Error('Wrong root');
             return reply({
               op: 'local.git_state',
               branch: 'main',
               changes: [{ path: 'lib.rs', index_status: ' ', worktree_status: 'M' }],
               worktrees: ['/work', '/work2'],
             });
+          case 'local.mkdir': {
+            const slash = p.path.lastIndexOf('/');
+            const parent = folders.get(p.path.slice(0, slash));
+            if (!parent) throw Error('No directory');
+            parent.push(p.path.slice(slash + 1));
+            folders.set(p.path, []);
+            return reply({ op: 'ack' });
+          }
           case 'local.fs_tree':
             return reply({
               op: 'local.fs_entries',
-              entries: [{ name: 'lib.rs', is_dir: false, size_bytes: 12 }],
+              entries: [
+                ...(folders.get(p.path) ?? []).map((name) => ({ name, is_dir: true })),
+                { name: 'lib.rs', is_dir: false, size_bytes: 12 },
+              ],
             });
           case 'local.fs_read':
             if (p.path !== '/work/lib.rs' || p.max_bytes > 65536) throw Error('Unbounded or wrong read');
             return reply({ op: 'local.fs_content', content: 'fn main() {}', truncated: false });
           case 'local.open_app':
+            if (
+              p.target === '/work/lib.rs' &&
+              p.line === 8 &&
+              ['vscode', 'cursor', 'zed'].includes(p.app)
+            )
+              return reply({ op: 'ack' });
             if (p.app !== 'vscode' || p.target !== '/work') throw Error('Bad editor');
             reply({ op: 'ack' });
             return send(Protocol.encodeBinary(2, pty, bytes('opened vscode')));

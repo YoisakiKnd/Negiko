@@ -3,7 +3,11 @@ import type { Provider } from './src/types';
 
 const base = 'http://127.0.0.1:8787/api/v1/';
 const user = { id: 'u', username: 'operator', role: 'admin', daily_token_quota: null };
-async function signedIn(platform: 'macos' | 'ios' = 'ios') {
+async function signedIn(
+  platform: 'macos' | 'ios' = 'ios',
+  storage: Record<string, string> = {},
+  width = 1120,
+) {
   const summary = {
     id: 'f8080eee-c424-4ef2-8546-1df6d582bf77',
     title: 'Last week',
@@ -48,9 +52,10 @@ async function signedIn(platform: 'macos' | 'ios' = 'ios') {
     },
   ];
   const app = await open('./tests/Scenario.tsx', {
-    width: 1120,
+    width,
     height: 1000,
     platform,
+    storage,
     network: {
       ['POST ' + base + 'auth/login']: { body: { user, token: 'session' } },
       [base + 'bots']: {
@@ -225,8 +230,10 @@ test('Shared stream, reasoning, tools, personal model replay and Studio handoff'
   expect(app.texts()).toContain('codex · Build Mac');
   await app.waitFor('Allow once');
   expect(app.texts()).toContain('Quick approve');
-  expect(app.texts()).toContain('-before');
-  expect(app.texts()).toContain('+after');
+  await app.waitFor('workspace-diff');
+  expect(app.layout('workspace-diff')!.height > 50).toBe(true);
+  expect(app.texts()).toContain('before');
+  expect(app.texts()).toContain('after');
   expect(app.texts()).toContain('lib.rs:8');
   const brief = app.texts().join(' ');
   expect(brief).toContain('# Workspace task: Sketch plan');
@@ -288,8 +295,8 @@ test('Cloud roster restores a Bot context, renames and deletes the Bot', async (
   await app.waitUntil(() => !app.texts().includes('Today'));
   expect(app.requests().some((r) => r.method === 'DELETE')).toBe(true);
 });
-async function terminal() {
-  const app = await signedIn();
+async function terminal(platform: 'ios' | 'macos' = 'ios') {
+  const app = await signedIn(platform);
   await app.press('Close');
   await app.press('Studio');
   await app.press('+ Terminal');
@@ -641,4 +648,288 @@ test('Production App provisions distinct local Bot folders and keeps secrets out
   await app.press('Confirm delete');
   await app.waitUntil(() => roster().length === 1);
   expect(roster()[0].name).toBe('Negiko');
+});
+
+const studioKey = 'negiko.studio.cloud.' + encodeURIComponent('http://127.0.0.1:8787') + '.u';
+const historyOf = (app: Awaited<ReturnType<typeof signedIn>>) =>
+  JSON.parse(
+    app.storage()[studioKey] || '{"sessions":[],"pins":[]}',
+  ) as import('./src/sessions').SavedStudio;
+
+test('Studio v2 pins nested projects, creates subfolders, filters and prefills new launches', async () => {
+  const app = await terminal();
+  await app.waitFor('工作区');
+  await app.waitFor('全部');
+  await app.waitFor('Tab 1');
+  await app.press('Pin workspace');
+  await app.press('Browse subfolders');
+  await app.press('projects');
+  await app.press('app-a');
+  await app.waitFor('Selected: /work/projects/app-a');
+  await app.press('..');
+  await app.waitFor('Selected: /work/projects');
+  await app.press('app-a');
+  await app.waitFor('Selected: /work/projects/app-a');
+  await app.press('Pin project');
+  await app.waitUntil(() => historyOf(app).pins[0]?.path === '/work/projects/app-a');
+  expect(app.texts()).not.toContain('Tab 1');
+  await app.press('+ Terminal');
+  await app.waitFor('Selected: /work/projects/app-a');
+  await app.press('Browse subfolders');
+  await app.type('folder-name', 'child');
+  await app.press('Create subfolder');
+  await app.waitFor('Selected: /work/projects/app-a/child');
+  await app.press('Open terminal');
+  await app.waitFor('Tab 2');
+  expect(historyOf(app).sessions.some((s) => s.cwd === '/work/projects/app-a/child')).toBe(true);
+  await app.press('全部');
+  await app.waitFor('Tab 1');
+  await app.press('project-n1-/work/projects/app-a');
+  expect(app.texts()).not.toContain('Tab 1');
+  expect(app.texts()).toContain('Tab 2');
+  await app.press('+ ACP Agent');
+  await app.waitFor('Selected: /work/projects/app-a');
+});
+test('Studio v2 DispatchSheet targets a nested Bot subproject and uses the handoff title', async () => {
+  const app = await signedIn();
+  await app.press('Close');
+  await app.type('composer', 'Nested handoff');
+  await app.press('Send');
+  await app.waitFor('inspect · completed');
+  await app.press('Send to Studio >> nth=1');
+  await app.press('Browse subfolders');
+  await app.press('src');
+  await app.waitFor('Selected: /work/main/src');
+  await app.press('codex');
+  await app.type('dispatch-note', 'Add tests');
+  await app.press('dispatch-confirm');
+  await app.waitFor('workspace-diff');
+  await app.waitUntil(() => historyOf(app).sessions[0]?.title === 'Nested handoff');
+  expect(historyOf(app).sessions[0].cwd).toBe('/work/main/src');
+});
+test('Studio v2 restores scoped calendar groups, overflow and historical sessions without launching them', async () => {
+  const date = (age: number) => {
+    const d = new Date();
+    d.setDate(d.getDate() - age);
+    return d.getTime();
+  };
+  const sessions = [0, 1, 4, 11].map((age) => ({
+    id: 'saved-' + age,
+    node: 'n1',
+    cwd: '/work',
+    kind: 'pty',
+    name: 'Terminal',
+    title: 'Old tab ' + age,
+    updatedAt: date(age),
+    createdAt: date(age),
+  }));
+  const pins = Array.from({ length: 9 }, (_, i) => ({ node: 'n1', path: '/work/project-' + i }));
+  const storage = {
+    [studioKey]: JSON.stringify({ sessions, pins }),
+    [studioKey + '2']: JSON.stringify({ sessions: [{ ...sessions[0], title: 'Other user' }], pins: [] }),
+  };
+  const app = await signedIn('macos', storage);
+  await app.press('Close');
+  await app.press('Studio');
+  await app.waitFor('Old tab 11');
+  const shown = app.texts();
+  for (const title of ['今天', '昨天', '过去 7 天', '更早']) expect(shown).toContain(title);
+  expect(shown).not.toContain('Other user');
+  expect(shown).not.toContain('进行中');
+  expect(shown).not.toContain('project-8');
+  await app.press('+2 ▾');
+  await app.waitFor('project-8');
+  await app.press('收起 ▴');
+  await app.press('Old tab 1');
+  await app.waitFor('History');
+  expect(app.texts()).not.toContain('Transcript');
+  await app.press('Reopen');
+  await app.waitFor('terminal-grid');
+  await app.waitFor('进行中');
+  expect(app.texts().indexOf('进行中') < app.texts().indexOf('今天')).toBe(true);
+  await app.press('Close PTY');
+  await app.waitFor('Exit 0');
+  await app.press('Remove');
+  await app.waitUntil(() => historyOf(app).sessions.length === 4);
+});
+test('Studio v2 parent, child and recipe PTY survive layout changes and collapse on completion', async () => {
+  const app = await terminal();
+  await app.waitFor('进行中');
+  const root = historyOf(app).sessions[0];
+  await app.press('+ Sub-session');
+  await app.waitFor('Selected: /work');
+  await app.press('Open terminal');
+  await app.waitFor('Tab 2');
+  await app.waitUntil(() =>
+    historyOf(app).sessions.some((x) => x.title === 'Tab 2' && x.parentId === root.id),
+  );
+  await app.press('Close PTY');
+  await app.waitFor('▸ 1 个已完成');
+  expect(app.texts()).not.toContain('Tab 2');
+  await app.press('▸ 1 个已完成');
+  await app.waitFor('Tab 2');
+  await app.press('▾ 1 个已完成');
+  await app.press('session-' + root.id);
+  await app.press('Run watch');
+  await app.waitFor('watch · Build Mac');
+  await app.waitUntil(() =>
+    historyOf(app).sessions.some((x) => x.recipeId === 'watch' && x.parentId === root.id),
+  );
+  await app.press('session-' + root.id);
+  await app.press('Close PTY');
+  await app.waitFor('Exit 0');
+  expect(app.texts()).toContain('进行中');
+  await app.press('watch');
+  await app.press('Close PTY');
+  await app.waitFor('▸ 2 个已完成');
+  await app.waitFor('今天');
+  expect(app.texts()).not.toContain('进行中');
+});
+
+test('Studio v2 ACP sends image, text file and searchable workspace mention, reviews diff and closes', async () => {
+  const app = await signedIn('macos');
+  await app.press('Close');
+  await app.press('Studio');
+  await app.press('+ ACP Agent');
+  await app.press('codex');
+  await app.press('Start agent');
+  await app.waitFor('acp-input');
+  const png = Uint8Array.from(
+    atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='),
+    (c) => c.charCodeAt(0),
+  );
+  app.onPick((p) =>
+    p.kind === 'images'
+      ? [{ name: 'pixel.png', type: 'image/png', data: png }]
+      : [{ name: 'local.txt', type: 'text/plain', data: new TextEncoder().encode('local context') }],
+  );
+  await app.press('Attach Image');
+  await app.waitFor('pixel.png');
+  await app.press('Attach File');
+  await app.waitFor('local.txt');
+  await app.press('Mention file');
+  await app.type('file-search', 'lib');
+  await app.press('lib.rs');
+  await app.waitFor('@lib.rs');
+  await app.type('acp-input', 'Rich review');
+  await app.press('Prompt');
+  await app.waitFor('Verified attachment blocks');
+  await app.waitFor('workspace-diff');
+  await app.waitFor('Quick approve');
+  await app.press('IDE: VS Code');
+  await app.press('lib.rs:8');
+  await app.press('Quick approve');
+  await app.waitUntil(() => app.texts().join(' ').includes('Changes applied'));
+  await app.press('Close ACP');
+  await app.waitFor('ACP closed');
+  expect(app.storage()[studioKey]).not.toContain('local context');
+  await app.press('Remove');
+  await app.waitUntil(() => historyOf(app).sessions.length === 0);
+  expect(app.texts()).toContain('Open a workspace');
+});
+test('Studio v2 terminal wheel, live tail, page shortcuts, zoom resize, Clear and Tab', async () => {
+  const app = await terminal('macos');
+  const size = () => app.texts().find((t) => t.includes(' × '))!;
+  await app.paste('terminal-input', {
+    text:
+      '\x1b]0;Build monitor\x07' + Array.from({ length: 140 }, (_, i) => 'Line ' + i + '\r\n').join(''),
+  });
+  await app.waitFor('Build monitor');
+  await app.wheel('terminal-grid', { y: -180 });
+  await app.waitFor('↓ Live (10 lines)');
+  await app.press('terminal-live');
+  expect(app.texts().join(' ')).not.toContain('↓ Live');
+  await app.press('terminal-grid');
+  await app.keyboard.press('shift+pageup');
+  await app.waitFor('terminal-live');
+  await app.keyboard.press('shift+pagedown');
+  await app.waitUntil(() => !app.texts().join(' ').includes('↓ Live'));
+  const before = size();
+  await app.keyboard.press('mod+=');
+  await app.waitFor('110%');
+  await app.keyboard.press('mod+0');
+  await app.waitFor('100%');
+  await app.press('A+');
+  await app.waitFor('110%');
+  expect(parseInt(size()) < parseInt(before)).toBe(true);
+  await app.paste('terminal-input', { text: ':size' });
+  await app.press('Transcript');
+  expect(app.texts().join(' ')).toContain('resized ' + size().split(' Build')[0]);
+  await app.press('Close');
+  await app.press('A-');
+  await app.waitFor('100%');
+  expect(size()).toBe(before);
+  await app.press('A-');
+  await app.waitFor('90%');
+  await app.press('90%');
+  await app.waitFor('100%');
+  await app.press('Transcript');
+  expect(app.texts().join(' ')).toContain('Line 139');
+  await app.press('Close');
+  await app.press('Clear');
+  await app.wheel('terminal-grid', { y: -200 });
+  expect(app.texts().join(' ')).not.toContain('↓ Live');
+  await app.press('Transcript');
+  expect(app.texts().join(' ')).not.toContain('Line 139');
+  await app.press('Close');
+  await app.press('+ Tab');
+  await app.waitFor('Tab 2');
+  expect(historyOf(app).sessions.length).toBe(2);
+});
+test('Production first-run API Bot saves its identity before any provider exists', async () => {
+  const app = await open('./App.tsx', {
+    width: 1100,
+    height: 900,
+    network: 'live',
+    host: { params: { temporaryNode: true } },
+  });
+  await app.waitFor('Online');
+  await app.press('Edit Bot');
+  await app.clear('bot-name');
+  await app.type('bot-name', 'First project');
+  await app.type('bot-badge', 'FP');
+  await app.type('system-prompt', 'Developer notes');
+  await app.press('Save Bot');
+  await app.waitFor('First project');
+  expect(JSON.parse(app.storage()['negiko.local.bots'])[0]).toMatchObject({
+    name: 'First project',
+    badge: 'FP',
+    system_prompt: 'Developer notes',
+    model: '',
+    provider_id: '',
+  });
+  await app.press('Configure Providers');
+  await app.type('provider-name', 'Local');
+  await app.type('provider-url', 'http://127.0.0.1:39001/v1');
+  await app.type('provider-models', 'FirstModel');
+  await app.press('Save provider');
+  await app.waitUntil(() => JSON.parse(app.storage()['negiko.local.bots'])[0].model === 'FirstModel');
+});
+
+test('Studio v2 compact drawer, rename, dock toggle and project unpin', async () => {
+  const app = await signedIn('macos', {}, 710);
+  await app.press('Close');
+  await app.press('Studio');
+  await app.waitFor('Sessions');
+  await app.press('Sessions');
+  await app.press('Pin workspace');
+  await app.press('Pin project');
+  await app.waitFor('Sessions');
+  await app.press('Sessions');
+  await app.press('Unpin workspace');
+  await app.waitUntil(() => historyOf(app).pins.length === 0);
+  await app.press('+ Terminal');
+  await app.press('Open terminal');
+  await app.waitFor('terminal-grid');
+  const height = app.layout('terminal-grid')!.height;
+  await app.press('Toggle dock');
+  expect(app.layout('terminal-grid')!.height > height).toBe(true);
+  await app.press('Rename session');
+  await app.clear('session-name');
+  await app.type('session-name', 'Named task');
+  await app.press('Save title');
+  await app.waitUntil(() => historyOf(app).sessions[0]?.title === 'Named task');
+  await app.press('Sessions');
+  await app.press('Named task');
+  await app.waitFor('terminal-grid');
 });

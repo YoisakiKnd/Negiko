@@ -16,7 +16,7 @@ const gl = process.env.GL === '1';
 const quote = JSON.stringify;
 async function eventually(check) {
   for (let i = 0; i < 100; i++) {
-    if (check()) return;
+    if (await check()) return;
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
   throw Error('Timed out waiting for ' + check);
@@ -260,7 +260,10 @@ async function run() {
     await button('probe');
     await page.getByRole('button', { name: 'Send to Studio', exact: true }).last().click();
     await button('Allow once');
-    await visible('+edited');
+    await visible(file);
+    await page.getByTestId('workspace-diff').waitFor();
+    if (process.env.NEGIKO_STUDIO_CAPTURE)
+      await page.screenshot({ path: process.env.NEGIKO_STUDIO_CAPTURE + '-review.png' });
     assert.equal(fs.readFileSync(file, 'utf8'), 'original\n');
     await button('Allow once');
     await eventually(() => fs.readFileSync(file, 'utf8') === 'original\nedited\n');
@@ -268,6 +271,8 @@ async function run() {
     await git.click();
     await visible('WORKTREES');
     await git.click();
+    await button('Open file.txt');
+    await eventually(() => fs.existsSync(record) && fs.readFileSync(record, 'utf8') === file);
     await button('Files');
     await button('file.txt');
     await page
@@ -283,15 +288,48 @@ async function run() {
       .first()
       .waitFor();
     await button('Split');
-    await button('+ Terminal');
+    await button('+ 终端');
     await button('Open terminal');
     const canvas = page.locator('canvas[data-backend=webgl2],canvas[data-backend=webgpu]').last();
     await canvas.waitFor();
     await page.waitForFunction(() => window.snaps > 0);
+    if (process.env.NEGIKO_STUDIO_CAPTURE)
+      await page.screenshot({ path: process.env.NEGIKO_STUDIO_CAPTURE + '-split.png' });
+    const drag = async (label, dx, dy) => {
+      const handle = page.getByLabel(label, { exact: true }).first();
+      await handle.waitFor();
+      const bounds = await handle.boundingBox();
+      const x = bounds.x + bounds.width / 2,
+        y = bounds.y + bounds.height / 2;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x + dx, y + dy, { steps: 6 });
+      await page.mouse.up();
+    };
+    const sidebar = page.getByLabel('Resize workspaces', { exact: true }).first();
+    const sidebarX = (await sidebar.boundingBox()).x;
+    await drag('Resize workspaces', -32, 0);
+    await eventually(async () => (await sidebar.boundingBox()).x < sidebarX - 18);
+    const oldWidth = (await canvas.boundingBox()).width;
+    await drag('Resize columns', -48, 0);
+    await eventually(async () => (await canvas.boundingBox()).width > oldWidth + 24);
+    await button('A+');
+    await button('110%');
+    await visible('100%');
     await canvas.click({ force: true });
     await page.waitForFunction(
       () => document.activeElement.getAttribute('aria-label') === 'Terminal input',
     );
+    await page.keyboard.type('i=0; while [ $i -lt 120 ]; do echo row-$i; i=$((i+1)); done');
+    await page.keyboard.press('Enter');
+    await canvas.hover();
+    await eventually(async () => {
+      await page.mouse.wheel(0, -180);
+      return page.getByTestId('terminal-live').isVisible();
+    });
+    await page.getByTestId('terminal-live').click();
+    await page.getByTestId('terminal-live').waitFor({ state: 'hidden' });
+    await canvas.click({ force: true });
     await page.keyboard.type(
       "grep -q edited file.txt && printf '\\033[2J\\033[H\\033[31mPASS\\033[0m\\n'",
       { delay: 10 },
@@ -321,9 +359,36 @@ async function run() {
     await page.waitForFunction((old) => window.snaps > old, count);
     await button('Transcript');
     await page.getByText(/^PASS/).first().waitFor();
+    await button('Close');
+    await button('Toggle dock');
+    await button('Grid');
+    await page.getByRole('button', { name: '+ Sub-session', exact: true }).last().click();
+    await button('Open terminal');
+    await page.getByTestId('terminal-grid').nth(1).waitFor();
+    const childGrid = page.getByTestId('terminal-grid').nth(1);
+    const oldHeight = (await childGrid.boundingBox()).height;
+    await drag('Resize rows', 0, -35);
+    await eventually(async () => (await childGrid.boundingBox()).height > oldHeight + 14);
+    await page.getByRole('button', { name: 'Close PTY', exact: true }).last().click();
+    await visible('▸ 1 个已完成');
+    await page.getByTestId('Rename session').last().click();
+    await page.getByTestId('session-name').locator('input,textarea').fill('Saved child');
+    await button('Save title');
+    await button('Close ACP');
+    await page.getByRole('button', { name: 'Close ACP', exact: true }).waitFor({ state: 'hidden' });
+    await button('Close PTY');
+    await page.getByRole('button', { name: 'Close PTY', exact: true }).waitFor({ state: 'hidden' });
+    await page.reload();
+    await visible('Online');
+    await button('Studio');
+    await visible('今天');
+    await visible('▸ 1 个已完成');
+    await button('▸ 1 个已完成');
+    await visible('Saved child');
+    assert.equal(await page.getByTestId('terminal-grid').count(), 0);
     assert.deepEqual(errors, []);
     console.log(
-      'PASS: session reload, resident ACP reuse, jailed Bot approval and continuation, shared SSE, ACP approval and edit, Git, preview, editor argv, recipe, split PTY, ' +
+      'PASS: session reload, resident ACP reuse, jailed Bot approval and continuation, shared SSE, ACP approval and edit, Git, preview, editor argv, recipe, drag resize, PTY zoom and scrollback, ' +
         backend +
         ' pixels and reconnect',
     );

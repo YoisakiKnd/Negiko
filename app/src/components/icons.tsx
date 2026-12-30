@@ -1,6 +1,11 @@
 import { Canvas, Path2D } from 'nsh';
 import { colors } from '../theme';
 const paths = {
+  claude: 'M12 2v20M2 12h20M5 5l14 14M5 19L19 5M8 3l8 18M3 8l18 8M3 16l18-8M8 21l8-18',
+  codex: 'M12 2l9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 22V12M7 5v9l9 5M17 5v9l-5 3',
+  pi: 'M2 9q1-3 5-3h15M9 6l-2 13M16 6v10q0 5 5 2',
+  gemini: 'M12 2Q13 11 22 12Q13 13 12 22Q11 13 2 12Q11 11 12 2Z',
+  opencode: 'M7 4H3v16h4M17 4h4v16h-4M10 9l-3 3 3 3m4-6 3 3-3 3',
   bot: 'M12 3v4M9 3h3M6 7h12q2 0 2 2v9q0 2-2 2H6q-2 0-2-2V9q0-2 2-2M1 12v3m22-3v3M9 12v2m6-2v2M10 17h4',
   studio: 'M3 4h18v16H3zM9 4v16m0-10h12',
   plus: 'M5 12h14M12 5v14',
@@ -46,6 +51,30 @@ export function Icon(p: { name: Glyph; color?: string; size?: number }) {
         ctx.strokeStyle = p.color ?? colors().secondary;
         ctx.stroke(new Path2D(paths[p.name]));
       }}
+    />
+  );
+}
+
+export function SessionIcon(p: { kind: 'acp' | 'pty'; name: string }) {
+  const brands = {
+    claude: '#F28B65',
+    codex: '#34D399',
+    pi: '#E5A8FF',
+    gemini: '#609BFF',
+    opencode: '#A78BFA',
+  };
+  const brand = () =>
+    (Object.keys(brands) as (keyof typeof brands)[]).find((b) =>
+      p.name
+        .toLowerCase()
+        .split(/[^a-z]+/)
+        .includes(b),
+    );
+  return (
+    <Icon
+      name={p.kind === 'pty' ? 'terminal' : (brand() ?? 'bot')}
+      color={p.kind === 'pty' ? colors().secondary : brand() ? brands[brand()!] : colors().jade}
+      size={17}
     />
   );
 }

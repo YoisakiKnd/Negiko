@@ -64,6 +64,11 @@ export function TerminalPane(props: { studio: Studio; pane: Pane }) {
     // only for this focused input. Leave Compose and OS paste to the IME.
     const bindings: Record<string, () => void> = {};
     for (const k of Object.keys(keys)) bindings[k] = () => special(k);
+    bindings['shift+pageup'] = () => scroll(p.meta().size[0]);
+    bindings['shift+pagedown'] = () => scroll(-p.meta().size[0]);
+    bindings['mod+='] = bindings['mod+shift+='] = () => zoom(1);
+    bindings['mod+-'] = () => zoom(-1);
+    bindings['mod+0'] = () => zoom(0);
     unbind = keymap.bind(bindings, { when: 'always', repeat: true, forFocus: true });
   }
   let reset: number | undefined;
@@ -80,10 +85,34 @@ export function TerminalPane(props: { studio: Studio; pane: Pane }) {
     clearTimeout(reset);
     reset = setTimeout(() => edit.set(''), 50);
   }
-  function layout(width: number, height: number) {
-    if (width < 8 || height < 18) return;
-    const [cw, ch] = p.meta().cell,
-      cols = Math.min(1024, Math.floor(width / cw)),
+  let width = 0,
+    height = 0,
+    remainder = 0;
+  function scroll(delta: number) {
+    if (!delta) return;
+    grid.scrollBy(delta);
+    p.selection.set(null);
+    p.paint();
+  }
+  function live() {
+    grid.setScrollback(0);
+    remainder = 0;
+    p.selection.set(null);
+    p.paint();
+    input?.focus();
+  }
+  function zoom(step: number) {
+    grid.setZoom(step ? Math.round(p.meta().zoom * 10 + step) / 10 : 1);
+    p.selection.set(null);
+    p.paint();
+    layout(width, height);
+  }
+  function layout(w: number, h: number) {
+    width = w;
+    height = h;
+    const [cw, ch] = p.meta().cell;
+    if (width < cw || height < ch) return;
+    const cols = Math.min(1024, Math.floor(width / cw)),
       rows = Math.min(1024, Math.floor(262144 / cols), Math.floor(height / ch));
     s.resize(p, rows, cols);
   }
@@ -102,7 +131,23 @@ export function TerminalPane(props: { studio: Studio; pane: Pane }) {
   }
   return (
     <View style={{ flex: 1, minHeight: 0, gap: 5 }}>
-      <View style={wrap}>
+      <Scroll
+        horizontal
+        style={{ flexShrink: 0, maxHeight: 38 }}
+        contentStyle={{ ...wrap, flexWrap: 'nowrap', gap: 0 }}
+      >
+        <Action text="A-" on={() => zoom(-1)} />
+        <Action text={Math.round(100 * p.meta().zoom) + '%'} on={() => zoom(0)} />
+        <Action text="A+" on={() => zoom(1)} />
+        <Action
+          text="Clear"
+          on={() => {
+            grid.clear();
+            p.selection.set(null);
+            p.paint();
+          }}
+        />
+        <Action text="+ Tab" disabled={s.launching()} on={() => s.duplicate(p)} />
         <Action text="Copy selection" on={() => void copy().catch(s.fail)} disabled={!p.selection()} />
         <Action
           text="Paste"
@@ -113,12 +158,20 @@ export function TerminalPane(props: { studio: Studio; pane: Pane }) {
           }
         />
         <Action text="Transcript" on={() => transcript.set(true)} />
-        <Text style={label}>{p.meta().size[1] + ' × ' + p.meta().size[0] + ' ' + p.meta().title}</Text>
-      </View>
+        <Text testID="terminal-size" style={label}>
+          {p.meta().size[1] + ' × ' + p.meta().size[0] + ' ' + p.meta().title}
+        </Text>
+      </Scroll>
       <View
         testID="terminal-grid"
         style={{ flex: 1, minHeight: 0, backgroundColor: '#0F191D', overflow: 'hidden' }}
         onLayout={(e) => layout(e.bounds.size.width, e.bounds.size.height)}
+        onWheel={(e) => {
+          remainder -= e.deltaMode === 'lines' ? e.delta.y * 3 : e.delta.y / p.meta().cell[1];
+          const rows = Math.trunc(remainder);
+          remainder -= rows;
+          scroll(rows);
+        }}
         onPress={() => input?.focus()}
         onStartShouldSetResponder={() => true}
         onResponderGrant={(e) => {
@@ -188,6 +241,19 @@ export function TerminalPane(props: { studio: Studio; pane: Pane }) {
             top: (p.meta().cursor[0] + 1) * p.meta().cell[1],
           }}
         />
+        <If when={p.meta().scrollback > 0}>
+          <View
+            style={{
+              position: 'absolute',
+              bottom: 10,
+              right: 10,
+              backgroundColor: colors().hover,
+              borderRadius: 16,
+            }}
+          >
+            <Action id="terminal-live" text={'↓ Live (' + p.meta().scrollback + ' lines)'} on={live} />
+          </View>
+        </If>
       </View>
       <If when={transcript()}>
         <Sheet title="Visible terminal" close={() => transcript.set(false)}>

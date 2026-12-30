@@ -6,7 +6,6 @@ import type { Workspace } from '../workspace';
 import { newBot, type BotSpec, type Resident } from '../resident';
 import { joinPath } from '../studio';
 import type { FileEntry } from '../types';
-export const leaf = (path: string) => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
 export function Tune(props: { spec: Signal<BotSpec> }) {
   const { spec } = props;
   const set = (patch: Partial<BotSpec>) => spec.update((b) => ({ ...b, ...patch }));

@@ -1,9 +1,12 @@
-import { signal } from 'nsh';
+import { signal, Storage } from 'nsh';
+import { inside, projectKey, type Project, type SavedStudio, type SessionInfo } from './sessions';
+import type { FileChip } from './resident';
 import { TerminalBuffer } from 'negiko-native';
 import type { Workspace, Draft } from './workspace';
 import type { BinaryPacket } from './Transport';
 import {
   uuid,
+  type Block,
   type Frame,
   type Mode,
   type Permission,
@@ -33,6 +36,7 @@ export class Turn {
   constructor(
     readonly prompt: string,
     readonly agent: string,
+    readonly attachments: FileChip[] = [],
   ) {
     this.data = signal<Draft>({ model: agent, tools: {}, text: '', reason: '' });
   }
@@ -44,6 +48,15 @@ export class Pane {
   readonly turns = signal<Turn[]>([]);
   readonly permissions = signal<Approval[]>([]);
   readonly input = signal('');
+  readonly attachments = signal<FileChip[]>([]);
+  readonly createdAt: number;
+  readonly updatedAt;
+  readonly title;
+  renamed: boolean;
+  readonly parentId?: string;
+  readonly recipeId?: string;
+  readonly closing = signal(false);
+  changed?: () => void;
   readonly recipe = signal('');
   readonly git = signal<GitState | null>(null);
   readonly gitError = signal('');
@@ -53,7 +66,16 @@ export class Pane {
   readonly grid?: TerminalBuffer;
   readonly revision = signal(0);
   readonly selection = signal<[Point, Point] | null>(null);
-  readonly meta = signal({ cursor: [0, 0], size: [24, 80], cell: [8, 18], title: '', visible: true });
+  readonly meta = signal({
+    cursor: [0, 0],
+    size: [24, 80],
+    cell: [8, 18],
+    title: '',
+    visible: true,
+    scrollback: 0,
+    history: 0,
+    zoom: 1,
+  });
   desired = [24, 80];
   constructor(
     readonly id: string,
@@ -61,9 +83,37 @@ export class Pane {
     readonly cwd: string,
     readonly name: string,
     readonly kind: 'acp' | 'pty',
+    info: Partial<SessionInfo> = {},
+    readonly historical = false,
   ) {
     this.mode = node === 'local' ? 'Local' : 'Cloud';
-    if (kind === 'pty') this.grid = new TerminalBuffer(24, 80);
+    this.createdAt = info.createdAt ?? Date.now();
+    this.updatedAt = signal(info.updatedAt ?? this.createdAt);
+    this.title = signal(info.title || name);
+    this.renamed = !!info.renamed;
+    this.parentId = info.parentId;
+    this.recipeId = info.recipeId;
+    if (historical) this.closed.set('History');
+    else if (kind === 'pty') this.grid = new TerminalBuffer(24, 80);
+  }
+  record(): SessionInfo {
+    return {
+      id: this.id,
+      node: this.node,
+      cwd: this.cwd,
+      name: this.name,
+      kind: this.kind,
+      parentId: this.parentId,
+      recipeId: this.recipeId,
+      createdAt: this.createdAt,
+      updatedAt: this.updatedAt(),
+      title: this.title(),
+      renamed: this.renamed,
+    };
+  }
+  touch() {
+    this.updatedAt.set(Date.now());
+    this.changed?.();
   }
   get pending() {
     return this.permissions().filter((p) => !p.resolved);
@@ -77,12 +127,21 @@ export class Pane {
           ? 'Running'
           : 'Idle';
   }
+  private metaTitle = '';
   paint() {
-    this.meta.set(JSON.parse(this.grid!.metadata()));
+    const meta = JSON.parse(this.grid!.metadata());
+    this.meta.set({ ...meta, scrollback: meta.scrollback_offset, history: meta.scrollback_max });
+    if (!this.renamed && meta.title && meta.title !== this.metaTitle) {
+      this.metaTitle = meta.title;
+      this.title.set(String(meta.title).slice(0, 96));
+      this.changed?.();
+    }
     this.revision.update((n) => n + 1);
   }
   finish(reason: string) {
     this.closed.set(reason);
+    this.closing.set(false);
+    this.touch();
     this.running.set(false);
     this.turns().at(-1)?.done.set(true);
     this.dismissPending('Session ended');
@@ -99,6 +158,100 @@ export function joinPath(root: string, name: string) {
 // Session state outlives the mounted tiles. Route replies by request ID and
 // authenticated node, asynchronous events by session, and PTY bytes by UUID.
 export class Studio {
+  readonly filter = signal<Project | null>(null);
+  readonly pins = signal<Project[]>([]);
+  private scopes = new Map<Mode, string>();
+  private saves = Promise.resolve();
+  private timers = new Map<Mode, number>();
+  private tab = 0;
+  get projects() {
+    const list = new Map<string, Project>();
+    const add = (p: Project) => list.set(projectKey(p), p);
+    this.pins().forEach(add);
+    for (const n of this.w.nodes) for (const path of n.allowed_roots) add({ node: n.node_id, path });
+    for (const p of this.panes()) add({ node: p.node, path: p.cwd });
+    return [...list.values()];
+  }
+  select(project: Project | null) {
+    this.filter.set(project);
+    if (project) this.selectedNode.set(project.node);
+  }
+  unpin(project: Project) {
+    this.pins.update((list) => list.filter((x) => projectKey(x) !== projectKey(project)));
+    this.select(null);
+    this.save(project.node === 'local' ? 'Local' : 'Cloud');
+  }
+  pin(project: Project) {
+    this.pins.update((items) => [
+      project,
+      ...items.filter((x) => projectKey(x) !== projectKey(project)),
+    ]);
+    this.select(project);
+    this.save(project.node === 'local' ? 'Local' : 'Cloud');
+  }
+  async restore(mode: Mode) {
+    const key =
+      mode === 'Local'
+        ? 'negiko.studio.local'
+        : 'negiko.studio.cloud.' + encodeURIComponent(this.w.origin()) + '.' + this.w.account()!.id;
+    if (this.scopes.get(mode) === key) return;
+    if (this.scopes.has(mode)) this.reset(mode);
+    this.scopes.set(mode, key);
+    await this.saves;
+    const raw = await Storage.getItem(key);
+    if (!raw || this.scopes.get(mode) !== key) return;
+    try {
+      const data: SavedStudio = JSON.parse(raw);
+      const belongs = (node: string) =>
+        typeof node === 'string' && !!node && (node === 'local') === (mode === 'Local');
+      const restored: Pane[] = [];
+      const seen = new Set(this.panes().map((p) => p.id));
+      for (const r of data.sessions) {
+        if (
+          !belongs(r.node) ||
+          seen.has(r.id) ||
+          !r.id ||
+          typeof r.cwd !== 'string' ||
+          typeof r.name !== 'string' ||
+          !Number.isFinite(r.updatedAt) ||
+          !['pty', 'acp'].includes(r.kind)
+        )
+          continue;
+        seen.add(r.id);
+        if (r.kind === 'pty' && typeof r.title === 'string' && /^Tab [0-9]{1,6}$/.test(r.title))
+          this.tab = Math.max(this.tab, Number(r.title.slice(4)));
+        restored.push(new Pane(r.id, r.node, r.cwd, r.name, r.kind, r, true));
+      }
+      const pins = data.pins.filter((p) => belongs(p.node) && typeof p.path === 'string');
+      this.pins.update((list) => [...list, ...pins]);
+      this.panes.update((list) => [...list, ...restored]);
+    } catch {
+      this.fail('Unreadable Studio history');
+    }
+  }
+  // Only metadata leaves memory. Terminal bytes, agent turns, attachments and grants are never replayed.
+  private save(mode: Mode) {
+    const key = this.scopes.get(mode);
+    if (!key) return;
+    clearTimeout(this.timers.get(mode));
+    this.timers.delete(mode);
+    const data: SavedStudio = {
+      pins: this.pins().filter((p) => (p.node === 'local') === (mode === 'Local')),
+      sessions: this.panes()
+        .filter((p) => p.mode === mode)
+        .map((p) => p.record())
+        .sort((a, b) => b.updatedAt - a.updatedAt)
+        .slice(0, 300),
+    };
+    this.saves = this.saves.then(() => Storage.setItem(key, JSON.stringify(data))).catch(this.fail);
+  }
+  private schedule(mode: Mode) {
+    if (!this.timers.has(mode))
+      this.timers.set(
+        mode,
+        setTimeout(() => this.save(mode), 500),
+      );
+  }
   readonly panes = signal<Pane[]>([]);
   readonly focused = signal<Pane | null>(null);
   readonly layout = signal<1 | 2 | 4>(1);
@@ -146,21 +299,41 @@ export class Studio {
   arrange(n: 1 | 2 | 4) {
     this.layout.set(n);
     const f = this.focused();
-    const all = [...new Set([...this.visible(), ...this.panes()])];
+    const all = [...new Set([...this.visible(), ...this.panes().filter((p) => !p.closed())])];
     const next = all.slice(0, n);
     if (f && !next.includes(f)) next[0] = f;
     this.visible.set(next);
   }
   private add(p: Pane) {
+    p.changed = () => {
+      if (p.closed()) this.save(p.mode);
+      else this.schedule(p.mode);
+    };
     this.panes.update((list) => [...list, p]);
+    const project = this.filter();
+    if (project && (p.node !== project.node || !inside(project.path, p.cwd))) this.select(null);
+    this.save(p.mode);
     this.focus(p);
     this.refreshGit(p);
     return p;
   }
+  rename(p: Pane, title: string) {
+    if (!title.trim()) return;
+    p.renamed = true;
+    p.title.set(title.trim().slice(0, 96));
+    p.updatedAt.set(Date.now());
+    this.save(p.mode);
+  }
   private discard(p: Pane) {
     this.panes.update((list) => list.filter((item) => item !== p));
     this.visible.update((list) => list.filter((item) => item !== p));
-    if (this.focused() === p) this.focused.set(this.visible()[0] ?? this.panes()[0] ?? null);
+    if (this.focused() === p)
+      this.focused.set(this.visible()[0] ?? this.panes().find((item) => !item.closed()) ?? null);
+    if (
+      this.filter() &&
+      !this.projects.some((project) => projectKey(project) === projectKey(this.filter()!))
+    )
+      this.select(null);
     this.arrange(this.layout());
     this.clearSnapshot(p);
     p.grid?.dispose();
@@ -170,7 +343,15 @@ export class Studio {
     this.reset('Cloud');
     this.reset('Local');
   }
+  restartLocal() {
+    this.lost('Local');
+    for (const p of this.panes()) if (p.mode === 'Local' && !p.closed()) p.finish('Node restarted');
+  }
   reset(mode: Mode) {
+    if (this.timers.has(mode)) this.save(mode);
+    this.scopes.delete(mode);
+    this.pins.update((list) => list.filter((p) => (p.node === 'local') !== (mode === 'Local')));
+    if (this.filter() && (this.filter()!.node === 'local') === (mode === 'Local')) this.select(null);
     this.lost(mode);
     for (const p of this.panes()) if (p.mode === mode) this.discard(p);
     for (const [id, p] of this.runs) if (p.mode === mode) this.runs.delete(id);
@@ -253,16 +434,23 @@ export class Studio {
     const pane = this.panes().find(
       (item) => item.mode === mode && item.node === node && item.id === p.session_id,
     );
-    if (!pane) return;
+    if (!pane || pane.closed()) return;
     if (p.op === 'acp.event') this.agentEvent(pane, p.event);
     else
       pane.finish(p.op === 'acp.closed' ? p.reason || 'Closed' : 'Exit ' + (p.exit_code ?? 'unknown'));
   }
-  async launch(kind: 'pty' | 'acp', node: string, cwd: string, name: string, brief?: string) {
+  async launch(
+    kind: 'pty' | 'acp',
+    node: string,
+    cwd: string,
+    name: string,
+    brief?: string,
+    parentId?: string,
+  ) {
     if (this.launching()) throw Error('A session is already starting');
     const target = this.w.nodes.find((n) => n.node_id === node);
     if (
-      !target?.allowed_roots.some((root) => cwd === root || cwd.startsWith(joinPath(root, ''))) ||
+      !target?.allowed_roots.some((root) => inside(root, cwd)) ||
       (kind === 'acp' && !target.agents.includes(name))
     )
       throw Error('Select an online machine and allowed workspace');
@@ -276,16 +464,40 @@ export class Studio {
       );
       if (reply.op !== (kind === 'acp' ? 'acp.spawned' : 'pty.opened'))
         throw Error('Unexpected launch response');
-      const pane = this.add(new Pane(reply.session_id, node, cwd, name.trim() || 'Terminal', kind));
+      const title = kind === 'pty' ? 'Tab ' + ++this.tab : name;
+      const pane = this.add(
+        new Pane(reply.session_id, node, cwd, name.trim() || 'Terminal', kind, { title, parentId }),
+      );
       if (kind === 'pty') this.snapshot(pane);
       else if (brief) await this.prompt(pane, brief);
     } finally {
       this.launching.set(false);
     }
   }
-  async prompt(p: Pane, text: string) {
-    if (!text.trim() || p.running() || p.closed()) return;
-    const turn = new Turn(text, p.name);
+  async prompt(p: Pane, input: string | Block[]) {
+    const blocks: Block[] = typeof input === 'string' ? [{ type: 'text', text: input }] : input;
+    if (!blocks.length || p.running() || p.closed()) return;
+    const text = blocks
+      .map((b) => (b.type === 'text' && !b.text.startsWith('@file:') ? b.text : ''))
+      .filter(Boolean)
+      .join('\n');
+    const attachments = p.attachments();
+    if (!text.trim() && !attachments.length && !blocks.some((b) => b.type === 'image')) return;
+    if (!p.renamed && !p.turns().length)
+      p.title.set(
+        (
+          text
+            .trim()
+            .replace(/^# Workspace task:\s*/, '')
+            .split('\n')[0] ||
+          attachments[0]?.name ||
+          p.name
+        ).slice(0, 96),
+      );
+    const turn = new Turn(text, p.name, attachments);
+    p.attachments.set([]);
+    p.touch();
+    this.save(p.mode);
     p.turns.update((list) => [...list, turn]);
     p.running.set(true);
     p.input.set('');
@@ -293,13 +505,14 @@ export class Studio {
       await this.request(p.node, {
         op: 'acp.prompt',
         session_id: p.id,
-        blocks: [{ type: 'text', text }],
+        blocks,
       });
     } catch (e) {
       if (!turn.done()) {
         p.running.set(false);
         turn.done.set(true);
         p.input.set(text);
+        p.attachments.set(attachments);
       }
       throw e;
     }
@@ -307,13 +520,41 @@ export class Studio {
   cancel(p: Pane) {
     void this.request(p.node, { op: 'acp.cancel', session_id: p.id }).catch(this.fail);
   }
+  duplicate(p: Pane) {
+    void this.launch(
+      'pty',
+      p.node,
+      p.cwd,
+      p.recipeId || p.name === 'Terminal' ? '' : p.name,
+      undefined,
+      p.parentId,
+    ).catch(this.fail);
+  }
+  reopen(p: Pane) {
+    if (p.recipeId) this.recipe(p, p.recipeId, p.parentId);
+    else if (p.kind === 'pty') this.duplicate(p);
+    else void this.launch('acp', p.node, p.cwd, p.name, undefined, p.parentId).catch(this.fail);
+  }
   end(p: Pane) {
     if (p.closed()) {
       this.discard(p);
+      this.save(p.mode);
       return;
     }
-    if (p.grid) void this.request(p.node, { op: 'pty.close', session_id: p.id }).catch(this.fail);
-    else this.cancel(p);
+    if (p.closing()) return;
+    p.closing.set(true);
+    void this.request(p.node, { op: p.kind === 'pty' ? 'pty.close' : 'acp.close', session_id: p.id })
+      .then(() => {
+        // The normal lifecycle frame carries the real exit status. A peer may
+        // acknowledge closure but disconnect before that frame reaches us.
+        setTimeout(() => {
+          if (!p.closed() && this.panes().includes(p)) p.finish('Closed');
+        }, 1500);
+      })
+      .catch((e) => {
+        p.closing.set(false);
+        if (!p.closed()) this.fail(e);
+      });
   }
   decide(p: Pane, request: Approval, option: string) {
     if (request.sending || request.resolved) return;
@@ -333,6 +574,7 @@ export class Studio {
     });
   }
   private agentEvent(p: Pane, e: AgentEvent) {
+    p.touch();
     if (e.kind === 'permission_required') {
       if (e.session_id === p.id && !p.permissions().some((r) => r.request_id === e.request_id))
         p.permissions.update((list) => [...list, e]);
@@ -426,7 +668,7 @@ export class Studio {
   }
   private binary(mode: Mode, b: BinaryPacket) {
     const p = this.panes().find((p) => p.mode === mode && p.id === b.session_id);
-    if (!p?.grid) return;
+    if (!p?.grid || p.closed()) return;
     try {
       if (b.kind === 3) {
         this.clearSnapshot(p);
@@ -437,6 +679,7 @@ export class Studio {
       } else if (b.kind === 2) p.grid.process(b.payload);
       else return;
       p.paint();
+      p.touch();
     } catch (e) {
       this.fail(e);
     }
@@ -463,8 +706,13 @@ export class Studio {
       void this.request(p.node, { op: 'pty.resize', session_id: p.id, rows, cols }).catch(this.fail);
   }
   type(p: Pane, text: string) {
-    if (!p.closed() && text)
+    if (!p.closed() && text) {
+      if (p.meta().scrollback) {
+        p.grid?.setScrollback(0);
+        p.paint();
+      }
       void this.w.route(p.node).link.stdin(p.id, new TextEncoder().encode(text)).catch(this.fail);
+    }
   }
   refreshGit(p: Pane) {
     void this.request(p.node, { op: 'local.git_status', cwd: p.cwd })
@@ -508,14 +756,14 @@ export class Studio {
       column: location?.column ?? null,
     }).catch(this.fail);
   }
-  recipe(p: Pane, id: string) {
+  recipe(p: Pane, id: string, parentId: string | undefined = p.id) {
     void this.request(p.node, { op: 'local.run_recipe', recipe_id: id, cwd: p.cwd })
       .then((r) => {
         if (r.op !== 'local.recipe_started') return;
         this.runs.set(r.run_id, p);
         p.recipe.set('Running ' + id);
         if (r.pty_session_id) {
-          const term = new Pane(r.pty_session_id, p.node, p.cwd, id, 'pty');
+          const term = new Pane(r.pty_session_id, p.node, p.cwd, id, 'pty', { parentId, recipeId: id });
           term.running.set(true);
           this.add(term);
           this.snapshot(term);

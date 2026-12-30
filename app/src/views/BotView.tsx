@@ -6,7 +6,9 @@ import type { Resident } from '../resident';
 import { Action, Field, Sheet, label, row, wrap } from '../components/kit';
 import { Icon } from '../components/icons';
 import { StreamMessage } from '../components/StreamMessage';
-import { BotEditor, leaf } from '../components/BotEditor';
+import { WorkspacePicker } from '../components/WorkspacePicker';
+import { leaf } from '../sessions';
+import { BotEditor } from '../components/BotEditor';
 import { Composer, Browser } from '../components/Composer';
 function DispatchSheet(props: { w: Workspace; through: number; close: () => void }) {
   const { w, through, close } = props;
@@ -37,15 +39,7 @@ function DispatchSheet(props: { w: Workspace; through: number; close: () => void
           )}
         </Each>
       </View>
-      <Text style={label}>WORKING DIRECTORY</Text>
-      <If when={!node()?.allowed_roots.length}>
-        <Text style={label}>Allow a workspace on the selected machine first.</Text>
-      </If>
-      <View style={wrap}>
-        <Each of={[...new Set([cwd(), ...(node()?.allowed_roots ?? [])])].filter(Boolean)}>
-          {(r) => <Action text={r()} active={r() === cwd()} on={() => cwd.set(r())} />}
-        </Each>
-      </View>
+      <WorkspacePicker s={w.studio} node={id} cwd={cwd} />
       <Text style={label}>CLI AGENT</Text>
       <View style={wrap}>
         <Each of={node()?.agents}>

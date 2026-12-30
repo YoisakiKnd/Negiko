@@ -3,12 +3,13 @@ import { Input, Popover } from 'nsh/base';
 import { Action, label, row, wrap, card } from './kit';
 import { Icon, type Glyph } from './icons';
 import { colors } from '../theme';
+import { joinPath, type Pane, type Studio } from '../studio';
 import { Tune } from './BotEditor';
 import type { Resident } from '../resident';
 import type { Block, FileEntry } from '../types';
 export const source = (b: Block) =>
   b.type === 'image' ? 'data:' + b.mime_type + ';base64,' + b.data_base64 : '';
-async function imageBlock(blob: Blob): Promise<Block> {
+export async function imageBlock(blob: Blob): Promise<Block> {
   if (blob.size > 4 * 1024 * 1024) throw Error('Image exceeds 4 MiB');
   const bytes = new Uint8Array(await blob.arrayBuffer());
   let raw = '';
@@ -16,16 +17,27 @@ async function imageBlock(blob: Blob): Promise<Block> {
     raw += String.fromCharCode(...bytes.subarray(i, i + 8192));
   return { type: 'image', mime_type: blob.type || 'image/png', data_base64: btoa(raw) };
 }
-export function Browser(props: { bot: Resident; mention: boolean; close: () => void }) {
-  const { bot, mention, close } = props;
+type BrowserProps = (
+  { bot: Resident; mention: boolean } | { studio: Studio; pane: Pane; mention: true }
+) & { close: () => void };
+export function Browser(props: BrowserProps) {
+  const { mention, close } = props;
+  const bot = 'bot' in props ? props.bot : null;
+  const session = 'pane' in props ? props : null;
+  const w = session?.studio.w ?? bot!.w;
+  const attachments = session?.pane.attachments ?? bot!.attachments;
   const entries = signal<FileEntry[]>([]),
     dir = signal(''),
     query = signal(''),
     preview = signal('');
-  const workspace = bot.spec().workspace_dir;
+  const workspace = session?.pane.cwd ?? bot!.spec().workspace_dir;
+  const absolute = (path: string) =>
+    path ? joinPath(workspace, path.replaceAll('/', workspace.includes('\\') ? '\\' : '/')) : workspace;
   const open = (path: string) =>
-    bot.w.run(async () => {
-      const r = await bot.request({ op: 'local.workspace_tree', workspace, path: path || '.' });
+    w.run(async () => {
+      const r = session
+        ? await session.studio.request(session.pane.node, { op: 'local.fs_tree', path: absolute(path) })
+        : await bot!.request({ op: 'local.workspace_tree', workspace, path: path || '.' });
       if (r.op === 'local.fs_entries') {
         dir.set(path);
         query.set('');
@@ -37,12 +49,18 @@ export function Browser(props: { bot: Resident; mention: boolean; close: () => v
   const file = (e: FileEntry) => {
     const path = (dir() ? dir() + '/' : '') + e.name;
     if (e.is_dir) return open(path);
-    void bot.w.run(async () => {
-      const r = await bot.request({ op: 'local.workspace_read', workspace, path });
+    void w.run(async () => {
+      const r = session
+        ? await session.studio.request(session.pane.node, {
+            op: 'local.fs_read',
+            path: absolute(path),
+            max_bytes: 65536,
+          })
+        : await bot!.request({ op: 'local.workspace_read', workspace, path });
       if (r.op !== 'local.fs_content') return;
       const text = r.content + (r.truncated ? '\n[truncated]' : '');
       if (mention) {
-        bot.attachments.update((l) => [
+        attachments.update((l) => [
           ...l,
           { name: '@' + path, block: { type: 'text', text: '@file:' + path + '\n' + text } },
         ]);
@@ -59,8 +77,8 @@ export function Browser(props: { bot: Resident; mention: boolean; close: () => v
             text="Git status"
             icon="gitBranch"
             on={() =>
-              bot.w.run(async () => {
-                const r = await bot.request({ op: 'local.workspace_git', workspace });
+              w.run(async () => {
+                const r = await bot!.request({ op: 'local.workspace_git', workspace });
                 if (r.op === 'local.exec_output') preview.set(r.stdout + r.stderr);
               })
             }
@@ -70,8 +88,8 @@ export function Browser(props: { bot: Resident; mention: boolean; close: () => v
               <Action
                 text={editor()}
                 on={() =>
-                  bot.w.run(async () => {
-                    await bot.request({
+                  w.run(async () => {
+                    await bot!.request({
                       op: 'local.open_app',
                       app: editor().toLowerCase().replace(' ', ''),
                       target: workspace,

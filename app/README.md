@@ -41,14 +41,19 @@ to a Hub when switching modes. Completed local threads use NSH Storage (5 MB).
 
 Choose + New Bot for a separate workspace on an online machine. The desktop
 roster lives in negiko.local.bots. Cloud Bots belong to the signed-in user.
-Each has a separate context, prompt, approvals, and API or CLI backend. Use
+Each has a separate context, prompt, approvals, and API or CLI backend. You can
+edit a new API Bot before adding a provider. The first configured model is
+assigned to unconfigured API Bots. Use
 Ctrl/Cmd+K to switch contacts and models or agents. In Settings, choose Dark
 (default), Light or System, edit a provider and fetch models, or open CLI &
 Recipes to manage the selected Node's live definitions. Leaving an existing
 key blank preserves it. A native folder dialog selects directories for root
 grants; Linux requires zenity. Folder attachments use NSH's file picker.
 
-API workspace tools are opt-in. The model sees only the selected workspace.
+API workspace tools are opt-in. File operations are confined to the Bot's
+workspace. On macOS, commands can also read system libraries, developer tools,
+/opt/homebrew, /usr/local, /dev/urandom and /dev/random. The sandbox grants
+no additional writes there. Keep private data out of these tool prefixes.
 Review write_file diffs before allowing writes. Session grants for writes or
 commands apply to that tool in this Bot, not other Bots. Clear context to
 revoke them. Prompt-high-risk Nodes can require separate local confirmation.
@@ -85,17 +90,35 @@ Review the destination before sending local content to another machine.
 
 ## Studio
 
-Choose a machine to check its latency and set the default launch target.
+Under 工作区, pin a project with + or select 全部 for all machines. A project
+filters its subtree on that Node only and prefills new launches. Click the
+online count to select a machine and check latency. Browse subfolders in
+Launch or Send to Studio to navigate and create nested projects. Granting a
+new local root restarts the embedded listener and closes its sessions.
+
+`+ Sub-session` defaults to the parent Node and directory, as do PTY recipes. Active
+descendants keep the root under 进行中, with pending approvals first. Expand
+已完成 to see closed children. Other groups use local calendar dates. Pins and
+the newest 300 session records (titles, paths, launch metadata and timestamps)
+are saved separately for local and each Hub origin/account. History is metadata
+only. Click a tile header to rename its session. Reopen starts a fresh shell or agent, or runs the named recipe again.
+Remove forgets a record; surviving children remain accessible as roots.
+
 Sessions keep their own machine and workspace when Bot changes modes. Single,
-Split and Grid show one, two or four panes. Choosing a hidden session replaces
+Split and Grid show up to one, two or four panes. Drag the dividers or hide
+the action dock with the sliders icon. Choosing a hidden session replaces
 the focused tile when full. The dock targets the focused pane: Git changes and
 worktrees, a file browser with 64 KiB previews, editor actions and recipes.
 Only the Node runs commands. Configure agents and recipes there, not in the Hub.
 
-ACP permissions stay under Needs Input until resolved; Quick approve chooses
+ACP accepts picked images, text files and @ workspace mentions. Select an IDE
+for file:line jumps and review patches in DiffView. Quick approve chooses
 an advertised allow-once option only. Ordinary shells use raw PTY bytes, never
 ACP messages. Click the grid to type, drag across cells then Copy selection,
-or open Transcript for visible text and font licenses. Reconnecting requests a
+or open Transcript for visible text and font licenses. Use the wheel or
+Shift+Page Up/Down for history and ↓ Live to return. Ctrl/Cmd with −, = or 0
+changes or resets zoom and resizes the PTY. Clear resets the local display and
+scrollback; + Tab opens another terminal in the same directory. Reconnecting requests a
 fresh screen snapshot for each open terminal. Sessions live in memory; a full
 app restart restores the account, not running panes or missed ACP events.
 
@@ -140,4 +163,6 @@ playwright-core where Node can resolve it, and run from the repository root:
 The script uses loopback, an isolated Hub and daemon, a temporary Git repo,
 a local shared SSE endpoint, the ACP probe, a real PTY and an editor argv
 recorder instead of opening an installed IDE. It checks disk writes before and
-after approval, reads rendered pixels, and forces a WebSocket reconnect.
+after approval, drags the side and pane dividers, exercises zoom and history,
+reads rendered pixels, forces a WebSocket reconnect and verifies archived
+parent/child sessions after a reload.

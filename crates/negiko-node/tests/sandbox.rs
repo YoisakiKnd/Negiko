@@ -124,6 +124,29 @@ async fn sibling_workspace_is_not_a_capability() {
             run(&node, Origin::Hub, exec("echo bad", None)).await,
             Op::Error { .. }
         ));
+        #[cfg(target_os = "macos")]
+        {
+            // Check the sandbox policy without attempting to mutate any installed tool.
+            let check = local(exec(
+                "command -v sh && head -c 1 /dev/urandom >/dev/null && head -c 1 /dev/random >/dev/null && \
+                 case $PATH in /opt/homebrew/bin:/usr/local/bin:*) echo ready;; *) exit 1;; esac",
+                None,
+            )).await;
+            assert!(
+                matches!(&check,Op::LocalExecOutput{stdout,exit_code:Some(0),..} if stdout.contains("ready")),
+                "{check:?}"
+            );
+            if ["/opt/homebrew/bin/rg", "/usr/local/bin/rg"]
+                .iter()
+                .any(|p| std::path::Path::new(p).is_file())
+            {
+                let rg = local(exec("rg --version", None)).await;
+                assert!(
+                    matches!(&rg,Op::LocalExecOutput{stdout,exit_code:Some(0),..} if stdout.contains("ripgrep")),
+                    "{rg:?}"
+                );
+            }
+        }
         let result = local(exec(
             "cat src/new.txt; cat ../bot_b/secret; echo bad > ../bot_b/secret",
             None,

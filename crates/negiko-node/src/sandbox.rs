@@ -255,6 +255,7 @@ fn shell(root: &Path) -> Result<Command> {
  (deny default)
  (allow process-exec process-fork sysctl-read)
  (allow file-read* (literal "/") (literal "/private/var/select/sh") (literal "/dev/null")
+ (subpath "/opt/homebrew") (subpath "/usr/local") (literal "/dev/urandom") (literal "/dev/random")
  (subpath "/bin") (subpath "/usr/bin") (subpath "/usr/lib") (subpath "/System/Library")
  (subpath "/private/preboot") (subpath "/Library/Developer/CommandLineTools/usr")
  (subpath "/Applications/Xcode.app/Contents/Developer/usr") (subpath (param "ROOT")))
@@ -315,7 +316,7 @@ async fn execute(root: &Path, command: &str, timeout: Option<u64>) -> Result<Op>
     #[cfg(unix)]
     cmd.process_group(0);
     #[cfg(target_os = "macos")]
-    let path = "/Library/Developer/CommandLineTools/usr/bin:/Applications/Xcode.app/Contents/Developer/usr/bin:/usr/bin:/bin";
+    let path = "/opt/homebrew/bin:/usr/local/bin:/Library/Developer/CommandLineTools/usr/bin:/Applications/Xcode.app/Contents/Developer/usr/bin:/usr/bin:/bin";
     #[cfg(not(target_os = "macos"))]
     let path = "/usr/bin:/bin";
     let mut child = cmd
