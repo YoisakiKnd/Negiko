@@ -2444,6 +2444,11 @@ async fn mcp_stdio_http_persistence_and_acp_forwarding() {
     assert!(forwarded.contains(&serde_json::json!("http:http-mcp")));
 
     assert_eq!(execute(&mut ws, Op::AcpClose { session_id }).await, Op::Ack);
+    loop {
+        if matches!(op(&mut ws).await, Op::AcpClosed { session_id: s, .. } if s == session_id) {
+            break;
+        }
+    }
     assert!(matches!(
         execute(
             &mut ws,
@@ -2536,4 +2541,10 @@ async fn subagent_spawn_worktree_isolation_and_completion_report() {
         .await,
         Op::Ack
     );
+    loop {
+        if matches!(op(&mut ws).await, Op::AcpClosed { session_id: s, .. } if s == child_session_id)
+        {
+            break;
+        }
+    }
 }

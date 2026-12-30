@@ -386,6 +386,7 @@ export class Studio {
       }
     }
     if (mode === 'Cloud') void this.syncBackendSessions('Cloud');
+    else if (this.online().includes('local')) void this.syncBackendSessions('Local');
   }
   private async syncBackendSessions(mode: Mode) {
     if (!this.scopes.has(mode)) return;

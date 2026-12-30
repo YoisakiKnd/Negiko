@@ -177,11 +177,16 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
       .catch(() => {});
   };
 
-  const inspectDiff = (path: string | null, staged: boolean, baseRef?: string | null) => {
+  const inspectDiff = (
+    path: string | null,
+    staged: boolean,
+    baseRef?: string | null,
+    cwdOverride?: string,
+  ) => {
     void s
       .request(p.node, {
         op: 'local.git_diff',
-        cwd: p.cwd,
+        cwd: cwdOverride ?? p.cwd,
         path,
         staged,
         base_ref: baseRef ?? null,
@@ -625,7 +630,14 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
                     <View style={wrap}>
                       <Action
                         text="Diff vs Base"
-                        on={() => inspectDiff(null, false, currentBranch() || 'main')}
+                        on={() =>
+                          inspectDiff(
+                            null,
+                            false,
+                            worktrees().find((w) => w.is_main)?.branch || currentBranch() || 'main',
+                            wt().path,
+                          )
+                        }
                       />
                       <Action
                         active

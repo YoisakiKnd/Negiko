@@ -681,9 +681,14 @@ export class Resident {
     );
     const cur = this.branches();
     const existing = cur[pb.index];
-    const options: BranchOption[] = existing
-      ? [...existing.options, { messages: newTail, details: newDetails }]
-      : [pb.option, { messages: newTail, details: newDetails }];
+    let options: BranchOption[];
+    if (existing) {
+      options = existing.options.slice();
+      options[existing.active] = pb.option;
+      options.push({ messages: newTail, details: newDetails });
+    } else {
+      options = [pb.option, { messages: newTail, details: newDetails }];
+    }
     this.branches.set({
       ...cur,
       [pb.index]: { active: options.length - 1, options },
