@@ -1,8 +1,11 @@
 //! The shared wire/terminal core builds for the browser without a Node or Tokio.
 use negiko_protocol::{self as wire, BinaryFrame, ControlFrame, FrameKind};
-use negiko_term::{ScreenSnapshot, ScreenState};
+mod terminal;
+#[cfg(target_arch = "wasm32")]
+mod web;
 use nsh_core::prelude::*;
 use serde::Serialize;
+use terminal::{GpuTerminal, TerminalBuffer};
 use uuid::Uuid;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -13,7 +16,8 @@ fn native(registry: &mut Registry) {
     registry
         .module::<Protocol>()
         .class::<TurnAggregator>()
-        .class::<TerminalBuffer>();
+        .class::<TerminalBuffer>()
+        .register::<GpuTerminal>();
     #[cfg(not(target_arch = "wasm32"))]
     registry.class::<host::EmbeddedNode>();
 }
@@ -105,58 +109,6 @@ impl TurnAggregator {
                 .ok_or("finished turn")?
                 .finish()
                 .map_err(error)?,
-        )
-    }
-}
-
-#[class]
-/// Restorable VT100 grid. Coordinates are zero-based.
-pub struct TerminalBuffer {
-    screen: ScreenState,
-}
-#[class]
-impl TerminalBuffer {
-    /// Create a bounded terminal grid.
-    pub fn new(rows: u16, cols: u16) -> Result<Self, String> {
-        Ok(Self {
-            screen: ScreenState::new(rows, cols).map_err(error)?,
-        })
-    }
-    /// Feed raw PTY output.
-    pub fn process(&mut self, bytes: Vec<u8>) {
-        self.screen.process(&bytes)
-    }
-    /// Change the visible grid dimensions.
-    pub fn resize(&mut self, rows: u16, cols: u16) -> Result<(), String> {
-        self.screen.resize(rows, cols).map_err(error)
-    }
-    /// Encode a compressed screen snapshot.
-    pub fn snapshot(&self) -> Vec<u8> {
-        self.screen.encode_snapshot()
-    }
-    /// Replace this grid from a validated snapshot.
-    pub fn restore(&mut self, bytes: Vec<u8>) -> Result<(), String> {
-        self.screen = ScreenSnapshot::decode(&bytes).map_err(error)?.into_state();
-        Ok(())
-    }
-    /// Read visible plain text.
-    pub fn contents(&self) -> String {
-        self.screen.contents()
-    }
-    /// Copy an inclusive range of cells.
-    pub fn extract_selection(&self, r1: u16, c1: u16, r2: u16, c2: u16) -> String {
-        self.screen.extract_selection(r1, c1, r2, c2)
-    }
-    /// Return and clear the set of changed rows.
-    pub fn take_dirty_rows(&mut self) -> Vec<u16> {
-        let rows = self.screen.dirty_rows().iter().copied().collect();
-        self.screen.clear_dirty();
-        rows
-    }
-    /// Read size, title and cursor state as JSON.
-    pub fn metadata(&self) -> Result<String, String> {
-        json(
-            &serde_json::json!({"size":self.screen.size(),"title":self.screen.title(),"cursor":self.screen.cursor_position(),"visible":self.screen.cursor_visible()}),
         )
     }
 }

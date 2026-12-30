@@ -9,6 +9,7 @@ import { Action, ink, jade, muted, line, row, wash, label } from './kit';
 export function StreamMessage(p: {
   message?: Message;
   draft?: Draft;
+  completed?: boolean;
   detail?: Detail;
   dispatch?: () => void;
 }) {
@@ -35,7 +36,7 @@ export function StreamMessage(p: {
   };
   const expanded = signal<boolean | null>(null),
     clock = signal(Date.now());
-  const thinking = () => !!p.draft && !answer();
+  const thinking = () => !!p.draft && !p.completed && !answer();
   effect(() => {
     if (!thinking() || !reason()) return;
     const tick = setInterval(() => clock.set(Date.now()), 250);
@@ -96,7 +97,7 @@ export function StreamMessage(p: {
             <If
               when={answer()}
               else={
-                <If when={p.draft && !reason()}>
+                <If when={p.draft && !p.completed && !reason()}>
                   <Text style={{ color: muted }}>Waiting for a reply…</Text>
                 </If>
               }

@@ -112,6 +112,11 @@ async fn run() {
     let bridge = node.clone();
     let task = tokio::spawn(async move { bridge.connect_hub(creds).await });
     presence(&mut web, &nid, true).await;
+    send(&mut web, &nid, "latency", Op::NodePing { timestamp_ms: 42 }).await;
+    let pong = control(&mut web).await;
+    assert_eq!(pong.id, "latency");
+    assert_eq!(pong.target_node_id.as_ref(), Some(&nid));
+    assert_eq!(pong.payload, Op::NodePong { timestamp_ms: 42 });
     send(
         &mut web,
         &nid,

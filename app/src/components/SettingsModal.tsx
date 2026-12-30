@@ -1,4 +1,4 @@
-import { signal, Text, View } from 'nsh';
+import { Clipboard, signal, Text, View } from 'nsh';
 import {
   policies,
   protocols,
@@ -265,7 +265,21 @@ function Nodes(props: { w: Workspace }) {
     origin = signal(w.origin()),
     pairing = signal<{ code: string; expires_at_ms: number } | null>(null),
     root = signal('');
-  const create = () => w.run(async () => pairing.set(await w.hub.api('nodes/pair/create', 'POST')));
+  const command = (ticket: string) =>
+    'negikod pair ' +
+    ticket +
+    ' --hub ' +
+    (w.origin().includes('[') ? "'" + w.origin() + "'" : w.origin());
+  const create = () =>
+    w.run(async () => {
+      const ticket = await w.hub.api<{ code: string; expires_at_ms: number }>(
+        'nodes/pair/create',
+        'POST',
+      );
+      if (typeof ticket.code !== 'string' || !/^\d{6}$/.test(ticket.code))
+        throw Error('Invalid pairing code from Hub');
+      pairing.set(ticket);
+    });
   const remove = (id: string) =>
     w.run(async () => {
       await w.hub.api('nodes/' + encodeURIComponent(id), 'DELETE');
@@ -310,7 +324,16 @@ function Nodes(props: { w: Workspace }) {
               <View style={{ gap: 6 }}>
                 <View selectable>
                   <Text style={{ fontSize: 26, fontWeight: 700, color: jade }}>{ticket().code}</Text>
+                  <Text style={label}>{command(ticket().code)}</Text>
                 </View>
+                <Action
+                  text="Copy command"
+                  on={() =>
+                    w.run(async () => {
+                      await Clipboard.writeText(command(ticket().code));
+                    })
+                  }
+                />
                 <Text style={label}>
                   {'Expires ' +
                     new Date(ticket().expires_at_ms).toLocaleTimeString() +

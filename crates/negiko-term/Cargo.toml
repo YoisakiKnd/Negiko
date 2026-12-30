@@ -8,3 +8,10 @@ publish.workspace = true
 vt100.workspace = true
 lz4_flex.workspace = true
 thiserror.workspace = true
+
+bytemuck = { version = "1", features = ["derive"], optional = true }
+wgpu = { version = "30", default-features = false, features = ["std", "wgsl"], optional = true }
+glyphon = { version = "0.12", optional = true }
+
+[features]
+gpu = ["dep:wgpu", "dep:bytemuck", "dep:glyphon"]

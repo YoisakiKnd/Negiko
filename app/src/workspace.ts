@@ -1,3 +1,4 @@
+import { Studio } from './studio';
 import { signal, Storage, UrlScheme, batch } from 'nsh';
 import * as Native from 'negiko-native';
 import { Hub, Transport, hubOrigin, type Dial } from './Transport';
@@ -6,7 +7,6 @@ import {
   uuid,
   type Frame,
   type Choice,
-  type Dispatch,
   type LocalInfo,
   type Message,
   type Mode,
@@ -38,8 +38,9 @@ export class Workspace {
     this.settings.set(this.mode() === 'Local' || this.account() ? 'Providers' : 'Account');
   }
   readonly notice = signal('');
-  readonly dispatch = signal<Dispatch | null>(null);
+
   readonly mode = signal<Mode>('Cloud');
+  readonly studio: Studio;
   readonly local: Transport;
   readonly cloud: Transport;
   readonly info = signal<LocalInfo | null>(null);
@@ -64,14 +65,19 @@ export class Workspace {
     const make = (mode: Mode) =>
       new Transport(
         mode,
-        (f) => this.receive(mode, f),
+        (f) => {
+          this.studio.receive(mode, f);
+          this.receive(mode, f);
+        },
         () => {
+          this.studio.lost(mode);
           if (this.active?.link.mode === mode) this.abort('Connection lost. Retry your message.');
         },
         dial,
       );
     this.local = make('Local');
     this.cloud = make('Cloud');
+    this.studio = new Studio(this);
     if (native) {
       try {
         this.host = new Native.EmbeddedNode();
@@ -95,14 +101,40 @@ export class Workspace {
       this.selectDefault();
     }
     const saved = await Storage.getItem('negiko.hub');
-    if (saved) this.origin.set(saved);
+    if (saved) this.origin.set(hubOrigin(saved));
     if (this.host) {
       this.history = JSON.parse((await Storage.getItem(historyKey)) ?? '[]');
       if (this.mode() === 'Local') this.threads.set(this.history);
     }
+    const token = await Storage.getItem('negiko.session');
+    if (saved && token && !this.closed) {
+      const hub = this.sessionHub(this.origin(), token);
+      const user = await hub.api<User>('auth/me');
+      if (!this.closed && !this.api) await this.activate(hub, user);
+    }
+  }
+  private sessionHub(origin: string, token: string) {
+    const hub: Hub = new Hub(origin, token, async () => {
+      if (this.api === hub) await this.forgetSession();
+      else if (!this.api) await Storage.removeItem('negiko.session');
+    });
+    return hub;
+  }
+  private async activate(hub: Hub, user: User) {
+    this.api = hub;
+    this.origin.set(hub.origin);
+    this.account.set(user);
+    this.cloud.open(hub.socket());
+    await this.switchMode('Cloud');
+  }
+  route(nodeId: string) {
+    return nodeId === 'local'
+      ? { link: this.local, target: null }
+      : { link: this.cloud, target: nodeId };
   }
   close() {
     this.closed = true;
+    this.studio.close();
     this.abort();
     this.local.close();
     this.cloud.close();
@@ -167,6 +199,7 @@ export class Workspace {
   roots(roots: string[]) {
     if (!this.host || this.active) throw Error('Finish the active turn before changing workspaces');
     this.host.setAllowedRoots(roots);
+    this.studio.reset('Local');
     this.local.open(this.host.url);
     this.refreshLocal();
   }
@@ -186,25 +219,28 @@ export class Workspace {
     const base = hubOrigin(origin);
     const session = await new Hub(base).api<Session>('auth/' + action, 'POST', { username, password });
     if (this.closed) return;
-    this.api = new Hub(base, session.token);
-    this.origin.set(base);
-    this.account.set(session.user);
-    this.cloud.open(this.api.socket());
-    await this.switchMode('Cloud');
+    await Storage.removeItem('negiko.session');
     await Storage.setItem('negiko.hub', base);
+    await Storage.setItem('negiko.session', session.token);
+    if (!this.closed) await this.activate(this.sessionHub(base, session.token), session.user);
+  }
+  private async forgetSession() {
+    this.abort();
+    this.studio.reset('Cloud');
+    this.cloud.close();
+    this.api = undefined;
+    this.account.set(null);
+    this.remoteProviders.set([]);
+    this.details.set({});
+    await Storage.removeItem('negiko.session');
+    if (!this.closed) await this.switchMode(this.host ? 'Local' : 'Cloud');
   }
   async logout() {
     this.ensureIdle();
     try {
       await this.hub.api('auth/logout', 'POST');
     } finally {
-      this.cloud.close();
-      this.api = undefined;
-      this.account.set(null);
-      this.remoteProviders.set([]);
-      this.dispatch.set(null);
-      this.details.set({});
-      await this.switchMode(this.host ? 'Local' : 'Cloud');
+      if (this.api) await this.forgetSession();
     }
   }
   private ensureIdle() {
@@ -352,7 +388,10 @@ export class Workspace {
     this.notice.set(reason);
   }
   private receive(mode: Mode, { id, payload: p }: Frame) {
-    if (p.op === 'node.policy' && mode === 'Local') this.refreshLocal();
+    if (p.op === 'node.policy' && mode === 'Local') {
+      this.refreshLocal();
+      this.local.nodes.update((nodes) => nodes.map((n) => ({ ...n, security_mode: p.security_mode })));
+    }
     const a = this.active;
     if (!a || a.link.mode !== mode) return;
     if (a.cancel === id) {
@@ -430,8 +469,9 @@ export class Workspace {
       JSON.stringify({ ...thread, messages: thread.messages.slice(0, through + 1) }),
       note,
     );
-    this.dispatch.set({ threadId: thread.id, nodeId, cwd, agent, brief });
+
     this.view.set('Studio');
+    void this.studio.launch('acp', nodeId, cwd, agent, brief).catch(this.studio.fail);
   }
 }
 function duration(d: Draft) {

@@ -16,15 +16,25 @@ use uuid::Uuid;
 
 fn secure_endpoint(input: &str, tls: &str, clear: &str) -> Result<Url> {
     let url = Url::parse(input)?;
-    let local = url.host_str().is_some_and(|h| {
+    let local = url.host_str().is_some_and(|host| {
+        let h = host.trim_end_matches('.');
         h == "localhost"
+            || h.ends_with(".local")
+            || h.ends_with(".lan")
             || h.trim_matches(['[', ']'])
                 .parse::<IpAddr>()
-                .is_ok_and(|ip| ip.is_loopback())
+                .is_ok_and(|ip| match ip {
+                    IpAddr::V4(ip) => {
+                        ip.is_private()
+                            || ip.is_loopback()
+                            || matches!(ip.octets(), [100, 64..=127, _, _])
+                    }
+                    IpAddr::V6(ip) => ip.is_loopback(),
+                })
     });
     ensure!(
-        url.scheme() == tls || (url.scheme() == clear && local),
-        "use TLS outside loopback"
+        url.has_host() && (url.scheme() == tls || (local && url.scheme() == clear)),
+        "public Hub endpoints require TLS"
     );
     ensure!(
         url.username().is_empty() && url.password().is_none(),
@@ -155,5 +165,47 @@ impl NodeHandle {
             )),
         )
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::secure_endpoint;
+    #[test]
+    fn cleartext_is_scoped_to_local_networks() {
+        for (secure, plain) in [("https", "http"), ("wss", "ws")] {
+            let accepts = |host: &str| {
+                secure_endpoint(&format!("{plain}://{host}:8787"), secure, plain).is_ok()
+            };
+            for host in [
+                "localhost",
+                "127.0.0.1",
+                "[::1]",
+                "10.0.1.2",
+                "172.16.0.1",
+                "172.31.255.255",
+                "192.168.1.20",
+                "100.64.0.1",
+                "100.127.255.254",
+                "Mac.local",
+                "pc.lan",
+            ] {
+                assert!(accepts(host), "{host}");
+            }
+            for host in [
+                "172.15.0.1",
+                "172.32.0.1",
+                "100.63.255.255",
+                "100.128.0.1",
+                "8.8.8.8",
+                "localhost.example",
+                "lan",
+                "[2001:db8::1]",
+                "box.lan@localhost",
+            ] {
+                assert!(!accepts(host), "{host}");
+            }
+            assert!(secure_endpoint(&format!("{secure}://public.example"), secure, plain).is_ok());
+        }
     }
 }

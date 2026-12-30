@@ -76,3 +76,87 @@ async fn isolated_host_reloads_roots_providers_and_live_policy() {
     assert!(host.remove_local_provider("local1".into()).unwrap());
     assert_eq!(host.public_providers().unwrap(), "[]");
 }
+
+#[tokio::test]
+async fn offscreen_terminal_cells_and_gpu_readback() {
+    use negiko_term::{
+        ScreenState,
+        gpu::{Renderer, Viewport, cell_at},
+    };
+    use nsh_gpu::wgpu::*;
+    let mut grid = ScreenState::new(2, 8).unwrap();
+    grid.process("\x1b[31mA緑\x1b[m".as_bytes());
+    assert_eq!(cell_at(&grid, 16.5, 7.), (0, 2));
+    assert_eq!(cell_at(&grid, 96., -1.), (0, 7));
+    assert_eq!(grid.extract_selection(0, 2, 0, 2), "緑");
+    // The test runner may be on a machine without any GPU (e.g. CI).
+    let Ok(adapter) = Instance::default()
+        .request_adapter(&Default::default())
+        .await
+    else {
+        eprintln!("no GPU adapter; checked grid only");
+        return;
+    };
+    eprintln!("terminal backend: {:?}", adapter.get_info().backend);
+    let (device, queue) = adapter.request_device(&Default::default()).await.unwrap();
+    let format = TextureFormat::Rgba8Unorm;
+    let size = Extent3d {
+        width: 64,
+        height: 36,
+        depth_or_array_layers: 1,
+    };
+    let texture = device.create_texture(&TextureDescriptor {
+        label: None,
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format,
+        usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let readback = device.create_buffer(&BufferDescriptor {
+        label: None,
+        size: 256 * 36,
+        usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut renderer = Renderer::new(&device, &queue, format);
+    renderer.update(
+        &mut grid,
+        Viewport {
+            width: 64,
+            height: 36,
+            scale: 1.,
+            selection: Some(((1, 3), (1, 1))),
+        },
+    );
+    let mut encoder = device.create_command_encoder(&Default::default());
+    renderer.draw(&texture.create_view(&Default::default()), &mut encoder);
+    encoder.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        TexelCopyBufferInfo {
+            buffer: &readback,
+            layout: TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(256),
+                rows_per_image: None,
+            },
+        },
+        size,
+    );
+    queue.submit([encoder.finish()]);
+    readback.map_async(MapMode::Read, .., |res| res.unwrap());
+    device.poll(PollType::wait_indefinitely()).unwrap();
+    let data = readback.get_mapped_range(..).unwrap();
+    let pixel = |x: usize, y: usize| &data[y * 256 + x * 4..][..3];
+    for x in [0, 8, 16] {
+        assert!(
+            (0..18).any(|y| (x..x + 8).any(|i| pixel(i, y) == [205, 49, 49])),
+            "missing ink at x={x}"
+        );
+    }
+    assert_eq!(pixel(24, 0), [112, 234, 190]); // cursor after three cells
+    assert_eq!(pixel(7, 18), [15, 25, 29]);
+    assert_eq!(pixel(8, 18), [220, 231, 228]); // reverse drag
+}

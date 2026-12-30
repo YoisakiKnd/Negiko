@@ -1,0 +1,263 @@
+// Opt-in Unix smoke test. Requires a packaged web app, debug binaries,
+// playwright-core and a Chromium executable (see README.md).
+const { chromium } = require('playwright-core');
+const { execFileSync, spawn } = require('node:child_process');
+const { join, resolve } = require('node:path');
+const { createServer } = require('node:http');
+const { once } = require('node:events');
+const { createInterface } = require('node:readline');
+const { randomBytes } = require('node:crypto');
+const { tmpdir } = require('node:os');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const base = resolve(__dirname, '../..');
+const bin = (name) => join(base, 'target/debug', name);
+const gl = process.env.GL === '1';
+const quote = JSON.stringify;
+async function eventually(check) {
+  for (let i = 0; i < 100; i++) {
+    if (check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw Error('Timed out waiting for ' + check);
+}
+async function run() {
+  const dir = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'negiko-live-')));
+  const root = join(dir, 'work');
+  const upstream = createServer((req, res) => {
+    assert.equal(req.url, '/v1/chat/completions');
+    assert.equal(req.headers.authorization, 'Bearer test');
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    for (const content of ['<think>inner', ' process</think>', 'Hello browser'])
+      res.write(
+        'data: ' + quote({ choices: [{ index: 0, delta: { content }, finish_reason: null }] }) + '\n\n',
+      );
+    res.end('data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+  });
+  const children = [];
+  function start(name, args, env) {
+    const proc = spawn(bin(name), args, {
+      cwd: dir,
+      env: { ...process.env, ...env },
+      stdio: ['ignore', 'ignore', 'pipe'],
+    });
+    children.push(proc);
+    return proc;
+  }
+  let browser;
+  try {
+    fs.writeFileSync(
+      join(dir, 'hub.toml'),
+      'static_dir = ' +
+        quote(join(base, 'app/.nsh/out/Negiko')) +
+        '\ndatabase_url = "sqlite::memory:"\n',
+    );
+    const hub = start('negiko-hub', ['--bind', '127.0.0.1:0'], {
+      NEGIKO_MASTER_KEY: randomBytes(32).toString('hex'),
+    });
+    const [line] = await once(createInterface({ input: hub.stderr }), 'line', {
+      signal: AbortSignal.timeout(10000),
+    });
+    const origin = 'http://' + line.match(/127\.0\.0\.1:\d+/)[0];
+    upstream.listen(0, '127.0.0.1');
+    await once(upstream, 'listening');
+    const request = async (path, payload, token) => {
+      const r = await fetch(origin + '/api/v1/' + path, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: 'Bearer ' + token } : {}),
+        },
+        body: quote(payload),
+      });
+      if (!r.ok) throw Error(path + ' ' + r.status);
+      return r.json();
+    };
+    const credentials = { username: 'browser-test', password: randomBytes(16).toString('hex') };
+    const { token } = await request('auth/register', credentials);
+    await request(
+      'admin/providers/shared',
+      {
+        id: 'browser',
+        name: 'Browser',
+        protocol: 'openai_completions',
+        base_url: 'http://127.0.0.1:' + upstream.address().port + '/v1',
+        models: ['WebModel'],
+        api_key: 'test',
+      },
+      token,
+    );
+    execFileSync('git', ['init', '-q', '-b', 'trunk', root]);
+    const file = join(root, 'file.txt');
+    fs.writeFileSync(file, 'original\n');
+    fs.writeFileSync(
+      join(dir, 'node.toml'),
+      [
+        'node_name="Smoke node"',
+        'security_mode="full_trust"',
+        'allowed_roots=[' + quote(root) + ']',
+        '[acp_agents.probe]',
+        'label="Live ACP Probe"',
+        'command=' + quote(bin('examples/acp_probe')),
+        'args=[]',
+        '[[recipes]]',
+        'id="check"',
+        'label="Check"',
+        'command="/bin/echo"',
+        'args=["recipe-output"]',
+        'run_in_pty=false',
+        '',
+      ].join('\n'),
+    );
+    const { code } = await request('nodes/pair/create', {}, token);
+    execFileSync(bin('negikod'), ['--config', dir, 'pair', code, '--hub', origin]);
+    // Capture the real open_app argv rather than opening an editor on the developer's desktop.
+    const record = join(dir, 'open-target');
+    fs.writeFileSync(join(dir, 'code'), '#!/bin/sh\nprintf "%s" "$1" > "$EDITOR_RECORD"\n', {
+      mode: 0o700,
+    });
+    start('negikod', ['--config', dir, 'start'], {
+      EDITOR_RECORD: record,
+      PATH: dir + ':' + process.env.PATH,
+      SHELL: '/bin/sh',
+    });
+    browser = await chromium.launch({
+      executablePath: process.env.BIN,
+      headless: true,
+      args: [
+        '--enable-unsafe-swiftshader',
+        ...(gl ? ['--disable-webgpu'] : ['--enable-unsafe-webgpu', '--use-angle=swiftshader']),
+      ],
+    });
+    const page = await browser.newPage({ viewport: { width: 1120, height: 820 } });
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    // Observe the actual NSH canvas backend and the 0x03 after a forced client disconnect.
+    await page.addInitScript((disable) => {
+      if (disable) Object.defineProperty(navigator, 'gpu', { value: undefined });
+      const context = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function (name, ...args) {
+        const result = context.call(this, name, ...args);
+        if (result) this.dataset.backend = name;
+        return result;
+      };
+      window.snaps = 0;
+      window.WebSocket = class extends WebSocket {
+        constructor(...args) {
+          super(...args);
+          window.socket = this;
+          this.addEventListener('message', (e) => {
+            if (e.data instanceof ArrayBuffer && new Uint8Array(e.data)[0] === 3) window.snaps++;
+          });
+        }
+      };
+    }, gl);
+    page.setDefaultTimeout(8000);
+    await page.goto(origin);
+    const button = (name) => page.getByRole('button', { name, exact: true }).click();
+    const visible = (text) => page.getByText(text, { exact: true }).first().waitFor();
+    await button('Connect to Hub');
+    const fields = page.locator('input');
+    assert.equal(await fields.first().inputValue(), origin);
+    await fields.nth(1).fill(credentials.username);
+    await fields.nth(2).fill(credentials.password);
+    await button('Sign in');
+    await visible('browser-test · admin');
+    await button('Close');
+    await visible('Online');
+    await page.reload();
+    await visible('Online');
+    await page.getByRole('textbox').first().fill('Browser streaming');
+    await button('Send');
+    await visible('Hello browser');
+    await button('▸ Reasoning');
+    await visible('inner process');
+    await button('Dispatch');
+    await button('probe');
+    await button('Send to Studio');
+    await button('Allow once');
+    await visible('+edited');
+    assert.equal(fs.readFileSync(file, 'utf8'), 'original\n');
+    await button('Allow once');
+    await eventually(() => fs.readFileSync(file, 'utf8') === 'original\nedited\n');
+    const git = page.getByRole('button', { name: /trunk.*untracked/ }).first();
+    await git.click();
+    await visible('WORKTREES');
+    await git.click();
+    await button('Files');
+    await button('file.txt');
+    await page
+      .getByText(/original.*edited/s)
+      .first()
+      .waitFor();
+    await button('Close');
+    await button('VS Code');
+    await eventually(() => fs.existsSync(record) && fs.readFileSync(record, 'utf8') === root);
+    await button('Run check');
+    await page
+      .getByText(/recipe-output/)
+      .first()
+      .waitFor();
+    await button('Split');
+    await button('+ Terminal');
+    await button('Open terminal');
+    const canvas = page.locator('canvas');
+    await canvas.waitFor();
+    await page.waitForFunction(() => window.snaps > 0);
+    await canvas.click({ force: true });
+    await page.waitForFunction(
+      () => document.activeElement.getAttribute('aria-label') === 'Terminal input',
+    );
+    await page.keyboard.type(
+      "grep -q edited file.txt && printf '\\033[2J\\033[H\\033[31mPASS\\033[0m\\n'",
+      { delay: 10 },
+    );
+    await page.keyboard.press('Enter');
+    // Require rendered red pixels, not just a mounted canvas or the accessible transcript.
+    const backend = gl ? 'webgl2' : 'webgpu';
+    await page.locator('canvas[data-backend=' + backend + ']').waitFor();
+    for (let i = 0; i < 20; i++) {
+      const png = await canvas.screenshot();
+      const red = await page.evaluate(async (bytes) => {
+        const bitmap = await createImageBitmap(new Blob([new Uint8Array(bytes)], { type: 'image/png' }));
+        const ctx = new OffscreenCanvas(40, 18).getContext('2d');
+        ctx.drawImage(bitmap, 0, 0);
+        bitmap.close();
+        const pixels = ctx.getImageData(0, 0, 40, 18).data;
+        let count = 0;
+        for (let j = 0; j < pixels.length; j += 4)
+          if (pixels[j] > 160 && pixels[j + 1] < 90 && pixels[j + 2] < 90) count++;
+        return count;
+      }, Array.from(png));
+      if (red > 15) break;
+      assert.ok(i < 19, 'missing red ink on ' + backend);
+    }
+    const count = await page.evaluate(() => window.snaps);
+    await page.evaluate(() => window.socket.close());
+    await page.waitForFunction((old) => window.snaps > old, count);
+    await button('Transcript');
+    await page.getByText(/^PASS/).first().waitFor();
+    assert.deepEqual(errors, []);
+    console.log(
+      'PASS: session reload, shared SSE, ACP approval and edit, Git, preview, editor argv, recipe, split PTY, ' +
+        backend +
+        ' pixels and reconnect',
+    );
+  } finally {
+    await browser?.close();
+    upstream.close();
+    for (const child of children.reverse()) {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill('SIGINT');
+        await once(child, 'exit', { signal: AbortSignal.timeout(3000) }).catch(() =>
+          child.kill('SIGKILL'),
+        );
+      }
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+run().catch((e) => {
+  console.error(e);
+  process.exitCode = 1;
+});

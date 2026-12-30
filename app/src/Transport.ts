@@ -9,22 +9,37 @@ export type BinaryPacket = { kind: number; session_id: string; payload: Uint8Arr
 
 export function hubOrigin(input: string) {
   const url = new URL(input.trim());
-  const loopback = ['localhost', '127.0.0.1'].includes(url.hostname);
+  const host = url.hostname.toLowerCase().replace(/\.$/, '');
+  // NSH has exact and suffix grants, but no CIDR patterns. Validate the
+  // canonical URL before any HTTP request, token restore or socket dial.
+  const [a, b] = host.split('.').map(Number);
+  const local =
+    ['localhost', '[::1]', '::1'].includes(host) ||
+    host.endsWith('.local') ||
+    host.endsWith('.lan') ||
+    (/^\d+\.\d+\.\d+\.\d+$/.test(host) &&
+      (a === 127 ||
+        a === 10 ||
+        (a === 172 && b >= 16 && b <= 31) ||
+        (a === 192 && b === 168) ||
+        (a === 100 && b >= 64 && b <= 127)));
   if (
-    (url.protocol !== 'https:' && !(loopback && url.protocol === 'http:')) ||
+    (url.protocol !== 'https:' && !(local && url.protocol === 'http:')) ||
+    !/^[a-z0-9.:[\]_-]+$/i.test(host) ||
     url.username ||
     url.password ||
     url.search ||
     url.hash ||
     url.pathname !== '/'
   )
-    throw Error('Use an HTTPS Hub origin, or HTTP on loopback');
+    throw Error('Public Hub endpoints require HTTPS; use an origin without a path or credentials');
   return url.origin;
 }
 export class Hub {
   constructor(
     readonly origin: string,
     private token = '',
+    private unauthorized?: () => Promise<void>,
   ) {}
   socket() {
     return this.origin.replace(/^http/, 'ws') + '/api/v1/ws?token=' + encodeURIComponent(this.token);
@@ -40,6 +55,7 @@ export class Hub {
       redirect: 'error',
     });
     if (!res.ok) {
+      if (res.status === 401) await this.unauthorized?.();
       const problem = (await res.json().catch(() => null)) as { error?: string } | null;
       throw Error(problem?.error || 'Hub HTTP ' + res.status);
     }

@@ -33,10 +33,11 @@ export type NodeInfo = {
   online: boolean;
   security_mode: Policy;
   agents: string[];
+  recipes: string[];
   allowed_roots: string[];
 };
 export type LocalInfo = { node: NodeInfo; paired_id: string | null; hub_enabled: boolean };
-export type Dispatch = { nodeId: string; agent: string; cwd: string; brief: string; threadId: string };
+
 export type Block =
   | { type: 'thinking' | 'text'; text: string; signature?: string | null }
   | { type: 'tool_use'; call_id: string; name: string; input_json: string }
@@ -55,7 +56,13 @@ export type StreamEvent =
   | { kind: 'turn_started'; turn_id: string }
   | { kind: 'text_delta' | 'thinking_delta'; text: string }
   | { kind: 'tool_call_started'; call_id: string; name: string; title?: string }
-  | { kind: 'tool_call_status'; call_id: string; status: string; output_preview?: string }
+  | {
+      kind: 'tool_call_status';
+      call_id: string;
+      status: string;
+      output_preview?: string;
+      locations?: FileLocation[];
+    }
   | { kind: 'tool_call_args_delta'; call_id: string; args_chunk: string }
   | { kind: 'turn_completed'; stop_reason: string }
   | { kind: 'error'; code: string; message: string };
@@ -63,6 +70,8 @@ export type Frame = {
   id: string;
   target_node_id?: string;
   payload:
+    | StudioOp
+    | { op: 'node.pong'; timestamp_ms: number }
     | { op: 'node.presence'; nodes: NodeInfo[] }
     | { op: 'bot.event'; thread_id: string; event: StreamEvent }
     | { op: 'error'; code: string; message: string }
@@ -71,3 +80,43 @@ export type Frame = {
 };
 export const uuid = () => crypto.randomUUID();
 export const blank = (): Thread => ({ id: uuid(), title: 'New thread', messages: [] });
+
+export type FileLocation = { path: string; line?: number | null; column?: number | null };
+export type Decision = { id: string; label: string; kind: 'allow_once' | 'allow_session' | 'deny' };
+export type Permission = {
+  kind: 'permission_required';
+  request_id: string;
+  session_id: string;
+  title: string;
+  detail: string;
+  options: Decision[];
+};
+export type Diff = { kind: 'diff_generated'; call_id: string; path: string; unified_diff: string };
+export type AgentEvent =
+  | StreamEvent
+  | Permission
+  | Diff
+  | { kind: 'permission_resolved'; request_id: string; chosen_option_id: string; decided_by: string };
+export type GitState = {
+  op: 'local.git_state';
+  branch: string | null;
+  changes: {
+    path: string;
+    index_status: string;
+    worktree_status: string;
+    original_path?: string | null;
+  }[];
+  worktrees: string[];
+};
+export type FileEntry = { name: string; is_dir: boolean; size_bytes: number | null };
+export type StudioOp =
+  | { op: 'acp.spawned'; session_id: string }
+  | { op: 'pty.opened'; session_id: string }
+  | { op: 'acp.closed'; session_id: string; reason: string }
+  | { op: 'acp.event'; session_id: string; event: AgentEvent }
+  | { op: 'pty.closed'; session_id: string; exit_code: number | null }
+  | GitState
+  | { op: 'local.fs_entries'; entries: FileEntry[] }
+  | { op: 'local.fs_content'; content: string; truncated: boolean }
+  | { op: 'local.recipe_started'; run_id: string; pty_session_id: string | null }
+  | { op: 'local.recipe_finished'; run_id: string; exit_code: number | null; output: string };

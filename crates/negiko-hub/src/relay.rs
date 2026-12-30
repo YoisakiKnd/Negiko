@@ -215,7 +215,8 @@ impl Relay {
             PtyResize { session_id, .. }
             | PtyClose { session_id }
             | PtySnapshotRequest { session_id } => Some((session_id, Kind::Pty)),
-            AcpSpawn { .. }
+            NodePing { .. }
+            | AcpSpawn { .. }
             | PtyOpen { .. }
             | LocalOpenApp { .. }
             | LocalFsTree { .. }
@@ -321,6 +322,7 @@ impl Relay {
             }
             Ack
             | Error { .. }
+            | NodePong { .. }
             | LocalFsEntries { .. }
             | LocalFsContent { .. }
             | LocalGitState { .. } => {}

@@ -1,4 +1,4 @@
-import { keymap, signal, Scroll, Text, View, type ScrollRef } from 'nsh';
+import { cleanup, keymap, signal, Scroll, Text, View, type ScrollRef } from 'nsh';
 import { Input } from 'nsh/base';
 import type { Workspace } from '../workspace';
 import { protocols, scopes, type Scope } from '../types';
@@ -139,7 +139,7 @@ export function BotView(props: { w: Workspace }) {
   const select = () => {
     if (!w.settings() && !w.draft()) models.set(true);
   };
-  keymap.bind('mod+k', select);
+  cleanup(keymap.bind('mod+k', select));
   let scroll: ScrollRef | undefined;
   const follow = () => scroll?.scrollToEnd({ animated: false });
   const showSidebar = () => !compact() || history();

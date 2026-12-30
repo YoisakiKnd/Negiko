@@ -1,7 +1,8 @@
-import { cleanup, Scroll, View, Text } from 'nsh';
+import { cleanup, View, Text } from 'nsh';
+import { StudioView } from './views/StudioView';
 import { BotView } from './views/BotView';
 import { SettingsModal } from './components/SettingsModal';
-import { Action, card, danger, ink, jade, label, paper, wrap } from './components/kit';
+import { Action, danger, ink, jade, label, paper, wrap } from './components/kit';
 import { policies } from './types';
 import type { Workspace } from './workspace';
 
@@ -70,29 +71,7 @@ export function Shell(props: { w: Workspace }) {
           <Action text="Dismiss" on={() => w.notice.set('')} />
         </View>
       </If>
-      <If
-        when={w.view() === 'Bot'}
-        else={
-          <Scroll style={{ flex: 1 }} contentStyle={{ padding: 24, gap: 20 }}>
-            <Text style={{ fontSize: 27, fontWeight: 700, color: ink }}>Studio</Text>
-            <If
-              when={w.dispatch()}
-              else={<Text style={label}>Dispatch a Bot reply to prepare a workspace task.</Text>}
-            >
-              {(task) => (
-                <View style={card}>
-                  <Text style={label}>WORKSPACE BRIEF · NOT EXECUTED</Text>
-                  <Text style={{ color: jade }}>{task().agent + ' · ' + task().nodeId}</Text>
-                  <Text style={label}>{task().cwd}</Text>
-                  <View selectable>
-                    <Text style={{ fontSize: 15, lineHeight: 23, color: ink }}>{task().brief}</Text>
-                  </View>
-                </View>
-              )}
-            </If>
-          </Scroll>
-        }
-      >
+      <If when={w.view() === 'Bot'} else={<StudioView w={w} />}>
         <BotView w={w} />
       </If>
       <If when={w.settings()}>

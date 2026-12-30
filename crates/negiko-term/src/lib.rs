@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 //! Portable terminal grid and versioned, compressed reconnect snapshots.
+#[cfg(feature = "gpu")]
+pub mod gpu;
 pub use vt100::{Cell, Color};
 
 use std::collections::BTreeSet;

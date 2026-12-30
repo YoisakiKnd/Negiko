@@ -5,7 +5,7 @@
     "clipboard": true,
     "network": {
       "hosts": ["127.0.0.1", "localhost"],
-      "http": [{"host": "*", "schemes": ["https", "wss"], "pathPrefix": "/api/v1"}]
+      "http": [{"host": "*", "schemes": ["https", "wss", "http", "ws"], "pathPrefix": "/api/v1"}]
     }
   },
   "version": "1.0.0",

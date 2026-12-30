@@ -81,6 +81,7 @@ async function signedIn() {
   await app.type('password', 'secret');
   await app.press('Sign in');
   await app.waitFor('operator · admin');
+  expect(app.storage()['negiko.session']).toBe('session');
   return app;
 }
 
@@ -88,7 +89,7 @@ test('Bot landing and Studio navigation', async () => {
   const app = await open('./tests/Scenario.tsx', { width: 1100, height: 820 });
   expect(app.texts()).toContain('What shall we build?');
   await app.press('Studio');
-  expect(app.texts()).toContain('Dispatch a Bot reply to prepare a workspace task.');
+  expect(app.texts()).toContain('Open a workspace');
   await app.press('Bot');
   expect(app.texts()).toContain('What shall we build?');
 });
@@ -142,14 +143,27 @@ test('Shared stream, reasoning, tools, personal model replay and Studio handoff'
   await app.press('codex');
   await app.type('dispatch-note', 'Add tests');
   await app.press('Send to Studio');
-  expect(app.texts()).toContain('codex · n1');
-  expect(app.texts()).toContain('/work');
+  expect(app.texts()).toContain('codex · Build Mac');
+  await app.waitFor('Allow once');
+  expect(app.texts()).toContain('Quick approve');
+  expect(app.texts()).toContain('-before');
+  expect(app.texts()).toContain('+after');
+  expect(app.texts()).toContain('lib.rs:8');
   const brief = app.texts().join(' ');
   expect(brief).toContain('# Workspace task: Sketch plan');
   expect(brief).toContain('Refine plan');
   expect(brief).toContain('Add tests');
   expect(brief.includes('Private analysis')).toBe(false);
   expect(brief.includes('hidden-signature')).toBe(false);
+  await app.press('Allow once');
+  await app.waitFor('Changes applied');
+  expect(app.texts()).toContain('Write lib.rs · Once · operator');
+  expect(app.texts().includes('Quick approve')).toBe(false);
+  await app.type('acp-input', 'hold');
+  await app.press('Prompt');
+  await app.waitFor('Cancel');
+  await app.press('Cancel');
+  await app.waitFor('Agent exited');
 });
 
 test('Pending reasoning opens live; Stop discards the incomplete assistant turn', async () => {
@@ -173,6 +187,8 @@ test('Admin quota and pairing code preserve zeroes', async () => {
   await app.press('Nodes');
   await app.press('Generate pairing code');
   await app.waitFor('012345');
+  await app.press('Copy command');
+  expect(app.clipboard()).toBe('negikod pair 012345 --hub http://127.0.0.1:8787');
   expect(app.texts().join(' ')).toContain('Build Mac');
 });
 
@@ -195,4 +211,119 @@ test('Cloud sidebar restores the model, renames and deletes a saved thread', asy
   await app.waitFor('What shall we build?');
   expect(app.texts().includes('Today')).toBe(false);
   expect(app.requests().some((r) => r.method === 'DELETE')).toBe(true);
+});
+
+async function terminal() {
+  const app = await signedIn();
+  await app.press('Close');
+  await app.press('Studio');
+  await app.press('+ Terminal');
+  await app.press('Open terminal');
+  await app.waitFor('terminal-grid');
+  return app;
+}
+
+test('PTY snapshot, stdout, drag selection, input and control bytes', async () => {
+  const app = await terminal();
+  expect(app.layout('terminal-grid')!.width > 200).toBe(true);
+  await app.touch([
+    {
+      id: 1,
+      actions: [
+        { type: 'down', target: 'terminal-grid', position: { x: 2, y: 8 } },
+        { type: 'move', position: { x: 65, y: 8 } },
+        { type: 'up' },
+      ],
+    },
+  ]);
+  await app.press('Copy selection');
+  expect(app.clipboard()).toBe('Hello世界');
+  await app.type('terminal-input', '你好');
+  await app.keyboard.press('ctrl+c');
+  await app.press('Transcript');
+  expect(app.texts().join(' ')).toContain('Hello世界 output 你好SIGINT');
+  await app.press('Close');
+  await app.press('Close PTY');
+  await app.waitFor('Exit 0');
+});
+
+test('Focused workspace Git, editor, files and recipe', async () => {
+  const app = await terminal();
+  await app.press('git-status');
+  await app.waitFor('/work2');
+  expect(app.texts().join(' ')).toContain('main · 1 changed');
+  await app.press('git-status');
+  await app.press('Files');
+  await app.press('lib.rs');
+  await app.waitFor('fn main() {}');
+  await app.press('Close');
+  await app.press('VS Code');
+  await app.press('Transcript');
+  expect(app.texts().join(' ')).toContain('opened vscode');
+  await app.press('Close');
+  await app.press('Run lint');
+  await app.waitFor('Exit 0 · Checked lint');
+});
+
+test('Private Hub session restore validates the token, logout and 401 forget it', async () => {
+  const origin = 'http://192.168.1.20:8787',
+    prefix = origin + '/api/v1/';
+  const storage = { 'negiko.hub': origin, 'negiko.session': 'session' };
+  const app = await open('./tests/Scenario.tsx', {
+    storage,
+    width: 1100,
+    height: 820,
+    network: {
+      [prefix + 'auth/me']: { body: user },
+      [prefix + 'threads']: { body: [] },
+      [prefix + 'providers']: { body: [] },
+      ['POST ' + prefix + 'auth/logout']: { status: 204 },
+    },
+  });
+  await app.waitFor('Online');
+  await app.press('Settings');
+  await app.waitFor('operator · admin');
+  expect(app.storage()['negiko.session']).toBe('session');
+  await app.press('Sign out');
+  await app.waitUntil(() => !app.storage()['negiko.session']);
+  const invalid = await open('./tests/Scenario.tsx', {
+    storage,
+    network: { [prefix + 'auth/me']: { status: 401 } },
+  });
+  await invalid.waitUntil(() => !invalid.storage()['negiko.session']);
+});
+test('Public cleartext Hub is rejected before login', async () => {
+  const app = await open('./tests/Scenario.tsx', { width: 1100, height: 820 });
+  await app.press('Settings');
+  await app.clear('hub-url');
+  await app.type('hub-url', 'http://100.128.0.1:8787');
+  await app.type('username', 'operator');
+  await app.type('password', 'secret');
+  await app.press('Sign in');
+  expect(app.texts().join(' ')).toContain('Public Hub endpoints require HTTPS');
+});
+
+test('Single, Split and Grid retain PTYs, the attached recipe and ACP priority', async () => {
+  const app = await terminal();
+  await app.press('Split');
+  await app.press('Run watch');
+  await app.waitFor('watch · Build Mac');
+  await app.press('Grid');
+  await app.press('+ Terminal');
+  await app.press('Open terminal');
+  await app.press('+ ACP Agent');
+  await app.press('codex');
+  await app.press('Start agent');
+  await app.type('acp-input', 'Add tests');
+  await app.press('Prompt');
+  await app.waitFor('Quick approve');
+  const texts = app.texts();
+  expect(texts.filter((t) => t === 'Close PTY').length).toBe(3);
+  expect(texts.indexOf('Quick approve') < texts.indexOf('Running')).toBe(true);
+  await app.press('Quick approve');
+  await app.waitFor('Changes applied');
+  await app.press('Single');
+  expect(app.texts().includes('Close PTY')).toBe(false);
+  await app.press('Grid');
+  expect(app.texts().filter((t) => t === 'Close PTY').length).toBe(3);
 });
