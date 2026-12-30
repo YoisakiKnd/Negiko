@@ -1,7 +1,7 @@
 import { cleanup, computed, signal, Scroll, View, Text } from 'nsh';
-import { Tooltip } from 'nsh/base';
+import { ContextMenu, Tooltip } from 'nsh/base';
 import { colors } from '../theme';
-import { Action, label, row, wrap } from './kit';
+import { Action, card, label, row, wrap } from './kit';
 import { SessionIcon } from './icons';
 import { leaf, projectKey, sessionGroups, timestamp, type TreeRow } from '../sessions';
 import type { Pane, Studio } from '../studio';
@@ -10,6 +10,7 @@ import { policies } from '../types';
 type SidebarProps = {
   s: Studio;
   open: (kind: 'pin' | 'acp' | 'pty') => void;
+  child?: (p: Pane) => void;
   hide: () => void;
   compact: boolean;
 };
@@ -54,9 +55,11 @@ function BranchRow(props: {
   item: TreeRow;
   now: number;
   jump: (p: Pane) => void;
+  child?: (p: Pane) => void;
   toggle: (id: string) => void;
 }) {
   const pane = () => props.item.pane;
+  const menuOpen = signal(false);
   return (
     <View style={{ ...row, alignItems: 'stretch', gap: 0 }}>
       <Each of={props.item.lines.slice(-6)} key="index">
@@ -98,55 +101,87 @@ function BranchRow(props: {
               backgroundColor: props.s.focused() === pane() ? colors().hover : 'transparent',
             }}
           >
-            <View
-              testID={'session-' + pane().id}
-              accessibilityLabel={pane().title()}
-              role="button"
-              onPress={() => props.jump(pane())}
-              hoverStyle={{ backgroundColor: colors().hover }}
-              style={{ padding: 9, gap: 4, borderRadius: 9 }}
-            >
-              <View style={{ ...row, gap: 7 }}>
-                <SessionIcon kind={pane().kind} name={pane().name} />
-                <Text
-                  style={{
-                    fontSize: 13,
-                    flex: 1,
-                    numberOfLines: 1,
-                    fontWeight: props.s.focused() === pane() ? 700 : 500,
-                    color: colors().ink,
-                  }}
+            <ContextMenu
+              open={menuOpen()}
+              onOpenChange={(e) => menuOpen.set(e.open)}
+              popupStyle={{ ...card, padding: 6, gap: 2, width: 170 }}
+              trigger={
+                <View
+                  testID={'session-' + pane().id}
+                  accessibilityLabel={pane().title()}
+                  role="button"
+                  onPress={() => props.jump(pane())}
+                  hoverStyle={{ backgroundColor: colors().hover }}
+                  style={{ padding: 9, gap: 4, borderRadius: 9 }}
                 >
-                  {pane().title()}
-                </Text>
-                <Text style={{ color: colors().secondary, fontSize: 11 }}>
-                  {timestamp(pane().updatedAt(), props.now, !pane().closed())}
-                </Text>
-              </View>
-              <View style={{ ...row, paddingLeft: 24, gap: 6 }}>
-                <Text style={{ flex: 1, fontSize: 11, numberOfLines: 1, color: colors().secondary }}>
-                  {leaf(pane().cwd) + ' · ' + props.s.machine(pane().node)}
-                </Text>
-                <If when={pane().git()}>
-                  {(git) => (
+                  <View style={{ ...row, gap: 7 }}>
+                    <SessionIcon kind={pane().kind} name={pane().name} />
                     <Text
                       style={{
-                        fontSize: 10,
+                        fontSize: 13,
+                        flex: 1,
                         numberOfLines: 1,
-                        maxWidth: 95,
-                        paddingHorizontal: 5,
-                        paddingVertical: 2,
-                        borderRadius: 5,
-                        backgroundColor: colors().soft,
-                        color: git().changes.length ? colors().amber : colors().jade,
+                        fontWeight: props.s.focused() === pane() ? 700 : 500,
+                        color: colors().ink,
                       }}
                     >
-                      {(git().branch || 'HEAD') + (git().changes.length ? ' •' : '')}
+                      {pane().title()}
                     </Text>
-                  )}
-                </If>
-              </View>
-            </View>
+                    <Text style={{ color: colors().secondary, fontSize: 11 }}>
+                      {timestamp(pane().updatedAt(), props.now, !pane().closed())}
+                    </Text>
+                  </View>
+                  <View style={{ ...row, paddingLeft: 24, gap: 6 }}>
+                    <Text style={{ flex: 1, fontSize: 11, numberOfLines: 1, color: colors().secondary }}>
+                      {leaf(pane().cwd) + ' · ' + props.s.machine(pane().node)}
+                    </Text>
+                    <If when={pane().git()}>
+                      {(git) => (
+                        <Text
+                          style={{
+                            fontSize: 10,
+                            numberOfLines: 1,
+                            maxWidth: 95,
+                            paddingHorizontal: 5,
+                            paddingVertical: 2,
+                            borderRadius: 5,
+                            backgroundColor: colors().soft,
+                            color: git().changes.length ? colors().amber : colors().jade,
+                          }}
+                        >
+                          {(git().branch || 'HEAD') + (git().changes.length ? ' •' : '')}
+                        </Text>
+                      )}
+                    </If>
+                  </View>
+                </View>
+              }
+            >
+              <Action
+                text="+ Sub-session"
+                on={() => {
+                  menuOpen.set(false);
+                  props.child?.(pane());
+                }}
+              />
+              <If when={pane().closed()}>
+                <Action
+                  text={pane().externalSessionId() ? 'Resume' : 'Reopen'}
+                  on={() => {
+                    menuOpen.set(false);
+                    props.s.reopen(pane());
+                  }}
+                />
+              </If>
+              <Action
+                danger
+                text={pane().closed() ? 'Remove' : 'Close'}
+                on={() => {
+                  menuOpen.set(false);
+                  props.s.end(pane());
+                }}
+              />
+            </ContextMenu>
             <If when={pane().pending[0]}>
               {(q) => (
                 <View style={{ ...row, paddingHorizontal: 8, paddingBottom: 5, gap: 3 }}>
@@ -273,7 +308,16 @@ export function SessionSidebar(props: SidebarProps) {
                 {group().label}
               </Text>
               <Each of={group().rows} key={(item) => item.pane.id + (item.completed ? ':done' : '')}>
-                {(item) => <BranchRow s={s} item={item()} now={now()} jump={jump} toggle={toggle} />}
+                {(item) => (
+                  <BranchRow
+                    s={s}
+                    item={item()}
+                    now={now()}
+                    jump={jump}
+                    child={props.child}
+                    toggle={toggle}
+                  />
+                )}
               </Each>
             </View>
           )}

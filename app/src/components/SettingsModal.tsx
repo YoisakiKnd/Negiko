@@ -575,7 +575,11 @@ export function SettingsModal(props: { w: Workspace }) {
               style={{ paddingHorizontal: 9, paddingVertical: 10 }}
             >
               <Text style={{ ...label, color: tab() === t() ? colors().jade : colors().secondary }}>
-                {t() === 'Nodes' ? 'Nodes & Workspaces' : t()}
+                {t() === 'Nodes'
+                  ? 'Nodes & Workspaces'
+                  : t() === 'CLI & Recipes'
+                    ? 'CLI, Recipes & MCP'
+                    : t()}
               </Text>
             </Tab>
           )}

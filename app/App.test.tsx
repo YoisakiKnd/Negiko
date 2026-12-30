@@ -7,6 +7,7 @@ async function signedIn(
   platform: 'macos' | 'ios' = 'ios',
   storage: Record<string, string> = {},
   width = 1120,
+  extraNetwork: Record<string, unknown> = {},
 ) {
   const summary = {
     id: 'f8080eee-c424-4ef2-8546-1df6d582bf77',
@@ -108,6 +109,22 @@ async function signedIn(
       ['POST ' + base + 'nodes/pair/create']: {
         body: { code: '012345', expires_at_ms: Date.now() + 300000 },
       },
+      [base + 'account/usage']: () => ({
+        body: {
+          daily_used_tokens: 150,
+          daily_token_quota: 1000,
+          remaining_percent: 85,
+          online_nodes: 1,
+        },
+      }),
+      [base + 'studio/sessions']: () => ({ body: [] }),
+      ['POST ' + base + 'studio/sessions']: (req: StubRequest) => ({ body: JSON.parse(req.body!) }),
+      ['POST ' + base + 'web/search']: {
+        body: { results: [{ title: 'Negiko Guide', url: 'https://negiko.dev', snippet: 'Parity v3' }] },
+      },
+      ['POST ' + base + 'web/fetch']: {
+        body: { url: 'https://negiko.dev', title: 'Negiko', content: 'Hello web', truncated: false },
+      },
       [base + 'providers']: () => ({ body: providers }),
       ['POST ' + base + 'providers/personal']: (request: StubRequest) => {
         const p = JSON.parse(request.body!);
@@ -121,6 +138,7 @@ async function signedIn(
         providers.push(provider);
         return { body: provider };
       },
+      ...(extraNetwork as Record<string, never>),
     },
   });
   await app.press('Settings');
@@ -932,4 +950,267 @@ test('Studio v2 compact drawer, rename, dock toggle and project unpin', async ()
   await app.press('Sessions');
   await app.press('Named task');
   await app.waitFor('terminal-grid');
+});
+
+test('Stage 3 Studio CLI controls: Pi RPC model/thinking/mode, Plan, slash autocomplete, Steer/Queue and Compact', async () => {
+  const app = await signedIn('macos');
+  await app.press('Close');
+  await app.press('Studio');
+  await app.press('+ ACP Agent');
+  await app.press('pi');
+  await app.press('Start agent');
+  await app.waitFor('cli-control-bar');
+  expect(app.texts()).toContain('Pi');
+  expect(app.texts()).toContain('Ctx 25%');
+  expect(app.texts()).toContain('$0.04');
+
+  // Switch model, thinking level, and mode via control bar popovers
+  await app.press('cli-model-picker');
+  await app.waitFor('GPT-5.4 · openai');
+  await app.press('GPT-5.4 · openai');
+  await app.waitFor('Model: gpt-5.4');
+
+  await app.press('cli-thinking-picker');
+  await app.waitFor('xhigh');
+  await app.press('xhigh');
+  await app.waitFor('Thinking: xhigh');
+
+  await app.press('cli-mode-picker');
+  await app.waitFor('Architect');
+  await app.press('Architect');
+  await app.waitFor('Mode: architect');
+
+  // Slash command autocomplete fills `/fix-tests `
+  await app.type('acp-input', '/fix');
+  await app.waitFor('/fix-tests · Fix failing tests');
+  await app.press('/fix-tests · Fix failing tests');
+  await app.press('Prompt');
+  await app.waitFor('cli-plan-drawer');
+  expect(app.texts().join(' ')).toContain('✓ Analyze code');
+  expect(app.texts().join(' ')).toContain('● Verify patch');
+  expect(app.texts().join(' ')).toContain('model=gpt-5.4:think=xhigh:mode=architect');
+
+  // Compact updates context window percentage
+  await app.press('Compact');
+  await app.waitFor('Ctx 8%');
+
+  // Live Steer & Queue while Pi RPC is streaming
+  await app.type('acp-input', 'stream-pi');
+  await app.press('Prompt');
+  await app.waitFor('Steer');
+  await app.waitFor('Queue');
+  await app.type('acp-input', 'pivot-now');
+  await app.press('Steer');
+  await app.type('acp-input', 'verify-next');
+  await app.press('Queue');
+  await app.waitUntil(() =>
+    app.texts().join(' ').includes('pi-complete steer=pivot-now queue=verify-next'),
+  );
+});
+
+test('Stage 3 Studio persistent transcript restore with DiffView and seamless native Resume', async () => {
+  const savedSummary = {
+    id: 'hist-pi-1',
+    node_id: 'n1',
+    cwd: '/work',
+    worktree_path: null,
+    agent_or_program: 'pi',
+    kind: 'acp',
+    driver: 'pi_rpc',
+    external_session_id: '/tmp/pi-saved-99.jsonl',
+    parent_id: null,
+    recipe_id: null,
+    title: 'Saved Pi Investigation',
+    renamed: true,
+    created_at_ms: Date.now() - 3600_000,
+    updated_at_ms: Date.now() - 1800_000,
+    closed_reason: 'Closed',
+  };
+  const savedFull = {
+    ...savedSummary,
+    turns: [
+      {
+        prompt: 'Inspect lib.rs',
+        attachments: [{ name: 'spec.md', mime_type: 'text/plain', size_bytes: 42 }],
+        thinking: 'Checking history',
+        text: 'Restored historical answer',
+        tools: [
+          {
+            call_id: 't1',
+            name: 'write',
+            title: 'Write lib.rs',
+            status: 'completed',
+            output_preview: 'ok',
+            locations: [{ path: 'lib.rs', line: 8, column: null }],
+          },
+        ],
+        diffs: [
+          {
+            call_id: 't1',
+            path: '/work/lib.rs',
+            unified_diff: '--- a/lib.rs\n+++ b/lib.rs\n@@ -1 +1 @@\n-old_saved\n+new_saved\n',
+          },
+        ],
+        permissions: [
+          {
+            request_id: 'p1',
+            title: 'Allow edit',
+            detail: 'lib.rs',
+            chosen_option_id: 'once',
+            decided_by: 'local',
+          },
+        ],
+        usage: null,
+        stop_reason: 'end_turn',
+        model: 'claude-sonnet-4',
+      },
+    ],
+  };
+  const app = await signedIn('macos', {}, 1180, {
+    [base + 'studio/sessions']: () => ({ body: [savedSummary] }),
+    [base + 'studio/sessions/hist-pi-1']: () => ({ body: savedFull }),
+  });
+  await app.press('Close');
+  await app.press('Studio');
+  await app.waitFor('Saved Pi Investigation');
+  await app.press('session-hist-pi-1');
+  await app.waitFor('Restored historical answer');
+  await app.waitFor('workspace-diff');
+  expect(app.texts().join(' ')).toContain('new_saved');
+  expect(app.texts().join(' ')).not.toContain('Archived · Reopen starts a new session');
+
+  // Sending a prompt in the closed session seamlessly calls acp.spawn with resume_session and runs it!
+  await app.type('acp-input', 'continue work');
+  await app.press('acp-resume-submit');
+  await app.waitUntil(() =>
+    app.texts().join(' ').includes('pi-reply:continue work:resumed=/tmp/pi-saved-99.jsonl'),
+  );
+  // Previous restored turn stays visible alongside the new turn
+  expect(app.texts().join(' ')).toContain('Restored historical answer');
+});
+
+test('Stage 3 Studio WorkspaceInspector Files Editor/Save, Git Diff/Stage/Commit, Worktrees and SubagentSpawn', async () => {
+  const app = await signedIn('macos', {}, 1280);
+  await app.press('Close');
+  await app.press('Studio');
+  await app.press('+ ACP Agent');
+  await app.press('codex');
+  await app.press('Start agent');
+  await app.waitFor('acp-input');
+
+  // Open right collapsible WorkspaceInspector
+  await app.press('toggle-inspector');
+  await app.waitFor('workspace-inspector');
+
+  // Files tab: open lib.rs in native Editor and Save
+  await app.waitFor('lib.rs');
+  await app.press('lib.rs');
+  await app.waitFor('inspector-editor');
+  await app.press('Save file');
+  await app.waitUntil(() => app.texts().join(' ').includes('Saved'));
+
+  // Git & Worktrees tab: inspect diff, Stage, Commit, + Worktree, Merge & Remove
+  await app.press('Git & Worktrees');
+  await app.waitFor('M lib.rs');
+  await app.press('M lib.rs');
+  await app.waitFor('workspace-diff');
+  expect(app.texts().join(' ')).toContain('new line');
+  await app.press('Stage');
+  await app.waitFor('STAGED (1)');
+  await app.type('git-commit-msg', 'feat: inspector commit');
+  await app.press('Commit');
+  await app.waitUntil(() => app.texts().join(' ').includes('Committed c0ffee1'));
+
+  await app.type('worktree-name', 'wt-alpha');
+  await app.press('+ Worktree');
+  await app.waitFor('negiko/wt-alpha');
+  await app.press('Merge & Remove');
+  await app.waitUntil(() => app.texts().join(' ').includes('Merged worktree'));
+
+  // Sub-agent dispatch with worktree isolation + completion report rollup
+  await app.press('+ Sub-session');
+  await app.press('Isolate in new Git Worktree');
+  await app.type('launch-worktree-name', 'sub-iso');
+  await app.type('subagent-prompt', 'build module');
+  await app.press('Dispatch sub-agent');
+  await app.waitUntil(() => app.texts().join(' ').includes('Sub-agent Report'));
+  expect(app.texts().join(' ')).toContain('Sub-agent finished: build module');
+  expect(app.texts().join(' ')).toContain('sub_result.rs');
+});
+
+test('Stage 3 BotView multi-topic, 1/N branching, Web/Rules/MCP tools, Definitions Pi/MCP and quota telemetry', async () => {
+  const app = await signedIn('macos', {}, 1200);
+  await app.press('Close');
+
+  // Bottom-left rail live quota telemetry from /api/v1/account/usage
+  await app.waitFor('account-quota-pill');
+  expect(app.texts()).toContain('85%');
+  expect(app.texts()).toContain('1N');
+
+  // Multi-topic switching on Resident Bot
+  await app.type('composer', 'Topic one message');
+  await app.press('Send');
+  await app.waitUntil(() => app.texts().join(' ').includes('Alpha saw 1 messages'));
+
+  await app.press('topic-switcher');
+  await app.press('+ New Topic');
+  await app.waitFor('What shall we build?');
+  await app.type('composer', 'Topic two message');
+  await app.press('Send');
+  await app.waitUntil(() => app.texts().join(' ').includes('Topic two message'));
+
+  // Non-destructive 1/N branching via Edit & Resend -> switch back with ◀
+  await app.press('Edit & Resend');
+  await app.clear('composer');
+  await app.type('composer', 'Branch two edit');
+  await app.press('Send');
+  await app.waitFor('branch-switcher');
+  expect(app.texts()).toContain('2 / 2');
+  expect(app.texts().join(' ')).toContain('Branch two edit');
+  await app.press('branch-prev');
+  await app.waitFor('1 / 2');
+  expect(app.texts().join(' ')).toContain('Topic two message');
+
+  // Switch back to Topic one via Topic Switcher
+  await app.press('topic-switcher');
+  await app.press('Topic one message');
+  await app.waitUntil(() => app.texts().join(' ').includes('Topic one message'));
+
+  // API Bot with Workspace Tools + Web Search & Fetch + AGENTS.md Rules + MCP Tools
+  await app.press('+ New Bot');
+  await app.type('bot-name', 'OmniBot');
+  await app.clear('bot-workspace');
+  await app.type('bot-workspace', '/work/rules-bot');
+  await app.press('Enable Workspace Tools');
+  await app.press('Enable Web Search & Fetch');
+  await app.press('Enable MCP Tools');
+  await app.press('Create Bot');
+  await app.waitFor('OmniBot');
+  await app.type('composer', 'web_and_mcp');
+  await app.press('Send');
+  await app.waitUntil(() => app.texts().join(' ').includes('Web+MCP ok:'));
+  expect(app.texts().join(' ')).toContain('Negiko Guide');
+  expect(app.texts().join(' ')).toContain('mcp:demo:ping:v3');
+
+  // Settings -> CLI, Recipes & MCP: create Pi RPC agent + HTTP MCP server + Probe Tools
+  await app.press('Settings');
+  await app.press('CLI & Recipes');
+  await app.waitFor('config-id');
+  await app.type('config-id', 'my-pi');
+  await app.type('config-label', 'My Pi');
+  await app.press('Pi RPC');
+  await app.type('config-command', 'pi');
+  await app.type('config-args', '["--mode","rpc"]');
+  await app.press('Save agent');
+  await app.waitFor('My Pi · my-pi (Pi RPC)');
+
+  await app.press('MCP Servers');
+  await app.type('config-id', 'demo');
+  await app.type('config-label', 'Demo MCP');
+  await app.press('HTTP');
+  await app.type('mcp-url', 'https://mcp.example.org/mcp');
+  await app.press('Save MCP server');
+  await app.waitFor('Demo MCP · demo (http)');
+  await app.press('Probe Tools demo');
+  await app.waitFor('Tools: ping');
 });

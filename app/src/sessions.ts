@@ -4,14 +4,18 @@ export type SessionInfo = {
   id: string;
   node: string;
   cwd: string;
+  worktreePath?: string | null;
   name: string;
   kind: 'acp' | 'pty';
+  driver?: 'acp' | 'pi_rpc' | null;
+  externalSessionId?: string | null;
   parentId?: string;
   createdAt: number;
   updatedAt: number;
   title: string;
   renamed?: boolean;
   recipeId?: string;
+  closedReason?: string | null;
 };
 export type SavedStudio = { pins: Project[]; sessions: SessionInfo[] };
 export const projectKey = (p: Project) => JSON.stringify([p.node, p.path]);

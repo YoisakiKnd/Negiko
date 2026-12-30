@@ -3,9 +3,10 @@ import { Input, ResizablePanelGroup, ResizablePanel } from 'nsh/base';
 import { AcpAgentPane } from '../components/AcpAgentPane';
 import { TerminalPane } from '../components/TerminalPane';
 import { LocalActionDock } from '../components/LocalActionDock';
+import { WorkspaceInspector } from '../components/WorkspaceInspector';
 import { WorkspacePicker } from '../components/WorkspacePicker';
 import { SessionSidebar } from '../components/SessionSidebar';
-import { Action, Field, Sheet, label, row, wrap } from '../components/kit';
+import { Action, Field, Flag, Sheet, label, row, wrap } from '../components/kit';
 import { colors } from '../theme';
 import type { Workspace } from '../workspace';
 import type { Studio, Pane } from '../studio';
@@ -35,7 +36,10 @@ function Launch(props: { s: Studio; target: Target; close: () => void }) {
       '',
   );
   const agent = signal(parent?.kind === 'acp' ? parent.name : (node()?.agents[0] ?? '')),
-    shell = signal('');
+    shell = signal(''),
+    isolateWorktree = signal(false),
+    worktreeName = signal(''),
+    taskPrompt = signal('');
   const start = async () => {
     try {
       w.notice.set('');
@@ -49,7 +53,27 @@ function Launch(props: { s: Studio; target: Target; close: () => void }) {
         if (id() !== targetNode || cwd() !== path) return;
         if (reply.op !== 'local.fs_entries') throw Error('Unable to verify workspace');
         s.pin({ node: targetNode, path });
-      } else await s.launch(k, id(), cwd(), k === 'acp' ? agent() : shell(), undefined, parent?.id);
+      } else if (k === 'acp' && parent && taskPrompt().trim()) {
+        await s.spawnSubagent(
+          parent,
+          id(),
+          cwd(),
+          agent(),
+          taskPrompt().trim(),
+          isolateWorktree(),
+          worktreeName(),
+        );
+      } else {
+        await s.launch(
+          k,
+          id(),
+          cwd(),
+          k === 'acp' ? agent() : shell(),
+          undefined,
+          parent?.id,
+          isolateWorktree() ? { isolateWorktree: true, worktreeName: worktreeName() } : undefined,
+        );
+      }
       close();
     } catch (e) {
       s.fail(e);
@@ -90,6 +114,21 @@ function Launch(props: { s: Studio; target: Target; close: () => void }) {
         </Each>
       </View>
       <WorkspacePicker s={s} node={id} cwd={cwd} />
+      <If when={kind() !== 'pin'}>
+        <Flag
+          text="Isolate in new Git Worktree"
+          checked={isolateWorktree()}
+          set={(v) => isolateWorktree.set(v)}
+        />
+        <If when={isolateWorktree()}>
+          <Field
+            id="launch-worktree-name"
+            title="Worktree name · optional"
+            placeholder="feature-slug"
+            value={worktreeName}
+          />
+        </If>
+      </If>
       <If when={kind() === 'pty'}>
         <Field id="shell" value={shell} title="Shell path · blank for default" />
       </If>
@@ -100,6 +139,14 @@ function Launch(props: { s: Studio; target: Target; close: () => void }) {
             {(a) => <Action text={a()} active={agent() === a()} on={() => agent.set(a())} />}
           </Each>
         </View>
+        <If when={parent}>
+          <Field
+            id="subagent-prompt"
+            title="Task prompt (auto-run & report to parent)"
+            placeholder="Optional — leave blank for interactive child session"
+            value={taskPrompt}
+          />
+        </If>
       </If>
       <Action
         primary
@@ -107,7 +154,9 @@ function Launch(props: { s: Studio; target: Target; close: () => void }) {
           s.launching()
             ? 'Starting…'
             : kind() === 'acp'
-              ? 'Start agent'
+              ? parent && taskPrompt().trim()
+                ? 'Dispatch sub-agent'
+                : 'Start agent'
               : kind() === 'pin'
                 ? 'Pin project'
                 : 'Open terminal'
@@ -128,6 +177,9 @@ function Tile(props: Panels & { pane: Pane }) {
     s.rename(p, title());
     editing.set(false);
   };
+  const showArchivedPlaceholder = () =>
+    p.historical() &&
+    (p.kind === 'pty' || (!p.turns().length && !p.externalSessionId() && !p.loadingTranscript()));
   return (
     <View
       onTouchStartCapture={() => s.focus(p)}
@@ -180,7 +232,11 @@ function Tile(props: Panels & { pane: Pane }) {
             </View>
             <Action text="+ Sub-session" disabled={!online()} on={() => child(p)} />
             <If when={p.closed()}>
-              <Action text="Reopen" disabled={!online()} on={() => s.reopen(p)} />
+              <Action
+                text={p.kind === 'acp' && p.externalSessionId() ? 'Resume' : 'Reopen'}
+                disabled={!online()}
+                on={() => s.reopen(p)}
+              />
             </If>
             <Action
               text={p.closed() ? 'Remove' : p.kind === 'pty' ? 'Close PTY' : 'Close ACP'}
@@ -211,7 +267,7 @@ function Tile(props: Panels & { pane: Pane }) {
         </View>
       </If>
       <If
-        when={p.historical}
+        when={showArchivedPlaceholder()}
         else={
           <If
             when={p.kind === 'acp'}
@@ -267,7 +323,8 @@ export function StudioView(props: { w: Workspace }) {
     launcher = signal<Target | null>(null),
     compact = signal(false),
     drawer = signal(false),
-    dock = signal(true);
+    dock = signal(true),
+    inspector = signal(false);
   const open = (kind: LaunchKind) => launcher.set({ kind });
   const child = (parent: Pane) => launcher.set({ kind: parent.kind, parent });
   return (
@@ -279,7 +336,13 @@ export function StudioView(props: { w: Workspace }) {
       >
         <ResizablePanel fixed size={290} minSize={235} maxSize={480} visible={!compact()}>
           <If when={!compact()}>
-            <SessionSidebar s={s} open={open} compact={false} hide={() => drawer.set(false)} />
+            <SessionSidebar
+              s={s}
+              open={open}
+              child={child}
+              compact={false}
+              hide={() => drawer.set(false)}
+            />
           </If>
         </ResizablePanel>
         <ResizablePanel minSize={310}>
@@ -303,6 +366,14 @@ export function StudioView(props: { w: Workspace }) {
                       />
                     )}
                   </Each>
+                  <Action
+                    text="Inspector"
+                    id="toggle-inspector"
+                    icon="code"
+                    active={inspector()}
+                    disabled={!s.focused()}
+                    on={() => inspector.set(!inspector())}
+                  />
                   <Action
                     compact
                     icon="sliders"
@@ -347,8 +418,27 @@ export function StudioView(props: { w: Workspace }) {
               </View>
             }
           >
-            <SessionSidebar s={s} open={open} compact hide={() => drawer.set(false)} />
+            <SessionSidebar
+              s={s}
+              open={open}
+              child={child}
+              compact
+              hide={() => drawer.set(false)}
+            />
           </If>
+        </ResizablePanel>
+        <ResizablePanel
+          fixed
+          size={360}
+          minSize={260}
+          maxSize={560}
+          visible={inspector() && !!s.focused()}
+        >
+          <Each of={inspector() && s.focused() ? [s.focused()!] : []} key={(p) => p.id}>
+            {(p) => (
+              <WorkspaceInspector studio={s} pane={p()} close={() => inspector.set(false)} />
+            )}
+          </Each>
         </ResizablePanel>
       </ResizablePanelGroup>
       <If when={launcher()}>

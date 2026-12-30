@@ -128,6 +128,13 @@ GpuView uses native backends and a WebGpuViews adapter for browser WebGPU
 and WebGL2. Only the buffer ID, repaint revision and selection cross the
 view boundary. Non-BMP characters use a replacement glyph in the GPU view.
 
+## v3 Parity Capabilities
+
+- **Dual-Driver CLI Engine (`acp` + `pi_rpc`)**: Studio supports both full ACP `0.9.5` agents (including `terminal/*`, `modes`, `config_options`, `Plan`, `AvailableCommandsUpdate`, `load_session` resume, and MCP server forwarding; `agy` preset alongside `claude`, `codex`, `gemini`, `opencode`) and first-class `pi --mode rpc` sessions (model/thinking switching, `/` slash command autocomplete, live `Steer` & `Queue` during streaming, `Compact`, context/cost telemetry, and `--session` native resume).
+- **Persistent Studio Transcripts & Native Resume**: Full `StudioSessionRecord`s (turns, thinking, tools, file locations, `DiffView` patches, and permission audit trails) persist locally via `<config-dir>/studio_sessions/*.json` or per-user in Hub SQLite (`/api/v1/studio/sessions`), lazily hydrate when selecting archived CLI sessions, and resume in place via `Resume`.
+- **Workspace Inspector & Parallel Worktrees**: Toggle the right `Inspector` panel in Studio for inline file tree CRUD + syntax-highlighted `Editor` (`local.fs_save` with SHA-256 check), Git branch switching, per-file `DiffView` (including untracked files), stage/unstage, commit, and managed `.negiko/worktrees/*` creation/merge/removal. `+ Sub-session` supports `Isolate in new Git Worktree` and automatic `subagent.spawn` -> `subagent.completed` rollup cards and toast notifications.
+- **BotView Ecosystem & Live Quota**: Resident Bots support multi-topic threads (`+ New Topic`), non-destructive `◀ 1 / N ▶` branching on `Edit & Resend` / `Regenerate`, SSRF-safe `web_search` & `fetch_url`, `AGENTS.md` / `CLAUDE.md` auto-loading, Stdio/HTTP MCP tool discovery/execution (configured under Settings → `CLI, Recipes & MCP`), `delegate_subagent`, and live daily quota telemetry (`GET /api/v1/account/usage`) in the rail.
+
 ## Code and tests
 
 App.tsx mounts src/Shell.tsx. src/Transport.ts multiplexes typed control and

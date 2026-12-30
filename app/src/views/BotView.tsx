@@ -1,9 +1,9 @@
 import { cleanup, effect, keymap, signal, Scroll, Text, View, type ScrollRef } from 'nsh';
-import { Input, Command, ResizablePanel, ResizablePanelGroup } from 'nsh/base';
+import { Input, Command, Popover, ResizablePanel, ResizablePanelGroup } from 'nsh/base';
 import type { Workspace } from '../workspace';
 import { colors } from '../theme';
 import type { Resident } from '../resident';
-import { Action, Field, Sheet, label, row, wrap } from '../components/kit';
+import { Action, Field, Sheet, card, label, row, wrap } from '../components/kit';
 import { Icon } from '../components/icons';
 import { StreamMessage } from '../components/StreamMessage';
 import { WorkspacePicker } from '../components/WorkspacePicker';
@@ -216,8 +216,13 @@ function Roster(props: { w: Workspace; create: () => void; hide: () => void }) {
 function Stage(props: { w: Workspace; bot: Resident; models: () => void; edit: () => void }) {
   const { w, bot, models, edit } = props;
   const browse = signal(false),
+    topicsOpen = signal(false),
     dispatch = signal(-1);
   let scroller: ScrollRef | undefined;
+  const activeTopicTitle = () =>
+    bot.topics().find((t) => t.id === bot.activeTopicId())?.title ||
+    bot.thread().title ||
+    'New thread';
   return (
     <View style={{ flex: 1, minWidth: 0 }}>
       <View
@@ -234,6 +239,75 @@ function Stage(props: { w: Workspace; bot: Resident; models: () => void; edit: (
           <Text style={{ color: colors().ink, fontSize: 16, fontWeight: 700 }}>{bot.spec().name}</Text>
           <Text style={label}>{bot.node()?.display_name ?? 'Offline'}</Text>
         </View>
+        <Popover
+          open={topicsOpen()}
+          onOpenChange={(e) => topicsOpen.set(e.open)}
+          placement="bottom"
+          popupStyle={{ ...card, width: 270, maxHeight: 340, padding: 10, gap: 6 }}
+          trigger={
+            <View
+              role="button"
+              testID="topic-switcher"
+              accessibilityLabel="Switch topic"
+              style={{
+                ...row,
+                gap: 5,
+                paddingHorizontal: 9,
+                paddingVertical: 6,
+                borderRadius: 8,
+                backgroundColor: colors().hover,
+              }}
+            >
+              <Text style={{ fontSize: 12, fontWeight: 600, color: colors().ink, maxWidth: 140, numberOfLines: 1 }}>
+                {activeTopicTitle()}
+              </Text>
+              <Icon name="chevronDown" size={13} />
+            </View>
+          }
+        >
+          <View style={{ gap: 6 }}>
+            <Action
+              primary
+              icon="plus"
+              text="+ New Topic"
+              disabled={bot.running()}
+              on={() => {
+                topicsOpen.set(false);
+                void w.run(() => bot.newTopic());
+              }}
+            />
+            <Scroll style={{ maxHeight: 240 }} contentStyle={{ gap: 2 }}>
+              <Each of={bot.topics()} key={(t) => t.id}>
+                {(topic) => (
+                  <View style={row}>
+                    <View style={{ flex: 1 }}>
+                      <Action
+                        active={topic().id === bot.activeTopicId()}
+                        text={topic().title || 'New topic'}
+                        on={() => {
+                          topicsOpen.set(false);
+                          void w.run(() => bot.switchTopic(topic().id));
+                        }}
+                      />
+                    </View>
+                    <If when={bot.topics().length > 1}>
+                      <Action
+                        compact
+                        danger
+                        icon="trash"
+                        text={'Delete topic ' + topic().title}
+                        on={() => {
+                          topicsOpen.set(false);
+                          void w.run(() => bot.deleteTopic(topic().id));
+                        }}
+                      />
+                    </If>
+                  </View>
+                )}
+              </Each>
+            </Scroll>
+          </View>
+        </Popover>
         <Action
           id="models"
           icon="chevronDown"
@@ -294,6 +368,16 @@ function Stage(props: { w: Workspace; bot: Resident; models: () => void; edit: (
                 <StreamMessage
                   message={m()}
                   detail={bot.details()[m().id]}
+                  branch={
+                    bot.branches()[i()] && bot.branches()[i()].options.length > 1
+                      ? {
+                          current: bot.branches()[i()].active + 1,
+                          total: bot.branches()[i()].options.length,
+                          prev: () => bot.switchBranch(i(), -1),
+                          next: () => bot.switchBranch(i(), 1),
+                        }
+                      : undefined
+                  }
                   edit={!bot.running() && m().role === 'user' ? () => bot.edit(i()) : undefined}
                   regenerate={
                     !bot.running() &&

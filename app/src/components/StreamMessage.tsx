@@ -51,6 +51,7 @@ export function StreamMessage(p: {
   draft?: Draft;
   completed?: boolean;
   detail?: Detail;
+  branch?: { current: number; total: number; prev: () => void; next: () => void };
   dispatch?: () => void;
   edit?: () => void;
   regenerate?: () => void;
@@ -176,6 +177,27 @@ export function StreamMessage(p: {
       </If>
       <If when={p.message}>
         <View style={{ ...wrap, gap: 3 }}>
+          <If when={p.branch && p.branch.total > 1}>
+            <View
+              testID="branch-switcher"
+              style={{
+                ...row,
+                gap: 2,
+                paddingHorizontal: 6,
+                paddingVertical: 2,
+                borderRadius: 7,
+                backgroundColor: colors().card,
+                borderWidth: 1,
+                borderColor: colors().line,
+              }}
+            >
+              <Action text="◀" id="branch-prev" on={() => p.branch?.prev()} />
+              <Text style={{ fontSize: 11, fontWeight: 600, color: colors().ink }}>
+                {p.branch!.current + ' / ' + p.branch!.total}
+              </Text>
+              <Action text="▶" id="branch-next" on={() => p.branch?.next()} />
+            </View>
+          </If>
           <Action text="Copy" icon="copy" compact on={() => void Clipboard.writeText(answer())} />
           <If when={p.edit}>
             <Action icon="edit" text="Edit & Resend" on={() => p.edit?.()} />

@@ -33,7 +33,8 @@ async function run() {
     assert.equal(req.headers.authorization, 'Bearer test');
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     if (last.content === 'Browser streaming') {
-      assert.equal(request.tools.length, 5);
+      assert.equal(request.tools.length, 6);
+      assert.ok(request.tools.some((t) => t.function.name === 'delegate_subagent'));
       const call = {
         index: 0,
         id: 'edit-one',

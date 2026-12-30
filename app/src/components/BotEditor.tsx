@@ -30,6 +30,21 @@ export function Tune(props: { spec: Signal<BotSpec> }) {
       />
       <If when={spec().backend === 'api'}>
         <Flag text="Enable Workspace Tools" checked={spec().tools} set={(tools) => set({ tools })} />
+        <Flag
+          text="Enable Web Search & Fetch"
+          checked={!!spec().web_tools}
+          set={(web_tools) => set({ web_tools })}
+        />
+        <Flag
+          text="Auto-load AGENTS.md / CLAUDE.md"
+          checked={spec().project_rules !== false}
+          set={(project_rules) => set({ project_rules })}
+        />
+        <Flag
+          text="Enable MCP Tools"
+          checked={!!spec().mcp_tools}
+          set={(mcp_tools) => set({ mcp_tools })}
+        />
         <Text style={label}>Reasoning effort</Text>
         <Segments
           items={effort}

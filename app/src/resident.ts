@@ -12,6 +12,8 @@ import {
   type Mode,
   type Permission,
   type AgentEvent,
+  type McpToolSpec,
+  type WebSearchResult,
 } from './types';
 
 export type BotSpec = {
@@ -27,6 +29,9 @@ export type BotSpec = {
   provider_id: string;
   system_prompt: string;
   tools: boolean;
+  web_tools?: boolean;
+  project_rules?: boolean;
+  mcp_tools?: boolean;
   effort: string;
   budget: string;
   temperature: number;
@@ -46,18 +51,41 @@ export const newBot = (name: string, node: string): BotSpec => ({
   provider_id: '',
   system_prompt: '',
   tools: false,
+  web_tools: false,
+  project_rules: true,
+  mcp_tools: false,
   effort: '',
   budget: '',
   temperature: 0.7,
   max: '',
   parse: true,
 });
+export type BranchOption = {
+  messages: Message[];
+  details: Record<string, Detail>;
+};
+export type BranchSet = {
+  active: number;
+  options: BranchOption[];
+};
+export type SavedTopic = {
+  id: string;
+  title: string;
+  thread_id?: string;
+  history?: Thread;
+  details?: Record<string, Detail>;
+  branches?: Record<number, BranchSet>;
+  updated?: number;
+};
 export type RecordBot = BotSpec & {
   history?: Thread;
   thread_id?: string;
   snippet?: string;
   updated?: number;
   details?: Record<string, Detail>;
+  branches?: Record<number, BranchSet>;
+  topics?: SavedTopic[];
+  active_topic_id?: string;
 };
 export type FileChip = { name: string; block: Block };
 export type Pending = {
@@ -80,8 +108,11 @@ type Flight = {
   permissions: Map<string, Pending>;
   attachments: FileChip[];
   text: string;
+  mcpMap: Map<string, { server_id: string; tool_name: string }>;
+  rulesPrompt?: string;
 };
-const schema = (name: string, description: string, keys: string[]) => ({
+type ToolSpecDef = { name: string; description: string; parameters: Record<string, unknown> };
+const schema = (name: string, description: string, keys: string[]): ToolSpecDef => ({
   name,
   description,
   parameters: {
@@ -91,13 +122,32 @@ const schema = (name: string, description: string, keys: string[]) => ({
     additionalProperties: false,
   },
 });
-const tools = [
+const workspaceTools: ToolSpecDef[] = [
   schema('list_dir', 'List a workspace directory. Use . for the root.', ['path']),
   schema('read_file', 'Read a UTF-8 file relative to the workspace.', ['path']),
   schema('write_file', 'Propose a replacement with the complete UTF-8 contents.', ['path', 'content']),
   schema('run_command', 'Run a shell command in the isolated workspace.', ['command']),
   schema('git_status', 'Get the workspace Git status.', []),
 ];
+const webToolSpecs: ToolSpecDef[] = [
+  schema('web_search', 'Search the public web and return titles, URLs and snippets.', ['query']),
+  schema('fetch_url', 'Fetch and extract readable text from a public HTTP(S) URL.', ['url']),
+];
+const subagentToolSpec: ToolSpecDef = {
+  name: 'delegate_subagent',
+  description: 'Delegate a coding task to a local CLI sub-agent (optionally in an isolated Git worktree) and wait for its completion report.',
+  parameters: {
+    type: 'object',
+    properties: {
+      agent: { type: 'string' },
+      prompt: { type: 'string' },
+      isolate_worktree: { type: 'boolean' },
+    },
+    required: ['agent', 'prompt'],
+    additionalProperties: false,
+  },
+};
+
 export const textOf = (m: Message) =>
   m.blocks
     .map((b) => (b.type === 'text' ? b.text : ''))
@@ -112,12 +162,20 @@ const message = (role: Message['role'], blocks: Block[]): Message => ({
 });
 const fresh = (model: string): Draft => ({ model, reason: '', text: '', tools: {} });
 const labels = { allow_once: 'Allow once', allow_session: 'Allow for session', deny: 'Deny' };
+
+function sanitizeMcpName(serverId: string, toolName: string) {
+  return ('mcp__' + serverId + '__' + toolName).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+}
+
 export class Resident {
   readonly spec;
   readonly thread;
   readonly snippet;
   readonly updated;
   readonly details;
+  readonly branches = signal<Record<number, BranchSet>>({});
+  readonly topics = signal<SavedTopic[]>([]);
+  readonly activeTopicId = signal('');
   readonly prompt = signal('');
   readonly attachments = signal<FileChip[]>([]);
   readonly draft = signal<Draft | null>(null);
@@ -129,25 +187,81 @@ export class Resident {
   private grants = new Set<string>();
   // A branch created by Edit or Stop doesn't exist on the Hub until its next completed turn.
   private branch = false;
+  private pendingBranch: { index: number; option: BranchOption } | null = null;
   private remote = '';
   private disposed = false;
+
   constructor(
     readonly w: Workspace,
     data: RecordBot,
   ) {
-    const { history, details, snippet, updated, thread_id, ...spec } = data;
+    const { history, details, snippet, updated, thread_id, branches, topics, active_topic_id, ...spec } =
+      data;
     this.spec = signal<BotSpec>({ ...newBot(data.name, data.node_id), ...spec });
-    this.thread = signal<Thread>(history ?? blank());
-    this.details = signal<Record<string, Detail>>(details ?? {});
     this.snippet = signal(snippet ?? '');
     this.updated = signal(updated ?? 0);
-    this.remote = history ? '' : (thread_id ?? '');
-    this.branch = !!history && !thread_id;
+
+    if (topics?.length) {
+      this.topics.set(topics);
+      const current = topics.find((t) => t.id === active_topic_id) ?? topics[0];
+      this.activeTopicId.set(current.id);
+      this.thread = signal<Thread>(current.history ?? blank());
+      this.details = signal<Record<string, Detail>>(current.details ?? {});
+      this.branches.set(current.branches ?? {});
+      this.remote = current.history ? '' : (current.thread_id ?? '');
+      this.branch = !!current.history && !current.thread_id;
+    } else {
+      const initialThread = history ?? blank();
+      const topicId = initialThread.id;
+      this.thread = signal<Thread>(initialThread);
+      this.details = signal<Record<string, Detail>>(details ?? {});
+      this.branches.set(branches ?? {});
+      this.remote = history ? '' : (thread_id ?? '');
+      this.branch = !!history && !thread_id;
+      this.activeTopicId.set(topicId);
+      this.topics.set([
+        {
+          id: topicId,
+          title: initialThread.title || 'Default topic',
+          thread_id: this.remote || undefined,
+          history: history,
+          details: details,
+          branches: branches,
+          updated: updated ?? Date.now(),
+        },
+      ]);
+    }
   }
+
+  private syncActiveTopic(local: boolean) {
+    const t = this.active?.previous ?? this.thread();
+    const api = this.spec().backend === 'api';
+    const topicId = this.activeTopicId() || t.id;
+    const saved: SavedTopic = {
+      id: topicId,
+      title: t.title || 'New topic',
+      thread_id: this.remote || (api && !this.branch && t.messages.length ? t.id : undefined),
+      history: local || !api || this.branch ? t : undefined,
+      details: this.historyDetails(t),
+      branches: Object.keys(this.branches()).length ? this.branches() : undefined,
+      updated: this.updated() || Date.now(),
+    };
+    const existing = this.topics();
+    const idx = existing.findIndex((item) => item.id === topicId);
+    if (idx >= 0) {
+      const copy = existing.slice();
+      copy[idx] = saved;
+      return copy;
+    }
+    return [saved, ...existing];
+  }
+
   record(local: boolean): RecordBot {
     // A simultaneous save of another local Bot must not snapshot this Bot mid-tool.
     const t = this.active?.previous ?? this.thread();
     const api = this.spec().backend === 'api';
+    const topics = this.syncActiveTopic(local);
+    this.topics.set(topics);
     return {
       ...this.spec(),
       snippet: this.snippet(),
@@ -155,12 +269,88 @@ export class Resident {
       thread_id: this.remote || (api && !this.branch && t.messages.length ? t.id : undefined),
       history: local || !api || this.branch ? t : undefined,
       details: this.historyDetails(t),
+      branches: Object.keys(this.branches()).length ? this.branches() : undefined,
+      topics: topics.length > 1 ? topics : undefined,
+      active_topic_id: topics.length > 1 ? this.activeTopicId() : undefined,
     };
   }
+
   private historyDetails(t: Thread) {
     const details = this.details();
     return Object.fromEntries(t.messages.filter((m) => details[m.id]).map((m) => [m.id, details[m.id]]));
   }
+
+  async newTopic(title?: string) {
+    if (this.running()) throw Error('Stop the Bot first');
+    const local = this.w.mode() === 'Local';
+    const list = this.syncActiveTopic(local);
+    const nextThread = blank();
+    if (title?.trim()) nextThread.title = title.trim().slice(0, 64);
+    const nextTopic: SavedTopic = {
+      id: nextThread.id,
+      title: nextThread.title,
+      history: nextThread,
+      updated: Date.now(),
+    };
+    this.resetSession();
+    this.remote = '';
+    this.branch = false;
+    this.pendingBranch = null;
+    this.topics.set([nextTopic, ...list]);
+    this.activeTopicId.set(nextTopic.id);
+    this.thread.set(nextThread);
+    this.details.set({});
+    this.branches.set({});
+    this.prompt.set('');
+    this.attachments.set([]);
+    await this.w.persist(this);
+  }
+
+  async switchTopic(topicId: string) {
+    if (this.running() || topicId === this.activeTopicId()) return;
+    const local = this.w.mode() === 'Local';
+    const list = this.syncActiveTopic(local);
+    const target = list.find((t) => t.id === topicId);
+    if (!target) return;
+    this.resetSession();
+    this.pendingBranch = null;
+    this.topics.set(list);
+    this.activeTopicId.set(target.id);
+    this.thread.set(target.history ?? { ...blank(), id: target.thread_id || target.id, title: target.title });
+    this.details.set(target.details ?? {});
+    this.branches.set(target.branches ?? {});
+    this.remote = target.history ? '' : (target.thread_id ?? '');
+    this.branch = !!target.history && !target.thread_id;
+    this.prompt.set('');
+    this.attachments.set([]);
+    if (this.remote) await this.restore();
+    await this.w.persist(this);
+  }
+
+  async deleteTopic(topicId: string) {
+    if (this.running()) throw Error('Stop the Bot first');
+    const rest = this.topics().filter((t) => t.id !== topicId);
+    if (!rest.length) {
+      this.reset();
+      await this.w.persist(this);
+      return;
+    }
+    this.topics.set(rest);
+    if (this.activeTopicId() === topicId) {
+      const next = rest[0];
+      this.resetSession();
+      this.pendingBranch = null;
+      this.activeTopicId.set(next.id);
+      this.thread.set(next.history ?? { ...blank(), id: next.thread_id || next.id, title: next.title });
+      this.details.set(next.details ?? {});
+      this.branches.set(next.branches ?? {});
+      this.remote = next.history ? '' : (next.thread_id ?? '');
+      this.branch = !!next.history && !next.thread_id;
+      if (this.remote) await this.restore();
+    }
+    await this.w.persist(this);
+  }
+
   async restore() {
     if (!this.remote || this.loading()) return;
     this.loading.set(true);
@@ -172,28 +362,43 @@ export class Resident {
       this.loading.set(false);
     }
   }
+
   async choose(c: Choice) {
     if (this.running()) throw Error('Stop the Bot first');
     this.grants.clear();
     this.spec.set({ ...this.spec(), model: c.model, provider_id: c.provider.provider_id });
     await this.w.persist(this);
   }
+
   reset() {
     this.stop();
     this.resetSession();
     this.remote = '';
     this.branch = false;
-    this.thread.set(blank());
+    this.pendingBranch = null;
+    const freshThread = blank();
+    this.thread.set(freshThread);
     this.details.set({});
+    this.branches.set({});
     this.snippet.set('');
     this.prompt.set('');
     this.attachments.set([]);
+    this.topics.update((list) =>
+      list.map((t) =>
+        t.id === this.activeTopicId()
+          ? { id: freshThread.id, title: freshThread.title, history: freshThread, updated: Date.now() }
+          : t,
+      ),
+    );
+    this.activeTopicId.set(freshThread.id);
   }
+
   dispose() {
     this.disposed = true;
     this.stop();
     this.resetSession();
   }
+
   lost(mode: Mode) {
     if (mode === this.w.mode() || this.w.route(this.spec().node_id).link.mode === mode) {
       this.session = '';
@@ -201,13 +406,21 @@ export class Resident {
       if (this.active) this.abort('Connection lost');
     }
   }
+
   private append(m: Message) {
     this.thread.update((t) => ({ ...t, messages: [...t.messages, m] }));
   }
+
   edit(index: number) {
     if (this.running()) return;
     const t = this.thread(),
       m = t.messages[index];
+    if (!m) return;
+    const tail = t.messages.slice(index);
+    const tailDetails = Object.fromEntries(
+      tail.filter((msg) => this.details()[msg.id]).map((msg) => [msg.id, this.details()[msg.id]]),
+    );
+    this.pendingBranch = { index, option: { messages: tail, details: tailDetails } };
     this.resetSession();
     this.branch = true;
     this.thread.set({ ...t, id: uuid(), messages: t.messages.slice(0, index) });
@@ -228,6 +441,34 @@ export class Resident {
       ),
     );
   }
+
+  switchBranch(index: number, delta: -1 | 1) {
+    if (this.running()) return;
+    const map = this.branches();
+    const set = map[index];
+    if (!set || set.options.length < 2) return;
+    const nextIdx = (set.active + delta + set.options.length) % set.options.length;
+    const t = this.thread();
+    const curTail = t.messages.slice(index);
+    const curDetails = Object.fromEntries(
+      curTail.filter((msg) => this.details()[msg.id]).map((msg) => [msg.id, this.details()[msg.id]]),
+    );
+    const updatedOptions = set.options.slice();
+    updatedOptions[set.active] = { messages: curTail, details: curDetails };
+    const chosen = updatedOptions[nextIdx];
+    const prefix = t.messages.slice(0, index);
+    const nextMessages = [...prefix, ...chosen.messages];
+    const prefixDetails = Object.fromEntries(
+      prefix.filter((msg) => this.details()[msg.id]).map((msg) => [msg.id, this.details()[msg.id]]),
+    );
+    this.resetSession();
+    this.branch = true;
+    this.branches.set({ ...map, [index]: { active: nextIdx, options: updatedOptions } });
+    this.thread.set({ ...t, id: uuid(), messages: nextMessages });
+    this.details.set({ ...prefixDetails, ...chosen.details });
+    void this.w.persist(this).catch(() => {});
+  }
+
   regenerate(index: number) {
     const messages = this.thread().messages;
     while (index >= 0 && messages[index].role !== 'user') index--;
@@ -236,16 +477,19 @@ export class Resident {
       this.send();
     }
   }
+
   private closeSession(session_id: string) {
     if (!session_id) return;
     const { link, target } = this.w.route(this.spec().node_id);
     void link.send({ op: 'acp.close', session_id }, uuid(), target).catch(() => {});
   }
+
   resetSession() {
     this.closeSession(this.session);
     this.grants.clear();
     this.session = '';
   }
+
   send() {
     if (this.active || this.loading() || this.disposed || this.remote) return;
     const b = this.spec(),
@@ -272,7 +516,8 @@ export class Resident {
       this.w.notice.set('Use a positive token limit or leave it blank');
       return;
     }
-    if (!this.node()) {
+    const needsNode = b.backend === 'acp' || b.tools || b.mcp_tools || this.w.mode() === 'Local';
+    if (needsNode && !this.node()) {
       this.w.fail('Bot machine is offline');
       return;
     }
@@ -286,6 +531,7 @@ export class Resident {
       text,
       attachments: this.attachments(),
       previous: this.thread(),
+      mcpMap: new Map(),
     };
     this.active = a;
     this.running.set(true);
@@ -297,21 +543,75 @@ export class Resident {
     this.append(user);
     void (b.backend === 'api' ? this.stream(a) : this.acp(a)).catch((e) => this.failed(a, e));
   }
+
   node() {
     const id = this.spec().node_id;
     return (this.w.mode() === 'Local' ? this.w.local : this.w.cloud)
       .nodes()
       .find((n) => n.online && n.node_id === id);
   }
+
   request(payload: object, id?: string) {
     if (!this.node()) throw Error('Bot machine is offline');
     return this.w.studio.request(this.spec().node_id, payload, id);
   }
+
+  private async assembleToolsAndPrompt(a: Flight): Promise<{ activeTools: ToolSpecDef[]; systemPrompt?: string }> {
+    const b = this.spec();
+    const activeTools: ToolSpecDef[] = [];
+    if (a.round < 8) {
+      if (b.tools) {
+        activeTools.push(...workspaceTools);
+        if ((this.node()?.agents.length ?? 0) > 0) activeTools.push(subagentToolSpec);
+      }
+      if (b.web_tools) activeTools.push(...webToolSpecs);
+      if (b.mcp_tools && this.node()) {
+        try {
+          const r = await this.request({ op: 'local.mcp_tools_list', server_id: null });
+          if (r.op === 'local.mcp_tools') {
+            a.mcpMap.clear();
+            for (const spec of r.tools as McpToolSpec[]) {
+              const alias = sanitizeMcpName(spec.server_id, spec.name);
+              a.mcpMap.set(alias, { server_id: spec.server_id, tool_name: spec.name });
+              activeTools.push({
+                name: alias,
+                description: spec.description || `MCP tool ${spec.name} on ${spec.server_id}`,
+                parameters: spec.input_schema || { type: 'object', properties: {} },
+              });
+            }
+          }
+        } catch {
+          /* Ignore optional MCP discovery failures so base chat still runs */
+        }
+      }
+    }
+
+    if (a.rulesPrompt === undefined && b.tools && b.project_rules !== false && b.workspace_dir && this.node()) {
+      a.rulesPrompt = '';
+      try {
+        const r = await this.request({ op: 'local.workspace_rules', workspace: b.workspace_dir });
+        if (r.op === 'local.workspace_rules_loaded' && r.combined_prompt.trim()) {
+          a.rulesPrompt = r.combined_prompt.trim();
+        }
+      } catch {
+        /* Optional rules endpoint */
+      }
+    }
+
+    const parts = [b.system_prompt.trim(), a.rulesPrompt || ''].filter(Boolean);
+    return {
+      activeTools,
+      systemPrompt: parts.length ? parts.join('\n\n') : undefined,
+    };
+  }
+
   private async stream(a: Flight) {
     const b = this.spec();
     a.id = uuid();
     a.fold = new TurnAggregator(Date.now(), b.model);
     this.draft.set(fresh(b.model));
+    const { activeTools, systemPrompt } = await this.assembleToolsAndPrompt(a);
+    if (this.active !== a) return;
     await this.w.link.send(
       {
         op: 'bot.turn_start',
@@ -319,8 +619,8 @@ export class Resident {
         provider_id: b.provider_id,
         model: b.model,
         messages: this.thread().messages,
-        tools: b.tools && a.round < 8 ? tools : [],
-        system_prompt: b.system_prompt || undefined,
+        tools: activeTools,
+        system_prompt: systemPrompt,
         temperature: b.temperature,
         reasoning_effort: b.effort || undefined,
         thinking_budget_tokens: b.budget ? Number(b.budget) : undefined,
@@ -330,6 +630,7 @@ export class Resident {
       a.id,
     );
   }
+
   private async acp(a: Flight) {
     const b = this.spec();
     this.draft.set(fresh(b.agent));
@@ -343,6 +644,7 @@ export class Resident {
     }
     await this.request({ op: 'acp.prompt', session_id: this.session, blocks });
   }
+
   receive(mode: Mode, f: Frame) {
     const p = f.payload,
       b = this.spec();
@@ -367,6 +669,27 @@ export class Resident {
       this.failed(a, e);
     }
   }
+
+  private commitPendingBranch() {
+    const pb = this.pendingBranch;
+    if (!pb) return;
+    this.pendingBranch = null;
+    const t = this.thread();
+    const newTail = t.messages.slice(pb.index);
+    const newDetails = Object.fromEntries(
+      newTail.filter((msg) => this.details()[msg.id]).map((msg) => [msg.id, this.details()[msg.id]]),
+    );
+    const cur = this.branches();
+    const existing = cur[pb.index];
+    const options: BranchOption[] = existing
+      ? [...existing.options, { messages: newTail, details: newDetails }]
+      : [pb.option, { messages: newTail, details: newDetails }];
+    this.branches.set({
+      ...cur,
+      [pb.index]: { active: options.length - 1, options },
+    });
+  }
+
   private event(a: Flight, e: AgentEvent) {
     const d = this.draft();
     if (!d) return;
@@ -428,21 +751,25 @@ export class Resident {
           [reply.id]: { tools: d.tools, elapsed, duration: Date.now() - a.started, usage: e.usage },
         }));
         const calls = reply.blocks.filter((b): b is Call => b.type === 'tool_use');
-        if (calls.length && this.spec().tools && this.spec().backend === 'api') {
-          void this.continue(a, reply.id, calls).catch((e) => this.failed(a, e));
+        const hasTools = this.spec().tools || this.spec().web_tools || this.spec().mcp_tools;
+        if (calls.length && hasTools && this.spec().backend === 'api') {
+          void this.continue(a, reply.id, calls).catch((err) => this.failed(a, err));
           return;
         }
+        this.commitPendingBranch();
         this.active = undefined;
         this.branch = false;
         this.running.set(false);
         this.approval.set(null);
         this.snippet.set((textOf(reply) || textOf(a.user)).slice(0, 100));
         this.updated.set(Date.now());
-        void this.w.persist(this).catch((e) => this.w.fail(e));
+        void this.w.persist(this).catch((err) => this.w.fail(err));
+        if (this.w.mode() === 'Cloud') void this.w.refreshUsage();
         break;
       }
     }
   }
+
   private setTool(id: string, patch: Partial<Tool>, messageId?: string) {
     const updated = (d: Detail) => ({
       ...d.tools,
@@ -455,9 +782,26 @@ export class Resident {
       }));
     else this.draft.update((d) => (d ? { ...d, tools: updated(d) } : null));
   }
+
   private resolvePermission(a: Flight, id: string) {
     if (a.permissions.delete(id)) this.approval.set(a.permissions.values().next().value ?? null);
   }
+
+  private notifyApproval(title: string) {
+    if (this.w.selected() !== this || this.w.view() !== 'Bot') {
+      this.w.pushToast({
+        title: `${this.spec().name} needs approval`,
+        detail: title,
+        tone: 'warning',
+        actionLabel: 'Review',
+        onAction: () => {
+          this.w.view.set('Bot');
+          void this.w.select(this);
+        },
+      });
+    }
+  }
+
   private acpApproval(a: Flight, p: Permission) {
     if (p.session_id !== this.session) return;
     a.permissions.set(p.request_id, {
@@ -476,9 +820,12 @@ export class Resident {
       },
     });
     if (!this.approval()) this.approval.set(a.permissions.get(p.request_id)!);
+    this.notifyApproval(p.title);
   }
+
   private allow(name: string, detail: string, patch?: string) {
     if (this.grants.has(name)) return Promise.resolve(true);
+    this.notifyApproval(name);
     return new Promise<boolean>((resolve) => {
       this.approval.set({
         title: name,
@@ -493,6 +840,7 @@ export class Resident {
       });
     });
   }
+
   private async continue(a: Flight, mid: string, calls: Call[]) {
     if (++a.round > 8) throw Error('Eight tool rounds reached');
     const results: Block[] = [];
@@ -515,13 +863,83 @@ export class Resident {
     this.append(message('tool', results));
     await this.stream(a);
   }
+
   private async execute(a: Flight, c: Call, update: (patch: Partial<Tool>) => void) {
     const workspace = this.spec().workspace_dir;
     const args = JSON.parse(c.input_json || '{}');
+
+    // Web tools work in Local (Node RPC) OR Cloud (Hub REST, even with 0 paired nodes!)
+    if (c.name === 'web_search') {
+      const query = args.query;
+      if (typeof query !== 'string' || !query.trim()) throw Error('Missing query');
+      if (this.w.mode() === 'Cloud') {
+        const res = await this.w.hub.api<{ results: WebSearchResult[] }>('web/search', 'POST', {
+          query,
+          max_results: 6,
+        });
+        return JSON.stringify(res.results);
+      }
+      const r = await this.request({ op: 'local.web_search', query, max_results: 6 });
+      if (r.op === 'local.web_search_results') return JSON.stringify(r.results);
+      throw Error('Web search failed');
+    }
+    if (c.name === 'fetch_url') {
+      const url = args.url;
+      if (typeof url !== 'string' || !url.trim()) throw Error('Missing url');
+      if (this.w.mode() === 'Cloud') {
+        const page = await this.w.hub.api<{
+          url: string;
+          title: string | null;
+          content: string;
+          truncated: boolean;
+        }>('web/fetch', 'POST', { url });
+        return (page.title ? `# ${page.title}\n` : '') + page.content;
+      }
+      const r = await this.request({ op: 'local.web_fetch', url });
+      if (r.op === 'local.web_fetched')
+        return (r.title ? `# ${r.title}\n` : '') + r.content;
+      throw Error('Web fetch failed');
+    }
+
+    // MCP tool routing
+    const mcp = a.mcpMap.get(c.name);
+    if (mcp) {
+      const r = await this.request({
+        op: 'local.mcp_tool_call',
+        server_id: mcp.server_id,
+        tool_name: mcp.tool_name,
+        arguments: args,
+      });
+      if (r.op === 'local.mcp_tool_result') {
+        if (r.is_error) throw Error(r.content);
+        return r.content;
+      }
+      throw Error('MCP tool call failed');
+    }
+
+    // Sub-agent delegation
+    if (c.name === 'delegate_subagent') {
+      const agent = args.agent,
+        prompt = args.prompt;
+      if (typeof agent !== 'string' || typeof prompt !== 'string' || !prompt.trim())
+        throw Error('Missing agent or prompt');
+      const r = await this.request({
+        op: 'subagent.spawn',
+        parent_session_id: null,
+        agent,
+        cwd: workspace,
+        prompt,
+        isolate_worktree: !!args.isolate_worktree,
+        worktree_name: null,
+      });
+      if (r.op !== 'subagent.spawned') throw Error('Sub-agent spawn failed');
+      const report = await this.w.studio.waitForSubagent(r.child_session_id);
+      return JSON.stringify(report);
+    }
+
     const path = args.path ?? '.';
     if (typeof path !== 'string') throw Error('Invalid path');
     const run = (op: string, extra: object = {}) => this.request({ op, workspace, ...extra });
-    // The Node can be awaiting its own high-risk approval even after UI consent.
     const job = async (payload: object) => {
       if (this.active !== a) throw Error('Stopped');
       a.job = uuid();
@@ -585,6 +1003,7 @@ export class Resident {
     }
     throw Error('Unexpected tool response');
   }
+
   stop() {
     const a = this.active;
     if (!a) return;
@@ -606,9 +1025,11 @@ export class Resident {
     if (b.backend === 'acp') this.resetSession();
     this.abort('Stopped');
   }
+
   private failed(a: Flight, e: unknown) {
     if (this.active === a) this.abort(String(e));
   }
+
   private abort(reason: string) {
     const a = this.active;
     if (!a) return;

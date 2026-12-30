@@ -547,7 +547,18 @@ models = ["claude-sonnet-4-5", "claude-opus-4-5"]
 - **验收标准 (DoD)**：`nsh run`（原生桌面端）与 `nsh package --target web`（挂载到 `negiko-hub` 多人访问）均能流畅使用类 Grok Bot 页面对话。
 
 ### Phase 5：GPU 终端渲染、多 CLI 工作区与全链路收官 (`negiko-term` GPU 层 + `StudioView.tsx`)
-- [ ] 在 `negiko-term` 中基于 `wgpu` + `glyphon` 实现网格背景与等宽/CJK 字形图集渲染管线，并通过 `negiko-nshm` 注册为 NSH `GpuView` 组件。
-- [ ] 在 `TerminalPane.tsx` 中叠放 1×1 透明光标跟随输入框，调通中英文 IME 候选框定位、键盘快捷键转义与鼠标网格选词复制。
-- [ ] 完成 `AcpAgentPane.tsx`（内联 Diff 渲染 + 权限审批按钮）、左侧三态聚焦栏与分屏容器 `StudioView.tsx`，并接通 `BotView` 的「一键派发到本地 CLI 工作区」闭环。
-- **验收标准 (DoD)**：在外部浏览器打开多人网页，先用共享 API 在 Grok Bot 页敲定改代码方案，一键派发给家里电脑在线的 `negikod` 驱动本地 CLI 修改代码，在网页上审阅 Diff 点同意落盘，并在旁边的 120FPS GPU 终端分屏里跑过测试、一键唤起本机 IDE。
+- [x] 在 `negiko-term` 中基于 `wgpu` + `glyphon` 实现网格背景与等宽/CJK 字形图集渲染管线，并通过 `negiko-nshm` 注册为 NSH `GpuView` 组件。
+- [x] 在 `TerminalPane.tsx` 中叠放 1×1 透明光标跟随输入框，调通中英文 IME 候选框定位、键盘快捷键转义与鼠标网格选词复制。
+- [x] 完成 `AcpAgentPane.tsx`（内联 Diff 渲染 + 权限审批按钮）、左侧三态聚焦栏与分屏容器 `StudioView.tsx`，并接通 `BotView` 的「一键派发到本地 CLI 工作区」闭环。
+
+### v3 全功能对标演进 (Stages 1–3)
+- **Stage 1 — 双驱动 CLI 宿主 + 完整 ACP `0.9.5` + 持久化转录**：
+  - `negiko-node` 新增登录 Shell `PATH` 发现（含 `pi` 与 `agy` 预设）、`pi --mode rpc` 宿主（严格 LF JSONL、`get_state`/`set_model`/`set_thinking_level`/`get_commands`/`get_session_stats`、流式 `steer`/`follow_up`、`write`/`edit` Diff 快照、`extension_ui_request` 审批、`compact`、`--session` 恢复）以及完整 ACP `0.9.5` `terminal/*`、`modes`、`config_options`、`Plan`、`load_session`。
+  - 本地 `<config_dir>/studio_sessions/<id>.json` 与云端 `studio_sessions` 表实现多租户隔离的 Studio 会话全文转录存储与按需加载。
+- **Stage 2 — Git/Worktree 生命周期 + SSRF Web 工具 + 项目规则 + MCP 客户端 + 子代理编排 + 配额遥测**：
+  - 完整 Git Diff（含未跟踪文件合成 Diff 与 `-flag` 防注入）、Stage/Unstage、Commit、Branch/Checkout 以及 `.negiko/worktrees/<slug>` 并行隔离工作树生命周期（自动写入 `info/exclude`、脏树拦截、`merge --no-edit` 合并清理）与 SHA-256 防冲突文件 CRUD。
+  - `negiko-llm::WebClient` 提供严格 IP/DNS 固定与重定向逐跳校验的 `fetch_url`/`web_search`（Node RPC + Hub REST）；`sandbox` 自动安全读取 `AGENTS.md`/`CLAUDE.md`；`mcp.rs` 实现 Stdio/HTTP MCP JSON-RPC 2.0 工具发现/调用并透传到 ACP 会话；`orchestrator.rs` 实现 `subagent.spawn` -> `subagent.completed` 父子协同与工作树隔离；Hub 暴露 `GET /api/v1/account/usage` 实时配额遥测。
+- **Stage 3 — 桌面级前端全面重构 (`app/`)**：
+  - `AcpAgentPane` 集成模型/思考/模式/配置控制条、上下文进度与费用胶囊、折叠式 `Plan` 清单、`/` 命令补全、Pi 流式 `Steer`/`Queue`、`Sub-agent Report` 汇报卡及历史转录全文恢复与原位 `Resume`。
+  - Studio 新增右侧可折叠 `WorkspaceInspector`（内联文件树 + `Editor` 编辑保存、Git Diff/Stage/Commit/Worktrees、Recipes）、侧边栏右键 `ContextMenu`、`ToastStack` 后台提醒及工作树隔离/子代理派发。
+  - `BotView` 新增多话题切换、`◀ 1 / N ▶` 非破坏性分支切换、Web/规则/MCP/子代理工具开关、`SettingsModal` 集成 `Pi RPC` 驱动与 `MCP Servers` 配置探测，并在底栏展示实时配额与在线节点数。

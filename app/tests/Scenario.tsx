@@ -19,7 +19,29 @@ const dial: Dial = async (url) => {
     launches = 0;
   const sizes = new Map<string, string>();
   const agents = new Map(),
-    recipes = new Map();
+    recipes = new Map(),
+    mcps = new Map();
+  const files = new Map<string, string>([['/work/lib.rs', 'fn main() {}']]);
+  let stagedLib = false,
+    committed = false,
+    currentBranch = 'main';
+  const branchList = ['main'];
+  const worktreeList: {
+    path: string;
+    branch: string | null;
+    head: string;
+    is_main: boolean;
+    is_managed: boolean;
+  }[] = [{ path: '/work', branch: 'main', head: 'abc1234', is_main: true, is_managed: false }];
+  let piModel = 'claude-sonnet-4',
+    piThinking = 'medium',
+    piMode = 'code',
+    piCtx = 25,
+    piStreaming = false,
+    piSteered = '',
+    piQueued = '';
+  const piSession = uuid();
+  let lastResumedSession = '';
   const folders = new Map<string, string[]>([
     ['/work', ['projects']],
     ['/work/projects', ['app-a', 'app-ab']],
@@ -65,25 +87,214 @@ const dial: Dial = async (url) => {
       }
       const { id, payload: p, target_node_id: target } = JSON.parse(data);
       const reply = (payload: object) => emit(id, payload, 'n1');
-      const acp = (event: object) => reply({ op: 'acp.event', session_id: agent, event });
-      if (p.op.startsWith('acp.') || p.op.startsWith('pty.') || p.op.startsWith('local.')) {
+      const acp = (event: object, sid: string = agent) =>
+        reply({ op: 'acp.event', session_id: sid, event });
+      const emitPiState = () =>
+        acp(
+          {
+            kind: 'session_state',
+            state: {
+              driver: 'pi_rpc',
+              external_session_id: '/tmp/pi-session-1.jsonl',
+              current_model: piModel,
+              current_provider: piModel === 'gpt-5.4' ? 'openai' : 'anthropic',
+              available_models: [
+                { id: 'claude-sonnet-4', name: 'Claude Sonnet 4', provider: 'anthropic' },
+                { id: 'gpt-5.4', name: 'GPT-5.4', provider: 'openai' },
+              ],
+              thinking_level: piThinking,
+              available_thinking_levels: ['off', 'medium', 'high', 'xhigh'],
+              current_mode: piMode,
+              available_modes: [
+                { id: 'code', name: 'Code' },
+                { id: 'architect', name: 'Architect' },
+              ],
+              config_options: [],
+              slash_commands: [
+                { name: 'fix-tests', description: 'Fix failing tests' },
+                { name: 'compact', description: 'Compact context' },
+              ],
+              context_tokens: piCtx * 2000,
+              context_window: 200000,
+              context_percent: piCtx,
+              cost_usd: 0.04,
+            },
+          },
+          piSession,
+        );
+      if (
+        p.op.startsWith('acp.') ||
+        p.op.startsWith('pty.') ||
+        p.op.startsWith('local.') ||
+        p.op.startsWith('subagent.')
+      ) {
         if (target !== 'n1') throw Error('Missing target node');
         switch (p.op) {
           case 'local.config_get':
           case 'local.agent_upsert':
           case 'local.agent_remove':
           case 'local.recipe_upsert':
-          case 'local.recipe_remove': {
+          case 'local.recipe_remove':
+          case 'local.mcp_upsert':
+          case 'local.mcp_remove': {
             if (p.agent) agents.set(p.agent.id, p.agent);
             if (p.recipe) recipes.set(p.recipe.id, p.recipe);
+            if (p.server) mcps.set(p.server.id, p.server);
             if (p.agent_id) agents.delete(p.agent_id);
             if (p.recipe_id) recipes.delete(p.recipe_id);
+            if (p.server_id) mcps.delete(p.server_id);
             return reply({
               op: 'local.config_state',
               agents: [...agents.values()],
               recipes: [...recipes.values()],
               allowed_roots: ['/work'],
+              mcp_servers: [...mcps.values()],
             });
+          }
+          case 'local.mcp_tools_list':
+            return reply({
+              op: 'local.mcp_tools',
+              tools: [
+                {
+                  server_id: p.server_id || 'demo',
+                  name: 'ping',
+                  description: 'Ping MCP probe',
+                  input_schema: { type: 'object', properties: { text: { type: 'string' } } },
+                },
+              ],
+            });
+          case 'local.mcp_tool_call':
+            return reply({
+              op: 'local.mcp_tool_result',
+              content: `mcp:${p.server_id}:${p.tool_name}:${p.arguments?.text ?? 'ok'}`,
+              is_error: false,
+            });
+          case 'local.workspace_rules':
+            if (p.workspace === '/work/rules-bot') {
+              return reply({
+                op: 'local.workspace_rules_loaded',
+                files: ['AGENTS.md'],
+                combined_prompt: '# AGENTS.md\n\nFollow strict v3 rules.',
+              });
+            }
+            return reply({ op: 'local.workspace_rules_loaded', files: [], combined_prompt: '' });
+          case 'local.fs_save':
+            files.set(p.path, p.content);
+            return reply({ op: 'local.fs_saved', sha256: 'sha-' + p.content.length });
+          case 'local.fs_rename': {
+            const val = files.get(p.from_path) ?? '';
+            files.delete(p.from_path);
+            files.set(p.to_path, val);
+            return reply({ op: 'ack' });
+          }
+          case 'local.fs_delete':
+            files.delete(p.path);
+            return reply({ op: 'ack' });
+          case 'local.git_branches':
+            return reply({
+              op: 'local.git_branch_list',
+              current: currentBranch,
+              branches: [...branchList],
+              worktrees: [...worktreeList],
+            });
+          case 'local.git_diff':
+            return reply({
+              op: 'local.git_diff_preview',
+              path: p.path ?? null,
+              unified_diff: `--- a/${p.path || 'lib.rs'}\n+++ b/${p.path || 'lib.rs'}\n@@ -1 +1 @@\n-old line\n+new line\n`,
+              truncated: false,
+            });
+          case 'local.git_stage':
+            stagedLib = !!p.stage;
+            return reply({
+              op: 'local.git_state',
+              branch: currentBranch,
+              changes: committed
+                ? []
+                : [{ path: 'lib.rs', index_status: stagedLib ? 'M' : ' ', worktree_status: stagedLib ? ' ' : 'M' }],
+              worktrees: worktreeList.map((w) => w.path),
+            });
+          case 'local.git_commit':
+            committed = true;
+            stagedLib = false;
+            return reply({ op: 'local.git_committed', commit_hash: 'c0ffee1', summary: p.message });
+          case 'local.git_checkout':
+            if (p.create && !branchList.includes(p.branch)) branchList.push(p.branch);
+            currentBranch = p.branch;
+            return reply({
+              op: 'local.git_state',
+              branch: currentBranch,
+              changes: committed
+                ? []
+                : [{ path: 'lib.rs', index_status: stagedLib ? 'M' : ' ', worktree_status: stagedLib ? ' ' : 'M' }],
+              worktrees: worktreeList.map((w) => w.path),
+            });
+          case 'local.worktree_create': {
+            const slug = p.name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+            const wt = {
+              path: '/work/.negiko/worktrees/' + slug,
+              branch: 'negiko/' + slug,
+              head: 'abc1234',
+              is_main: false,
+              is_managed: true,
+            };
+            worktreeList.push(wt);
+            folders.set(wt.path, []);
+            return reply({ op: 'local.worktree_created', worktree: wt });
+          }
+          case 'local.worktree_merge': {
+            if (p.remove_after) {
+              const idx = worktreeList.findIndex((w) => w.path === p.worktree_path);
+              if (idx >= 0) worktreeList.splice(idx, 1);
+            }
+            return reply({ op: 'local.worktree_merged', commit_hash: 'mer9e42', removed: !!p.remove_after });
+          }
+          case 'local.worktree_remove': {
+            const idx = worktreeList.findIndex((w) => w.path === p.worktree_path);
+            if (idx >= 0) worktreeList.splice(idx, 1);
+            return reply({ op: 'ack' });
+          }
+          case 'subagent.spawn': {
+            const childId = uuid();
+            const wtPath = p.isolate_worktree
+              ? '/work/.negiko/worktrees/' + (p.worktree_name || 'sub')
+              : null;
+            const branch = p.isolate_worktree ? 'negiko/' + (p.worktree_name || 'sub') : null;
+            if (wtPath) {
+              worktreeList.push({ path: wtPath, branch, head: 'abc1234', is_main: false, is_managed: true });
+              folders.set(wtPath, []);
+            }
+            reply({
+              op: 'subagent.spawned',
+              child_session_id: childId,
+              driver: p.agent === 'pi' ? 'pi_rpc' : 'acp',
+              external_session_id: 'sub-ext-1',
+              cwd: wtPath ?? p.cwd,
+              worktree_path: wtPath,
+              branch,
+            });
+            setTimeout(() => {
+              acp({ kind: 'turn_started', turn_id: uuid(), provider_or_agent: p.agent }, childId);
+              acp({ kind: 'text_delta', text: 'Sub-agent finished: ' + p.prompt }, childId);
+              acp({ kind: 'turn_completed', stop_reason: 'end_turn' }, childId);
+              reply({
+                op: 'subagent.completed',
+                report: {
+                  child_session_id: childId,
+                  parent_session_id: p.parent_session_id ?? null,
+                  agent: p.agent,
+                  cwd: wtPath ?? p.cwd,
+                  worktree_path: wtPath,
+                  branch,
+                  status: 'end_turn',
+                  summary_text: 'Sub-agent finished: ' + p.prompt,
+                  changed_files: ['sub_result.rs'],
+                  usage: null,
+                  duration_ms: 120,
+                },
+              });
+            }, 25);
+            return;
           }
           case 'local.exec': {
             if (p.workspace !== '/work/main' || p.command !== 'pwd') throw Error('Unexpected command');
@@ -117,14 +328,45 @@ const dial: Dial = async (url) => {
             written = p.content;
             return reply({ op: 'ack' });
           case 'acp.close':
-            if (p.session_id !== agent) throw Error('Wrong ACP session');
+            if (p.session_id !== agent && p.session_id !== piSession) throw Error('Wrong ACP session');
             reply({ op: 'ack' });
             return reply({ op: 'acp.closed', session_id: p.session_id, reason: 'ACP closed' });
+          case 'acp.set_model':
+            piModel = p.model_id;
+            reply({ op: 'ack' });
+            return emitPiState();
+          case 'acp.set_thinking':
+            piThinking = p.level;
+            reply({ op: 'ack' });
+            return emitPiState();
+          case 'acp.set_mode':
+            piMode = p.mode_id;
+            reply({ op: 'ack' });
+            return emitPiState();
+          case 'acp.set_config':
+            reply({ op: 'ack' });
+            return emitPiState();
+          case 'acp.compact':
+            piCtx = 8;
+            reply({ op: 'ack' });
+            return emitPiState();
           case 'acp.spawn':
+            if (p.agent === 'pi') {
+              lastResumedSession = p.resume_session || '';
+              reply({
+                op: 'acp.spawned',
+                session_id: piSession,
+                driver: 'pi_rpc',
+                external_session_id: p.resume_session || '/tmp/pi-session-1.jsonl',
+              });
+              return emitPiState();
+            }
             if (
               p.agent !== 'codex' ||
-              !['/work', '/work/main', '/work/cli', '/work/projects/app-a', '/work/main/src'].includes(
-                p.cwd,
+              !(
+                ['/work', '/work/main', '/work/cli', '/work/projects/app-a', '/work/main/src'].includes(
+                  p.cwd,
+                ) || p.cwd.startsWith('/work/.negiko/worktrees/')
               )
             )
               throw Error('Wrong agent');
@@ -133,6 +375,51 @@ const dial: Dial = async (url) => {
             return reply({ op: 'acp.spawned', session_id: agent });
           case 'acp.prompt': {
             const prompt = p.blocks[0].text;
+            if (p.session_id === piSession) {
+              reply({ op: 'ack' });
+              if (p.delivery === 'steer') {
+                piSteered = prompt;
+                return;
+              }
+              if (p.delivery === 'follow_up') {
+                piQueued = prompt;
+                if (piStreaming) {
+                  piStreaming = false;
+                  acp(
+                    {
+                      kind: 'text_delta',
+                      text: `pi-complete steer=${piSteered} queue=${piQueued}`,
+                    },
+                    piSession,
+                  );
+                  return acp({ kind: 'turn_completed', stop_reason: 'end_turn' }, piSession);
+                }
+                return;
+              }
+              acp({ kind: 'turn_started', turn_id: uuid(), provider_or_agent: 'pi' }, piSession);
+              acp(
+                {
+                  kind: 'plan_updated',
+                  entries: [
+                    { content: 'Analyze code', priority: 'high', status: 'completed' },
+                    { content: 'Verify patch', priority: 'medium', status: 'in_progress' },
+                  ],
+                },
+                piSession,
+              );
+              if (prompt === 'stream-pi') {
+                piStreaming = true;
+                return acp({ kind: 'text_delta', text: 'pi-streaming ' }, piSession);
+              }
+              acp(
+                {
+                  kind: 'text_delta',
+                  text: `pi-reply:${prompt}:resumed=${lastResumedSession}:model=${piModel}:think=${piThinking}:mode=${piMode}`,
+                },
+                piSession,
+              );
+              return acp({ kind: 'turn_completed', stop_reason: 'end_turn' }, piSession);
+            }
             if (p.session_id !== agent || prompts.has(prompt))
               throw Error('Duplicate or misrouted prompt');
             prompts.add(prompt);
@@ -222,9 +509,12 @@ const dial: Dial = async (url) => {
             if (!folders.has(p.cwd) && p.cwd !== '/work/cli') throw Error('Wrong root');
             return reply({
               op: 'local.git_state',
-              branch: 'main',
-              changes: [{ path: 'lib.rs', index_status: ' ', worktree_status: 'M' }],
-              worktrees: ['/work', '/work2'],
+              branch: currentBranch,
+              changes: committed
+                ? []
+                : [{ path: 'lib.rs', index_status: stagedLib ? 'M' : ' ', worktree_status: stagedLib ? ' ' : 'M' }],
+              worktrees:
+                worktreeList.length > 1 ? worktreeList.map((w) => w.path) : ['/work', '/work2'],
             });
           case 'local.mkdir': {
             const slash = p.path.lastIndexOf('/');
@@ -239,12 +529,21 @@ const dial: Dial = async (url) => {
               op: 'local.fs_entries',
               entries: [
                 ...(folders.get(p.path) ?? []).map((name) => ({ name, is_dir: true })),
-                { name: 'lib.rs', is_dir: false, size_bytes: 12 },
+                ...[...files.keys()]
+                  .filter((k) => k.startsWith(p.path + '/') && !k.slice(p.path.length + 1).includes('/'))
+                  .map((k) => ({
+                    name: k.slice(p.path.length + 1),
+                    is_dir: false,
+                    size_bytes: files.get(k)!.length,
+                  })),
               ],
             });
-          case 'local.fs_read':
-            if (p.path !== '/work/lib.rs' || p.max_bytes > 65536) throw Error('Unbounded or wrong read');
-            return reply({ op: 'local.fs_content', content: 'fn main() {}', truncated: false });
+          case 'local.fs_read': {
+            const content = files.get(p.path);
+            if (content === undefined || p.max_bytes > 262144)
+              throw Error('Unbounded or wrong read');
+            return reply({ op: 'local.fs_content', content, truncated: false });
+          }
           case 'local.open_app':
             if (
               p.target === '/work/lib.rs' &&
@@ -284,7 +583,7 @@ const dial: Dial = async (url) => {
               os_info: 'macOS',
               online: true,
               security_mode: 'prompt_high_risk',
-              agents: ['claude', 'codex'],
+              agents: ['claude', 'codex', 'pi', 'agy'],
               allowed_roots: ['/work'],
               recipes: ['lint', 'watch'],
             },
@@ -329,8 +628,43 @@ const dial: Dial = async (url) => {
         event({ kind: 'text_delta', text: 'Received 4 attachments' });
         return event({ kind: 'turn_completed', stop_reason: 'end_turn' });
       }
+      if (instruction === 'web_and_mcp') {
+        if (last.role !== 'tool') {
+          if (!p.system_prompt?.includes('Follow strict v3 rules.'))
+            throw Error('Missing AGENTS.md project rules in system_prompt');
+          const toolNames = (p.tools ?? []).map((t: { name: string }) => t.name);
+          if (
+            !toolNames.includes('web_search') ||
+            !toolNames.includes('fetch_url') ||
+            !toolNames.includes('mcp__demo__ping')
+          )
+            throw Error('Missing web or MCP tools: ' + toolNames.join(','));
+          event({ kind: 'tool_call_started', call_id: 'w1', name: 'web_search' });
+          event({
+            kind: 'tool_call_args_delta',
+            call_id: 'w1',
+            args_chunk: JSON.stringify({ query: 'negiko' }),
+          });
+          event({ kind: 'tool_call_started', call_id: 'm1', name: 'mcp__demo__ping' });
+          event({
+            kind: 'tool_call_args_delta',
+            call_id: 'm1',
+            args_chunk: JSON.stringify({ text: 'v3' }),
+          });
+          return event({ kind: 'turn_completed', stop_reason: 'tool_calls' });
+        }
+        const resultsText = last.blocks.map((b: { content?: string }) => b.content ?? '').join(' | ');
+        event({ kind: 'text_delta', text: 'Web+MCP ok: ' + resultsText });
+        return event({ kind: 'turn_completed', stop_reason: 'end_turn' });
+      }
       if (last.blocks[0].text === 'write now') {
-        if (p.tools?.length !== 5 || p.system_prompt !== 'Workspace rules')
+        const names = (p.tools ?? []).map((t: { name: string }) => t.name);
+        if (
+          names.length < 5 ||
+          !names.includes('write_file') ||
+          !names.includes('delegate_subagent') ||
+          p.system_prompt !== 'Workspace rules'
+        )
           throw Error('Missing workspace tools or tuning');
         event({ kind: 'tool_call_started', call_id: 'write', name: 'write_file' });
         event({

@@ -6,15 +6,23 @@ import type { Workspace, Draft } from './workspace';
 import type { BinaryPacket } from './Transport';
 import {
   uuid,
+  type AgentDriver,
   type Block,
+  type CliSessionState,
   type Frame,
   type Mode,
   type Permission,
+  type PlanItem,
+  type PromptDelivery,
   type Diff,
   type AgentEvent,
   type GitState,
   type FileLocation,
   type FileEntry,
+  type SavedPermission,
+  type SavedStudioTurn,
+  type StudioSessionRecord,
+  type SubagentReport,
 } from './types';
 
 type Reply = Frame['payload'];
@@ -26,13 +34,17 @@ type Pending = {
   reject: (err: Error) => void;
 };
 export type Point = [number, number];
-export type Approval = Permission & { sending?: boolean; resolved?: string };
+export type Approval = Permission & { sending?: boolean; resolved?: string; chosenId?: string; decidedBy?: string };
 export type Status = 'Needs Input' | 'Running' | 'Idle';
+
 export class Turn {
   readonly data;
   readonly locations = signal<Record<string, FileLocation[]>>({});
   readonly diffs = signal<Diff[]>([]);
   readonly done = signal(false);
+  readonly savedPermissions = signal<SavedPermission[]>([]);
+  stopReason?: string | null;
+  startedAt = Date.now();
   constructor(
     readonly prompt: string,
     readonly agent: string,
@@ -40,9 +52,101 @@ export class Turn {
   ) {
     this.data = signal<Draft>({ model: agent, tools: {}, text: '', reason: '' });
   }
+  static fromSaved(t: SavedStudioTurn, agent: string): Turn {
+    const chips: FileChip[] = (t.attachments ?? []).map((a) => ({
+      name: a.name,
+      block: { type: 'text', text: '@file:' + a.name },
+    }));
+    const turn = new Turn(t.prompt, t.model || agent, chips);
+    const tools: Draft['tools'] = {};
+    const locs: Record<string, FileLocation[]> = {};
+    for (const item of t.tools ?? []) {
+      tools[item.call_id] = {
+        name: item.title || item.name,
+        status: item.status,
+        preview: item.output_preview ?? undefined,
+      };
+      if (item.locations?.length) locs[item.call_id] = item.locations;
+    }
+    turn.data.set({
+      model: t.model || agent,
+      reason: t.thinking || '',
+      text: t.text || '',
+      tools,
+      usage: t.usage ?? undefined,
+      duration: t.duration_ms ?? undefined,
+    });
+    turn.locations.set(locs);
+    turn.diffs.set(
+      (t.diffs ?? []).map((d) => ({
+        kind: 'diff_generated',
+        call_id: d.call_id,
+        path: d.path,
+        unified_diff: d.unified_diff,
+      })),
+    );
+    turn.savedPermissions.set(t.permissions ?? []);
+    turn.stopReason = t.stop_reason ?? null;
+    turn.done.set(true);
+    return turn;
+  }
+  toSaved(state: CliSessionState | null, panePermissions: Approval[]): SavedStudioTurn {
+    const d = this.data();
+    const locs = this.locations();
+    const tools = Object.entries(d.tools).map(([call_id, t]) => ({
+      call_id,
+      name: t.name,
+      title: t.name,
+      status: ['pending', 'running', 'completed', 'failed', 'rejected'].includes(t.status)
+        ? t.status
+        : 'completed',
+      output_preview: t.preview?.slice(0, 4096) ?? null,
+      locations: locs[call_id] ?? [],
+    }));
+    const diffs = this.diffs().map((diff) => ({
+      call_id: diff.call_id,
+      path: diff.path,
+      unified_diff: diff.unified_diff,
+    }));
+    const permissions: SavedPermission[] = this.savedPermissions().length
+      ? this.savedPermissions()
+      : panePermissions
+          .filter((q) => q.resolved)
+          .map((q) => ({
+            request_id: q.request_id,
+            title: q.title,
+            detail: q.detail || null,
+            chosen_option_id: q.chosenId ?? q.resolved ?? '',
+            decided_by: q.decidedBy ?? 'operator',
+          }));
+    return {
+      prompt: this.prompt,
+      attachments: this.attachments.map((f) => ({
+        name: f.name,
+        mime_type: f.block.type === 'image' ? f.block.mime_type : 'text/plain',
+        size_bytes: null,
+      })),
+      thinking: d.reason,
+      text: d.text,
+      tools,
+      diffs,
+      permissions,
+      usage: d.usage ?? null,
+      stop_reason: this.stopReason ?? (this.done() ? 'end_turn' : null),
+      model: state?.current_model ?? d.model ?? null,
+      cost_usd: state?.cost_usd ?? null,
+      context_tokens: state?.context_tokens ?? null,
+      context_window: state?.context_window ?? null,
+      duration_ms: d.duration ?? null,
+    };
+  }
 }
+
 export class Pane {
   readonly mode: Mode;
+  /** Live backend session UUID (equals `id` initially; updated in place when resumed). */
+  sessionId: string;
+  readonly historical = signal(false);
   readonly closed = signal('');
   readonly running = signal(false);
   readonly turns = signal<Turn[]>([]);
@@ -56,6 +160,14 @@ export class Pane {
   readonly parentId?: string;
   readonly recipeId?: string;
   readonly closing = signal(false);
+  readonly driver = signal<AgentDriver | null>(null);
+  readonly externalSessionId = signal<string | null>(null);
+  readonly worktreePath = signal<string | null>(null);
+  readonly sessionState = signal<CliSessionState | null>(null);
+  readonly plan = signal<PlanItem[]>([]);
+  readonly subagentReports = signal<SubagentReport[]>([]);
+  readonly loadingTranscript = signal(false);
+  transcriptLoaded = false;
   changed?: () => void;
   readonly recipe = signal('');
   readonly git = signal<GitState | null>(null);
@@ -84,8 +196,9 @@ export class Pane {
     readonly name: string,
     readonly kind: 'acp' | 'pty',
     info: Partial<SessionInfo> = {},
-    readonly historical = false,
+    historical = false,
   ) {
+    this.sessionId = id;
     this.mode = node === 'local' ? 'Local' : 'Cloud';
     this.createdAt = info.createdAt ?? Date.now();
     this.updatedAt = signal(info.updatedAt ?? this.createdAt);
@@ -93,7 +206,12 @@ export class Pane {
     this.renamed = !!info.renamed;
     this.parentId = info.parentId;
     this.recipeId = info.recipeId;
-    if (historical) this.closed.set('History');
+    this.driver.set(info.driver ?? null);
+    this.externalSessionId.set(info.externalSessionId ?? null);
+    this.worktreePath.set(info.worktreePath ?? null);
+    this.historical.set(historical);
+    this.transcriptLoaded = !historical;
+    if (historical) this.closed.set(info.closedReason || 'History');
     else if (kind === 'pty') this.grid = new TerminalBuffer(24, 80);
   }
   record(): SessionInfo {
@@ -101,15 +219,50 @@ export class Pane {
       id: this.id,
       node: this.node,
       cwd: this.cwd,
+      worktreePath: this.worktreePath(),
       name: this.name,
       kind: this.kind,
+      driver: this.driver(),
+      externalSessionId: this.externalSessionId(),
       parentId: this.parentId,
       recipeId: this.recipeId,
       createdAt: this.createdAt,
       updatedAt: this.updatedAt(),
       title: this.title(),
       renamed: this.renamed,
+      closedReason: this.closed() || null,
     };
+  }
+  toStudioRecord(): StudioSessionRecord {
+    const state = this.sessionState();
+    const perms = this.permissions();
+    return {
+      id: this.id,
+      node_id: this.node,
+      cwd: this.cwd,
+      worktree_path: this.worktreePath(),
+      agent_or_program: this.name,
+      kind: this.kind,
+      driver: this.driver(),
+      external_session_id: this.externalSessionId(),
+      parent_id: this.parentId ?? null,
+      recipe_id: this.recipeId ?? null,
+      title: this.title(),
+      renamed: this.renamed,
+      created_at_ms: this.createdAt,
+      updated_at_ms: this.updatedAt(),
+      closed_reason: this.closed() || null,
+      turns: this.kind === 'acp' ? this.turns().map((t) => t.toSaved(state, perms)) : [],
+    };
+  }
+  hydrateFromRecord(rec: StudioSessionRecord) {
+    if (rec.driver) this.driver.set(rec.driver);
+    if (rec.external_session_id) this.externalSessionId.set(rec.external_session_id);
+    if (rec.worktree_path) this.worktreePath.set(rec.worktree_path);
+    if (rec.turns?.length && !this.turns().length) {
+      this.turns.set(rec.turns.map((t) => Turn.fromSaved(t, this.name)));
+    }
+    this.transcriptLoaded = true;
   }
   touch() {
     this.updatedAt.set(Date.now());
@@ -163,6 +316,8 @@ export class Studio {
   private scopes = new Map<Mode, string>();
   private saves = Promise.resolve();
   private timers = new Map<Mode, number>();
+  private recordTimers = new Map<string, number>();
+  private subagentWaiters = new Map<string, (report: SubagentReport) => void>();
   private tab = 0;
   get projects() {
     const list = new Map<string, Project>();
@@ -199,37 +354,147 @@ export class Studio {
     this.scopes.set(mode, key);
     await this.saves;
     const raw = await Storage.getItem(key);
-    if (!raw || this.scopes.get(mode) !== key) return;
-    try {
-      const data: SavedStudio = JSON.parse(raw);
-      const belongs = (node: string) =>
-        typeof node === 'string' && !!node && (node === 'local') === (mode === 'Local');
-      const restored: Pane[] = [];
-      const seen = new Set(this.panes().map((p) => p.id));
-      for (const r of data.sessions) {
-        if (
-          !belongs(r.node) ||
-          seen.has(r.id) ||
-          !r.id ||
-          typeof r.cwd !== 'string' ||
-          typeof r.name !== 'string' ||
-          !Number.isFinite(r.updatedAt) ||
-          !['pty', 'acp'].includes(r.kind)
-        )
-          continue;
-        seen.add(r.id);
-        if (r.kind === 'pty' && typeof r.title === 'string' && /^Tab [0-9]{1,6}$/.test(r.title))
-          this.tab = Math.max(this.tab, Number(r.title.slice(4)));
-        restored.push(new Pane(r.id, r.node, r.cwd, r.name, r.kind, r, true));
+    if (this.scopes.get(mode) !== key) return;
+    const belongs = (node: string) =>
+      typeof node === 'string' && !!node && (node === 'local') === (mode === 'Local');
+    if (raw) {
+      try {
+        const data: SavedStudio = JSON.parse(raw);
+        const restored: Pane[] = [];
+        const seen = new Set(this.panes().map((p) => p.id));
+        for (const r of data.sessions) {
+          if (
+            !belongs(r.node) ||
+            seen.has(r.id) ||
+            !r.id ||
+            typeof r.cwd !== 'string' ||
+            typeof r.name !== 'string' ||
+            !Number.isFinite(r.updatedAt) ||
+            !['pty', 'acp'].includes(r.kind)
+          )
+            continue;
+          seen.add(r.id);
+          if (r.kind === 'pty' && typeof r.title === 'string' && /^Tab [0-9]{1,6}$/.test(r.title))
+            this.tab = Math.max(this.tab, Number(r.title.slice(4)));
+          restored.push(new Pane(r.id, r.node, r.cwd, r.name, r.kind, r, true));
+        }
+        const pins = data.pins.filter((p) => belongs(p.node) && typeof p.path === 'string');
+        this.pins.update((list) => [...list, ...pins]);
+        this.panes.update((list) => [...list, ...restored]);
+      } catch {
+        this.fail('Unreadable Studio history');
       }
-      const pins = data.pins.filter((p) => belongs(p.node) && typeof p.path === 'string');
-      this.pins.update((list) => [...list, ...pins]);
-      this.panes.update((list) => [...list, ...restored]);
+    }
+    if (mode === 'Cloud') void this.syncBackendSessions('Cloud');
+  }
+  private async syncBackendSessions(mode: Mode) {
+    if (!this.scopes.has(mode)) return;
+    try {
+      let records: StudioSessionRecord[] = [];
+      if (mode === 'Local') {
+        if (!this.online().includes('local')) return;
+        const r = await this.request('local', { op: 'local.studio_sessions_list' });
+        if (r.op === 'local.studio_sessions') records = r.sessions;
+      } else {
+        records = await this.w.hub.api<StudioSessionRecord[]>('studio/sessions');
+      }
+      if (!this.scopes.has(mode) || !Array.isArray(records)) return;
+      const existing = new Map(this.panes().map((p) => [p.id, p]));
+      const added: Pane[] = [];
+      for (const rec of records) {
+        if (!rec.id || (rec.node_id === 'local') !== (mode === 'Local')) continue;
+        const cur = existing.get(rec.id);
+        if (cur) {
+          if (rec.driver && !cur.driver()) cur.driver.set(rec.driver);
+          if (rec.external_session_id && !cur.externalSessionId())
+            cur.externalSessionId.set(rec.external_session_id);
+          if (rec.worktree_path && !cur.worktreePath()) cur.worktreePath.set(rec.worktree_path);
+          if (rec.turns?.length) cur.hydrateFromRecord(rec);
+          continue;
+        }
+        const pane = new Pane(
+          rec.id,
+          rec.node_id,
+          rec.cwd,
+          rec.agent_or_program,
+          rec.kind,
+          {
+            title: rec.title,
+            renamed: rec.renamed,
+            createdAt: rec.created_at_ms,
+            updatedAt: rec.updated_at_ms,
+            parentId: rec.parent_id ?? undefined,
+            recipeId: rec.recipe_id ?? undefined,
+            driver: rec.driver ?? null,
+            externalSessionId: rec.external_session_id ?? null,
+            worktreePath: rec.worktree_path ?? null,
+            closedReason: rec.closed_reason ?? 'History',
+          },
+          true,
+        );
+        if (rec.turns?.length) pane.hydrateFromRecord(rec);
+        added.push(pane);
+      }
+      if (added.length) this.panes.update((list) => [...list, ...added]);
     } catch {
-      this.fail('Unreadable Studio history');
+      /* Studio transcript backend is optional in older servers or mock fixtures. */
     }
   }
-  // Only metadata leaves memory. Terminal bytes, agent turns, attachments and grants are never replayed.
+  async loadTranscript(p: Pane) {
+    if (p.transcriptLoaded || p.loadingTranscript() || p.kind !== 'acp') return;
+    p.loadingTranscript.set(true);
+    try {
+      let rec: StudioSessionRecord | null = null;
+      if (p.mode === 'Local') {
+        if (!this.online().includes('local')) return;
+        const r = await this.request('local', { op: 'local.studio_session_get', id: p.id });
+        if (r.op === 'local.studio_session') rec = r.session;
+      } else {
+        rec = await this.w.hub.api<StudioSessionRecord>(
+          'studio/sessions/' + encodeURIComponent(p.id),
+        );
+      }
+      if (rec) p.hydrateFromRecord(rec);
+      else p.transcriptLoaded = true;
+    } catch {
+      p.transcriptLoaded = true;
+    } finally {
+      p.loadingTranscript.set(false);
+    }
+  }
+  private persistRecord(p: Pane) {
+    if (!this.scopes.has(p.mode)) return;
+    clearTimeout(this.recordTimers.get(p.id));
+    this.recordTimers.delete(p.id);
+    const session = p.toStudioRecord();
+    if (p.mode === 'Local') {
+      if (!this.online().includes('local')) return;
+      void this.request('local', { op: 'local.studio_session_upsert', session }).catch(() => {});
+    } else if (this.w.account()) {
+      void this.w.hub.api('studio/sessions', 'POST', session).catch(() => {});
+    }
+  }
+  private scheduleRecord(p: Pane) {
+    if (!this.recordTimers.has(p.id)) {
+      this.recordTimers.set(
+        p.id,
+        setTimeout(() => this.persistRecord(p), 600),
+      );
+    }
+  }
+  private deleteRecord(p: Pane) {
+    clearTimeout(this.recordTimers.get(p.id));
+    this.recordTimers.delete(p.id);
+    if (p.mode === 'Local') {
+      if (this.online().includes('local'))
+        void this.request('local', { op: 'local.studio_session_delete', id: p.id }).catch(() => {});
+    } else if (this.w.account()) {
+      void this.w.hub
+        .api('studio/sessions/' + encodeURIComponent(p.id), 'DELETE')
+        .catch(() => {});
+    }
+  }
+  // Storage keeps only lightweight metadata & pins (never attachment payloads).
   private save(mode: Mode) {
     const key = this.scopes.get(mode);
     if (!key) return;
@@ -295,6 +560,7 @@ export class Studio {
     }
     this.focused.set(p);
     this.selectedNode.set(p.node);
+    if (p.historical() && p.kind === 'acp' && !p.transcriptLoaded) void this.loadTranscript(p);
   }
   arrange(n: 1 | 2 | 4) {
     this.layout.set(n);
@@ -306,13 +572,19 @@ export class Studio {
   }
   private add(p: Pane) {
     p.changed = () => {
-      if (p.closed()) this.save(p.mode);
-      else this.schedule(p.mode);
+      if (p.closed()) {
+        this.save(p.mode);
+        this.persistRecord(p);
+      } else {
+        this.schedule(p.mode);
+        if (p.kind === 'acp') this.scheduleRecord(p);
+      }
     };
     this.panes.update((list) => [...list, p]);
     const project = this.filter();
     if (project && (p.node !== project.node || !inside(project.path, p.cwd))) this.select(null);
     this.save(p.mode);
+    this.persistRecord(p);
     this.focus(p);
     this.refreshGit(p);
     return p;
@@ -323,6 +595,7 @@ export class Studio {
     p.title.set(title.trim().slice(0, 96));
     p.updatedAt.set(Date.now());
     this.save(p.mode);
+    this.persistRecord(p);
   }
   private discard(p: Pane) {
     this.panes.update((list) => list.filter((item) => item !== p));
@@ -369,6 +642,9 @@ export class Studio {
     const old = this.online();
     this.online.set([...old.filter((id) => (id === 'local') !== (mode === 'Local')), ...ids]);
     for (const id of ids) if (!old.includes(id)) this.probe(id);
+    if (mode === 'Local' && ids.includes('local') && !old.includes('local')) {
+      void this.syncBackendSessions('Local');
+    }
     for (const [id, pane] of this.snapshotIds)
       if (pane.mode === mode && !ids.includes(pane.node)) this.snapshotIds.delete(id);
     for (const p of this.panes())
@@ -391,6 +667,11 @@ export class Studio {
       });
     });
   }
+  waitForSubagent(childSessionId: string): Promise<SubagentReport> {
+    return new Promise((resolve) => {
+      this.subagentWaiters.set(childSessionId, resolve);
+    });
+  }
   receive(mode: Mode, frame: Frame) {
     const p = frame.payload;
     if (p.op === 'node.presence') {
@@ -398,6 +679,7 @@ export class Studio {
         mode,
         p.nodes.filter((n) => n.online).map((n) => n.node_id),
       );
+      if (mode === 'Cloud') void this.w.refreshUsage();
       return;
     }
     const reply = this.pending.get(frame.id);
@@ -414,7 +696,9 @@ export class Studio {
       reply &&
       reply.mode === mode &&
       (node === reply.node || (!node && p.op === 'error')) &&
-      !['acp.event', 'acp.closed', 'pty.closed', 'local.recipe_finished'].includes(p.op)
+      !['acp.event', 'acp.closed', 'pty.closed', 'local.recipe_finished', 'subagent.completed'].includes(
+        p.op,
+      )
     ) {
       clearTimeout(reply.timer);
       this.pending.delete(frame.id);
@@ -430,9 +714,45 @@ export class Studio {
       this.refreshGit(owner);
       return;
     }
+    if (p.op === 'subagent.completed') {
+      const report = p.report;
+      const waiter = this.subagentWaiters.get(report.child_session_id);
+      if (waiter) {
+        this.subagentWaiters.delete(report.child_session_id);
+        waiter(report);
+      }
+      const parent = report.parent_session_id
+        ? this.panes().find(
+            (item) => item.id === report.parent_session_id || item.sessionId === report.parent_session_id,
+          )
+        : undefined;
+      if (parent) {
+        parent.subagentReports.update((list) => [...list, report]);
+        this.refreshGit(parent);
+      }
+      const child = this.panes().find((item) => item.sessionId === report.child_session_id);
+      if (child) {
+        child.subagentReports.update((list) => [...list, report]);
+        this.refreshGit(child);
+      }
+      this.w.pushToast({
+        title: `Sub-agent ${report.agent} ${report.status}`,
+        detail:
+          report.summary_text.slice(0, 80) ||
+          (report.changed_files.length ? `${report.changed_files.length} changed files` : report.cwd),
+        tone: report.status === 'error' ? 'warning' : 'success',
+        actionLabel: parent ? 'Inspect' : child ? 'Open' : undefined,
+        onAction: () => {
+          this.w.view.set('Studio');
+          if (parent) this.focus(parent);
+          else if (child) this.focus(child);
+        },
+      });
+      return;
+    }
     if (p.op !== 'acp.event' && p.op !== 'acp.closed' && p.op !== 'pty.closed') return;
     const pane = this.panes().find(
-      (item) => item.mode === mode && item.node === node && item.id === p.session_id,
+      (item) => item.mode === mode && item.node === node && item.sessionId === p.session_id,
     );
     if (!pane || pane.closed()) return;
     if (p.op === 'acp.event') this.agentEvent(pane, p.event);
@@ -446,6 +766,7 @@ export class Studio {
     name: string,
     brief?: string,
     parentId?: string,
+    opts?: { isolateWorktree?: boolean; worktreeName?: string },
   ) {
     if (this.launching()) throw Error('A session is already starting');
     const target = this.w.nodes.find((n) => n.node_id === node);
@@ -456,17 +777,39 @@ export class Studio {
       throw Error('Select an online machine and allowed workspace');
     this.launching.set(true);
     try {
+      let launchCwd = cwd;
+      let worktreePath: string | null = null;
+      if (opts?.isolateWorktree) {
+        const wtName =
+          opts.worktreeName?.trim() ||
+          `${name || kind}-${Math.random().toString(36).slice(2, 6)}`;
+        const wtReply = await this.request(node, {
+          op: 'local.worktree_create',
+          cwd,
+          name: wtName,
+          base_ref: null,
+        });
+        if (wtReply.op !== 'local.worktree_created') throw Error('Failed to create worktree');
+        launchCwd = wtReply.worktree.path;
+        worktreePath = wtReply.worktree.path;
+      }
       const reply = await this.request(
         node,
         kind === 'acp'
-          ? { op: 'acp.spawn', cwd, agent: name }
-          : { op: 'pty.open', cwd, program: name.trim() || null, args: [], rows: 24, cols: 80 },
+          ? { op: 'acp.spawn', cwd: launchCwd, agent: name }
+          : { op: 'pty.open', cwd: launchCwd, program: name.trim() || null, args: [], rows: 24, cols: 80 },
       );
       if (reply.op !== (kind === 'acp' ? 'acp.spawned' : 'pty.opened'))
         throw Error('Unexpected launch response');
       const title = kind === 'pty' ? 'Tab ' + ++this.tab : name;
       const pane = this.add(
-        new Pane(reply.session_id, node, cwd, name.trim() || 'Terminal', kind, { title, parentId }),
+        new Pane(reply.session_id, node, launchCwd, name.trim() || 'Terminal', kind, {
+          title,
+          parentId,
+          worktreePath,
+          driver: reply.op === 'acp.spawned' ? (reply.driver ?? 'acp') : null,
+          externalSessionId: reply.op === 'acp.spawned' ? (reply.external_session_id ?? null) : null,
+        }),
       );
       if (kind === 'pty') this.snapshot(pane);
       else if (brief) await this.prompt(pane, brief);
@@ -474,15 +817,110 @@ export class Studio {
       this.launching.set(false);
     }
   }
-  async prompt(p: Pane, input: string | Block[]) {
+  async spawnSubagent(
+    parent: Pane | undefined,
+    node: string,
+    cwd: string,
+    agent: string,
+    prompt: string,
+    isolateWorktree: boolean,
+    worktreeName?: string,
+  ) {
+    if (this.launching()) throw Error('A session is already starting');
+    this.launching.set(true);
+    try {
+      const reply = await this.request(node, {
+        op: 'subagent.spawn',
+        parent_session_id: parent?.id ?? null,
+        agent,
+        cwd,
+        prompt,
+        isolate_worktree: isolateWorktree,
+        worktree_name: worktreeName?.trim() || null,
+      });
+      if (reply.op !== 'subagent.spawned') throw Error('Unexpected subagent response');
+      const title = prompt.trim().split('\n')[0].slice(0, 64) || agent;
+      const pane = this.add(
+        new Pane(reply.child_session_id, node, reply.cwd, agent, 'acp', {
+          title,
+          parentId: parent?.id,
+          worktreePath: reply.worktree_path ?? null,
+          driver: reply.driver ?? 'acp',
+          externalSessionId: reply.external_session_id ?? null,
+        }),
+      );
+      const turn = new Turn(prompt, agent);
+      pane.turns.set([turn]);
+      pane.running.set(true);
+      this.persistRecord(pane);
+      return pane;
+    } finally {
+      this.launching.set(false);
+    }
+  }
+  async resume(p: Pane, initialPrompt?: string | Block[]) {
+    if (p.kind !== 'acp' || !p.closed()) return;
+    if (this.launching()) throw Error('A session is already starting');
+    this.launching.set(true);
+    try {
+      await this.loadTranscript(p);
+      const resumeSession = p.externalSessionId() ?? undefined;
+      const reply = await this.request(p.node, {
+        op: 'acp.spawn',
+        cwd: p.cwd,
+        agent: p.name,
+        ...(resumeSession ? { resume_session: resumeSession } : {}),
+      });
+      if (reply.op !== 'acp.spawned') throw Error('Resume failed');
+      p.sessionId = reply.session_id;
+      p.driver.set(reply.driver ?? p.driver() ?? 'acp');
+      if (reply.external_session_id) p.externalSessionId.set(reply.external_session_id);
+      p.historical.set(false);
+      p.closed.set('');
+      p.touch();
+      this.save(p.mode);
+      this.persistRecord(p);
+      this.refreshGit(p);
+    } finally {
+      this.launching.set(false);
+    }
+    if (initialPrompt) await this.prompt(p, initialPrompt);
+  }
+  async prompt(p: Pane, input: string | Block[], delivery: PromptDelivery = 'immediate') {
     const blocks: Block[] = typeof input === 'string' ? [{ type: 'text', text: input }] : input;
-    if (!blocks.length || p.running() || p.closed()) return;
+    if (!blocks.length) return;
+    if (p.closed()) {
+      if (p.kind === 'acp' && p.externalSessionId()) {
+        await this.resume(p, blocks);
+      }
+      return;
+    }
+    if (p.running() && delivery === 'immediate') return;
     const text = blocks
       .map((b) => (b.type === 'text' && !b.text.startsWith('@file:') ? b.text : ''))
       .filter(Boolean)
       .join('\n');
     const attachments = p.attachments();
     if (!text.trim() && !attachments.length && !blocks.some((b) => b.type === 'image')) return;
+
+    if (p.running() && delivery !== 'immediate') {
+      p.attachments.set([]);
+      p.input.set('');
+      try {
+        await this.request(p.node, {
+          op: 'acp.prompt',
+          session_id: p.sessionId,
+          blocks,
+          delivery,
+        });
+      } catch (e) {
+        p.input.set(text);
+        p.attachments.set(attachments);
+        throw e;
+      }
+      return;
+    }
+
     if (!p.renamed && !p.turns().length)
       p.title.set(
         (
@@ -504,7 +942,7 @@ export class Studio {
     try {
       await this.request(p.node, {
         op: 'acp.prompt',
-        session_id: p.id,
+        session_id: p.sessionId,
         blocks,
       });
     } catch (e) {
@@ -517,8 +955,41 @@ export class Studio {
       throw e;
     }
   }
+  setMode(p: Pane, mode_id: string) {
+    void this.request(p.node, { op: 'acp.set_mode', session_id: p.sessionId, mode_id }).catch(
+      this.fail,
+    );
+  }
+  setModel(p: Pane, model_id: string, provider?: string | null) {
+    void this.request(p.node, {
+      op: 'acp.set_model',
+      session_id: p.sessionId,
+      model_id,
+      provider: provider ?? null,
+    }).catch(this.fail);
+  }
+  setThinking(p: Pane, level: string) {
+    void this.request(p.node, { op: 'acp.set_thinking', session_id: p.sessionId, level }).catch(
+      this.fail,
+    );
+  }
+  setConfig(p: Pane, option_id: string, value_id: string) {
+    void this.request(p.node, {
+      op: 'acp.set_config',
+      session_id: p.sessionId,
+      option_id,
+      value_id,
+    }).catch(this.fail);
+  }
+  compact(p: Pane, instructions?: string) {
+    void this.request(p.node, {
+      op: 'acp.compact',
+      session_id: p.sessionId,
+      instructions: instructions?.trim() || null,
+    }).catch(this.fail);
+  }
   cancel(p: Pane) {
-    void this.request(p.node, { op: 'acp.cancel', session_id: p.id }).catch(this.fail);
+    void this.request(p.node, { op: 'acp.cancel', session_id: p.sessionId }).catch(this.fail);
   }
   duplicate(p: Pane) {
     void this.launch(
@@ -533,20 +1004,23 @@ export class Studio {
   reopen(p: Pane) {
     if (p.recipeId) this.recipe(p, p.recipeId, p.parentId);
     else if (p.kind === 'pty') this.duplicate(p);
+    else if (p.externalSessionId()) void this.resume(p).catch(this.fail);
     else void this.launch('acp', p.node, p.cwd, p.name, undefined, p.parentId).catch(this.fail);
   }
   end(p: Pane) {
     if (p.closed()) {
       this.discard(p);
       this.save(p.mode);
+      this.deleteRecord(p);
       return;
     }
     if (p.closing()) return;
     p.closing.set(true);
-    void this.request(p.node, { op: p.kind === 'pty' ? 'pty.close' : 'acp.close', session_id: p.id })
+    void this.request(p.node, {
+      op: p.kind === 'pty' ? 'pty.close' : 'acp.close',
+      session_id: p.sessionId,
+    })
       .then(() => {
-        // The normal lifecycle frame carries the real exit status. A peer may
-        // acknowledge closure but disconnect before that frame reaches us.
         setTimeout(() => {
           if (!p.closed() && this.panes().includes(p)) p.finish('Closed');
         }, 1500);
@@ -565,7 +1039,7 @@ export class Studio {
     update(true);
     void this.request(p.node, {
       op: 'acp.decide',
-      session_id: p.id,
+      session_id: p.sessionId,
       request_id: request.request_id,
       chosen_option_id: option,
     }).catch((e) => {
@@ -575,10 +1049,34 @@ export class Studio {
   }
   private agentEvent(p: Pane, e: AgentEvent) {
     p.touch();
-    if (e.kind === 'session_state' || e.kind === 'plan_updated') return;
+    if (e.kind === 'session_state') {
+      p.sessionState.set(e.state);
+      p.driver.set(e.state.driver);
+      if (e.state.external_session_id) p.externalSessionId.set(e.state.external_session_id);
+      this.schedule(p.mode);
+      this.scheduleRecord(p);
+      return;
+    }
+    if (e.kind === 'plan_updated') {
+      p.plan.set(e.entries);
+      return;
+    }
     if (e.kind === 'permission_required') {
-      if (e.session_id === p.id && !p.permissions().some((r) => r.request_id === e.request_id))
+      if (e.session_id === p.sessionId && !p.permissions().some((r) => r.request_id === e.request_id)) {
         p.permissions.update((list) => [...list, e]);
+        if (this.focused() !== p || this.w.view() !== 'Studio') {
+          this.w.pushToast({
+            title: `${p.title()} needs approval`,
+            detail: e.title,
+            tone: 'warning',
+            actionLabel: 'Review',
+            onAction: () => {
+              this.w.view.set('Studio');
+              this.focus(p);
+            },
+          });
+        }
+      }
       return;
     }
     if (e.kind === 'permission_resolved') {
@@ -588,6 +1086,8 @@ export class Studio {
             ? {
                 ...r,
                 sending: false,
+                chosenId: e.chosen_option_id,
+                decidedBy: e.decided_by,
                 resolved:
                   (r.options.find((o) => o.id === e.chosen_option_id)?.label ?? e.chosen_option_id) +
                   ' · ' +
@@ -596,6 +1096,7 @@ export class Studio {
             : r,
         ),
       );
+      this.scheduleRecord(p);
       return;
     }
     let turn = p.turns().at(-1);
@@ -657,18 +1158,25 @@ export class Studio {
       case 'turn_completed': {
         const end =
           e.kind === 'error' ? e.message : e.stop_reason === 'cancelled' ? 'Cancelled' : 'Completed';
-        if (e.kind === 'error' || e.stop_reason === 'cancelled')
-          turn.data.set({ ...d, text: d.text + '\n' + end });
+        turn.stopReason = e.kind === 'error' ? 'error' : e.stop_reason;
+        turn.data.set({
+          ...d,
+          text:
+            e.kind === 'error' || e.stop_reason === 'cancelled' ? d.text + '\n' + end : d.text,
+          usage: e.kind === 'turn_completed' ? (e.usage ?? d.usage) : d.usage,
+          duration: Date.now() - turn.startedAt,
+        });
         turn.done.set(true);
         p.running.set(false);
         p.dismissPending(end);
         this.refreshGit(p);
+        this.persistRecord(p);
         break;
       }
     }
   }
   private binary(mode: Mode, b: BinaryPacket) {
-    const p = this.panes().find((p) => p.mode === mode && p.id === b.session_id);
+    const p = this.panes().find((p) => p.mode === mode && p.sessionId === b.session_id);
     if (!p?.grid || p.closed()) return;
     try {
       if (b.kind === 3) {
@@ -693,7 +1201,7 @@ export class Studio {
     const id = uuid();
     this.clearSnapshot(p);
     this.snapshotIds.set(id, p);
-    void link.send({ op: 'pty.snapshot_request', session_id: p.id }, id, target).catch((e) => {
+    void link.send({ op: 'pty.snapshot_request', session_id: p.sessionId }, id, target).catch((e) => {
       this.snapshotIds.delete(id);
       this.fail(e);
     });
@@ -704,7 +1212,9 @@ export class Studio {
     p.grid.resize(rows, cols);
     p.paint();
     if (this.online().includes(p.node))
-      void this.request(p.node, { op: 'pty.resize', session_id: p.id, rows, cols }).catch(this.fail);
+      void this.request(p.node, { op: 'pty.resize', session_id: p.sessionId, rows, cols }).catch(
+        this.fail,
+      );
   }
   type(p: Pane, text: string) {
     if (!p.closed() && text) {
@@ -712,7 +1222,7 @@ export class Studio {
         p.grid?.setScrollback(0);
         p.paint();
       }
-      void this.w.route(p.node).link.stdin(p.id, new TextEncoder().encode(text)).catch(this.fail);
+      void this.w.route(p.node).link.stdin(p.sessionId, new TextEncoder().encode(text)).catch(this.fail);
     }
   }
   refreshGit(p: Pane) {

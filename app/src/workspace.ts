@@ -5,6 +5,7 @@ import { signal, Storage, UrlScheme, host } from 'nsh';
 import * as Native from 'negiko-native';
 import { Hub, Transport, hubOrigin, type Dial } from './Transport';
 import {
+  type AccountUsage,
   type Frame,
   type Choice,
   type LocalInfo,
@@ -14,6 +15,15 @@ import {
   type Session,
   type User,
 } from './types';
+
+export type ToastItem = {
+  id: string;
+  title: string;
+  detail?: string;
+  tone?: 'info' | 'success' | 'warning';
+  actionLabel?: string;
+  onAction?: () => void;
+};
 
 // Keep dedicated roots disjoint, including parent/child and slash aliases.
 function overlaps(a: string, b: string) {
@@ -51,6 +61,8 @@ export class Workspace {
   readonly cloud: Transport;
   readonly info = signal<LocalInfo | null>(null);
   readonly account = signal<User | null>(null);
+  readonly usage = signal<AccountUsage | null>(null);
+  readonly toasts = signal<ToastItem[]>([]);
   readonly origin = signal('http://127.0.0.1:8787');
   readonly localProviders = signal<Provider[]>([]);
   readonly remoteProviders = signal<Provider[]>([]);
@@ -127,6 +139,7 @@ export class Workspace {
     if (this.closed || this.api !== hub) return;
     this.cloud.open(hub.socket());
     await this.switchMode('Cloud');
+    void this.refreshUsage();
   }
   route(nodeId: string) {
     return nodeId === 'local'
@@ -143,6 +156,26 @@ export class Workspace {
   }
   fail(e: unknown) {
     this.notice.set(e instanceof Error ? e.message : String(e));
+  }
+  pushToast(item: Omit<ToastItem, 'id'>) {
+    const id = crypto.randomUUID();
+    this.toasts.update((list) => [...list.slice(-3), { ...item, id }]);
+    setTimeout(() => this.dismissToast(id), 7000);
+  }
+  dismissToast(id: string) {
+    this.toasts.update((list) => list.filter((t) => t.id !== id));
+  }
+  async refreshUsage() {
+    if (!this.api || this.closed) {
+      this.usage.set(null);
+      return;
+    }
+    try {
+      const data = await this.api.api<AccountUsage>('account/usage');
+      if (!this.closed && this.api) this.usage.set(data);
+    } catch {
+      /* Endpoint optional in mock fixtures */
+    }
   }
   async run(work: () => void | Promise<void>) {
     if (this.busy() || this.closed) return;
@@ -199,6 +232,7 @@ export class Workspace {
   async refreshAccount() {
     this.account.set(await this.hub.api<User>('auth/me'));
     await this.refreshProviders();
+    await this.refreshUsage();
   }
   async policy(mode: Policy) {
     try {
@@ -223,6 +257,7 @@ export class Workspace {
     this.cloud.close();
     this.api = undefined;
     this.account.set(null);
+    this.usage.set(null);
     this.remoteProviders.set([]);
 
     await Storage.removeItem('negiko.session');
