@@ -24,26 +24,44 @@ export function Shell(props: { w: Workspace }) {
         paddingBottom: 'env(safe-area-inset-bottom)',
       }}
     >
-      <If when={w.notice() && !w.settings()}>
-        <View
-          style={{
-            ...row,
-            paddingHorizontal: 14,
-            paddingVertical: 8,
-            backgroundColor: colors().dangerSoft,
-            borderBottomWidth: 1,
-            borderColor: colors().danger,
-          }}
-        >
-          <Text style={{ flex: 1, fontSize: 12.5, color: colors().danger }}>{w.notice()}</Text>
-          <Action size="xs" text="Dismiss" on={() => w.notice.set('')} />
-        </View>
-      </If>
       <View style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
         <If when={w.view() === 'Bot'} else={<StudioView w={w} />}>
           <BotView w={w} />
         </If>
       </View>
+      <If when={w.notice() && !w.settings()}>
+        <View
+          style={{
+            position: 'absolute',
+            top: 50,
+            left: 16,
+            right: 16,
+            alignItems: 'center',
+            pointerEvents: 'box-none',
+            zIndex: 30,
+          }}
+        >
+          <View
+            style={{
+              ...row,
+              pointerEvents: 'auto',
+              maxWidth: 560,
+              width: '100%',
+              backgroundColor: colors().card,
+              borderWidth: 1,
+              borderColor: colors().danger,
+              borderRadius: 10,
+              borderCurve: 'continuous',
+              boxShadow: colors().shadowMd,
+              paddingHorizontal: 12,
+              paddingVertical: 8,
+            }}
+          >
+            <Text style={{ flex: 1, fontSize: 12.5, color: colors().danger }}>{w.notice()}</Text>
+            <Action size="xs" text="Dismiss" on={() => w.notice.set('')} />
+          </View>
+        </View>
+      </If>
       <If when={w.toasts().length > 0}>
         <View
           style={{

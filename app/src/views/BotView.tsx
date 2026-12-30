@@ -685,51 +685,65 @@ export function BotView(props: { w: Workspace }) {
         </ResizablePanel>
         <ResizablePanel minSize={260} visible={!compact() || !show()}>
           <If when={!w.selected()}>
-            <View
-              style={{
-                flex: 1,
-                justifyContent: 'center',
-                alignItems: 'center',
-                gap: 14,
-                padding: 24,
-                backgroundColor: colors().canvas,
-              }}
-            >
+            <View style={{ flex: 1, minWidth: 0, backgroundColor: colors().canvas }}>
+              <If when={!compact()}>
+                <View
+                  desktop={{ windowDrag: true }}
+                  style={{
+                    ...row,
+                    height: 42,
+                    paddingLeft: 16,
+                    paddingRight: Math.max(14, (tb().right ?? 0) + 10),
+                    borderBottomWidth: 1,
+                    borderColor: colors().line,
+                  }}
+                />
+              </If>
               <View
                 style={{
-                  width: 52,
-                  height: 52,
-                  borderRadius: 15,
-                  borderCurve: 'continuous',
-                  backgroundColor: colors().soft,
-                  borderWidth: 1,
-                  borderColor: colors().focusRing,
-                  alignItems: 'center',
+                  flex: 1,
                   justifyContent: 'center',
-                  boxShadow: colors().shadowSm,
+                  alignItems: 'center',
+                  gap: 14,
+                  padding: 24,
                 }}
               >
-                <Icon name="sparkles" size={24} color={colors().jade} />
+                <View
+                  style={{
+                    width: 52,
+                    height: 52,
+                    borderRadius: 15,
+                    borderCurve: 'continuous',
+                    backgroundColor: colors().soft,
+                    borderWidth: 1,
+                    borderColor: colors().focusRing,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    boxShadow: colors().shadowSm,
+                  }}
+                >
+                  <Icon name="sparkles" size={24} color={colors().jade} />
+                </View>
+                <Text
+                  style={{
+                    fontSize: 24,
+                    color: colors().ink,
+                    fontWeight: 600,
+                    fontSmoothing: 'antialiased',
+                  }}
+                >
+                  What shall we build?
+                </Text>
+                <Text style={{ fontSize: 13, color: colors().secondary }}>
+                  Give each Bot a workspace and a model or CLI agent.
+                </Text>
+                <Action
+                  primary
+                  icon="plus"
+                  text={w.host || w.account() ? 'Create your first Bot' : 'Connect to Hub'}
+                  on={create}
+                />
               </View>
-              <Text
-                style={{
-                  fontSize: 24,
-                  color: colors().ink,
-                  fontWeight: 600,
-                  fontSmoothing: 'antialiased',
-                }}
-              >
-                What shall we build?
-              </Text>
-              <Text style={{ fontSize: 13, color: colors().secondary }}>
-                Give each Bot a workspace and a model or CLI agent.
-              </Text>
-              <Action
-                primary
-                icon="plus"
-                text={w.host || w.account() ? 'Create your first Bot' : 'Connect to Hub'}
-                on={create}
-              />
             </View>
           </If>
           <Each of={w.selected() ? [w.selected()!] : []} key={(b) => b.spec().id}>
