@@ -1,0 +1,196 @@
+use anyhow::{Context, Result, ensure};
+use negiko_protocol::{ProviderProfile, SecurityMode};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct AgentConfig {
+    pub label: String,
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+}
+#[derive(Clone, Debug, Deserialize)]
+pub struct Recipe {
+    pub id: String,
+    pub label: String,
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub run_in_pty: bool,
+}
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct HubConfig {
+    pub url: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default)]
+pub struct NodeConfig {
+    pub node_name: String,
+    pub security_mode: SecurityMode,
+    pub allowed_roots: Vec<PathBuf>,
+    pub hub: HubConfig,
+    pub acp_agents: BTreeMap<String, AgentConfig>,
+    pub recipes: Vec<Recipe>,
+    #[serde(skip)]
+    pub providers: Vec<ProviderProfile>,
+}
+impl Default for NodeConfig {
+    fn default() -> Self {
+        Self {
+            node_name: std::env::var("HOSTNAME")
+                .or_else(|_| std::env::var("COMPUTERNAME"))
+                .unwrap_or_else(|_| "Negiko".into()),
+            security_mode: SecurityMode::default(),
+            allowed_roots: vec![],
+            hub: HubConfig::default(),
+            acp_agents: presets(),
+            recipes: vec![],
+            providers: vec![],
+        }
+    }
+}
+fn presets() -> BTreeMap<String, AgentConfig> {
+    let mut agents = BTreeMap::new();
+    for (id, label, cmd, package) in [
+        (
+            "claude",
+            "Claude Code",
+            "claude-agent-acp",
+            Some("@agentclientprotocol/claude-agent-acp"),
+        ),
+        (
+            "codex",
+            "Codex",
+            "codex-acp",
+            Some("@zed-industries/codex-acp"),
+        ),
+        ("gemini", "Gemini CLI", "gemini", None),
+        ("opencode", "OpenCode", "opencode", None),
+    ] {
+        let installed = std::env::var_os("PATH").is_some_and(|path| {
+            std::env::split_paths(&path).any(|dir| dir.is_absolute() && dir.join(cmd).is_file())
+        });
+        let (command, args) = match package {
+            Some(pkg) if !installed => ("npx", vec!["-y".into(), pkg.into()]),
+            Some(_) => (cmd, vec![]),
+            None => (
+                cmd,
+                vec![if id == "gemini" {
+                    "--acp".into()
+                } else {
+                    "acp".into()
+                }],
+            ),
+        };
+        agents.insert(
+            id.into(),
+            AgentConfig {
+                label: label.into(),
+                command: command.into(),
+                args,
+            },
+        );
+    }
+    agents
+}
+impl NodeConfig {
+    pub fn parse(text: &str) -> Result<Self> {
+        let mut cfg: Self = toml::from_str(text).context("invalid node.toml")?;
+        for (id, preset) in presets() {
+            cfg.acp_agents.entry(id).or_insert(preset);
+        }
+        let mut ids = HashSet::new();
+        for recipe in &cfg.recipes {
+            ensure!(
+                !recipe.id.is_empty() && ids.insert(&recipe.id),
+                "empty or duplicate recipe ID"
+            );
+        }
+        Ok(cfg)
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Credentials {
+    pub node_id: String,
+    pub device_token: String,
+    pub bridge_ws_url: String,
+}
+#[derive(Deserialize)]
+struct Providers {
+    providers: Vec<ProviderProfile>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ConfigPaths {
+    pub directory: PathBuf,
+    pub node_file: PathBuf,
+}
+impl ConfigPaths {
+    pub fn resolve(path: Option<PathBuf>) -> Result<Self> {
+        let path = match path {
+            Some(path) => path,
+            None => PathBuf::from(
+                std::env::var_os("HOME")
+                    .or_else(|| std::env::var_os("USERPROFILE"))
+                    .context("no home directory; specify --config")?,
+            )
+            .join(".config/negiko"),
+        };
+        if path.is_file() || path.extension().is_some_and(|ext| ext == "toml") {
+            let directory = path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new("."))
+                .to_owned();
+            Ok(Self {
+                directory,
+                node_file: path,
+            })
+        } else {
+            Ok(Self {
+                node_file: path.join("node.toml"),
+                directory: path,
+            })
+        }
+    }
+    pub fn load(&self) -> Result<NodeConfig> {
+        let mut config = NodeConfig::parse(
+            &fs::read_to_string(&self.node_file)
+                .with_context(|| format!("cannot read {}", self.node_file.display()))?,
+        )?;
+        let file = self.directory.join("providers.toml");
+        if file.try_exists()? {
+            // TOML errors can contain source lines with keys. Do not display them.
+            let cfg = toml::from_str::<Providers>(&fs::read_to_string(file)?)
+                .map_err(|_| anyhow::anyhow!("invalid providers.toml"))?;
+            config.providers = cfg.providers;
+        }
+        Ok(config)
+    }
+    pub fn credentials(&self) -> Result<Option<Credentials>> {
+        let file = self.directory.join("credentials.toml");
+        if !file.try_exists()? {
+            return Ok(None);
+        }
+        Ok(Some(toml::from_str(&fs::read_to_string(file)?).map_err(
+            |_| anyhow::anyhow!("invalid credentials.toml"),
+        )?))
+    }
+    pub fn save_credentials(&self, creds: &Credentials) -> Result<()> {
+        fs::create_dir_all(&self.directory)?;
+        let mut file = tempfile::NamedTempFile::new_in(&self.directory)?;
+        file.write_all(toml::to_string(creds)?.as_bytes())?;
+        file.as_file().sync_all()?;
+        file.persist(self.directory.join("credentials.toml"))?;
+        Ok(())
+    }
+}

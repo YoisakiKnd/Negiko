@@ -1,0 +1,299 @@
+#![forbid(unsafe_code)]
+//! Portable terminal grid and versioned, compressed reconnect snapshots.
+pub use vt100::{Cell, Color};
+
+use std::collections::BTreeSet;
+use thiserror::Error;
+use vt100::{Callbacks, Parser, Screen};
+
+const HISTORY: usize = 5000;
+const SNAPSHOT_LINES: usize = 200;
+const MAX_BYTES: usize = 32 * 1024 * 1024;
+
+#[derive(Debug, Error)]
+pub enum ScreenError {
+    #[error("invalid terminal dimensions")]
+    Dimensions,
+    #[error("invalid or oversized terminal snapshot")]
+    Snapshot,
+}
+
+#[derive(Default)]
+struct Title(String);
+impl Callbacks for Title {
+    fn set_window_title(&mut self, _: &mut Screen, title: &[u8]) {
+        self.0 = String::from_utf8_lossy(title).into_owned();
+    }
+}
+
+pub struct ScreenState {
+    parser: Parser<Title>,
+    dirty: BTreeSet<u16>,
+    baseline: Vec<Cell>,
+}
+
+fn validate(rows: u16, cols: u16) -> Result<(), ScreenError> {
+    if rows == 0
+        || cols == 0
+        || rows > 1024
+        || cols > 1024
+        || usize::from(rows) * usize::from(cols) > 262144
+    {
+        Err(ScreenError::Dimensions)
+    } else {
+        Ok(())
+    }
+}
+
+impl ScreenState {
+    pub fn new(rows: u16, cols: u16) -> Result<Self, ScreenError> {
+        validate(rows, cols)?;
+        Ok(Self {
+            parser: Parser::new_with_callbacks(rows, cols, HISTORY, Title::default()),
+            dirty: (0..rows).collect(),
+            baseline: Vec::new(),
+        })
+    }
+    pub fn size(&self) -> (u16, u16) {
+        self.parser.screen().size()
+    }
+    pub fn cell(&self, row: u16, col: u16) -> Option<&Cell> {
+        self.parser.screen().cell(row, col)
+    }
+    pub fn contents(&self) -> String {
+        self.parser.screen().contents()
+    }
+    pub fn title(&self) -> &str {
+        &self.parser.callbacks().0
+    }
+    pub fn cursor_position(&self) -> (u16, u16) {
+        self.parser.screen().cursor_position()
+    }
+    pub fn cursor_visible(&self) -> bool {
+        !self.parser.screen().hide_cursor()
+    }
+    pub fn dirty_rows(&self) -> &BTreeSet<u16> {
+        &self.dirty
+    }
+    pub fn clear_dirty(&mut self) {
+        let (_, cols) = self.size();
+        let screen = self.parser.screen();
+        for row in std::mem::take(&mut self.dirty) {
+            for col in 0..cols {
+                let index = usize::from(row) * usize::from(cols) + usize::from(col);
+                let cell = screen
+                    .cell(row, col)
+                    .expect("grid coordinates are in bounds");
+                if index == self.baseline.len() {
+                    self.baseline.push(cell.clone());
+                } else {
+                    self.baseline[index].clone_from(cell);
+                }
+            }
+        }
+    }
+    pub fn process(&mut self, bytes: &[u8]) {
+        let before = (self.cursor_position(), self.cursor_visible());
+        self.parser.process(bytes);
+        let after = (self.cursor_position(), self.cursor_visible());
+        if before != after {
+            self.dirty.extend([before.0.0, after.0.0]);
+        }
+        let (rows, cols) = self.size();
+        let screen = self.parser.screen();
+        for row in 0..rows {
+            if !self.dirty.contains(&row)
+                && (0..cols).any(|col| {
+                    let index = usize::from(row) * usize::from(cols) + usize::from(col);
+                    screen.cell(row, col) != self.baseline.get(index)
+                })
+            {
+                self.dirty.insert(row);
+            }
+        }
+    }
+    pub fn resize(&mut self, rows: u16, cols: u16) -> Result<(), ScreenError> {
+        validate(rows, cols)?;
+        self.parser.screen_mut().set_size(rows, cols);
+        self.baseline.clear();
+        self.dirty = (0..rows).collect();
+        Ok(())
+    }
+
+    /// Inclusive cell coordinates; either half of a wide glyph selects it once.
+    pub fn extract_selection(
+        &self,
+        start_row: u16,
+        start_col: u16,
+        end_row: u16,
+        end_col: u16,
+    ) -> String {
+        let (rows, cols) = self.size();
+        let (mut start, mut end) = ((start_row, start_col), (end_row, end_col));
+        if start > end {
+            std::mem::swap(&mut start, &mut end);
+        }
+        let mut result = String::new();
+        for row in start.0..=end.0.min(rows - 1) {
+            let mut first = if row == start.0 { start.1 } else { 0 };
+            if self
+                .cell(row, first)
+                .is_some_and(Cell::is_wide_continuation)
+            {
+                first = first.saturating_sub(1);
+            }
+            let last = if row == end.0 {
+                end.1.min(cols - 1)
+            } else {
+                cols - 1
+            };
+            let mut spaces = 0;
+            for col in first..=last {
+                if let Some(cell) = self.cell(row, col) {
+                    if cell.is_wide_continuation() {
+                        continue;
+                    }
+                    if !cell.has_contents() {
+                        spaces += 1;
+                        continue;
+                    }
+                    result.extend(std::iter::repeat_n(' ', spaces));
+                    spaces = 0;
+                    result.push_str(cell.contents());
+                }
+            }
+            if row < end.0.min(rows - 1) && !self.parser.screen().row_wrapped(row) {
+                result.push('\n');
+            }
+        }
+        result
+    }
+
+    pub fn recent_scrollback(&self) -> Vec<String> {
+        let mut view = self.parser.screen().clone();
+        let (rows, cols) = view.size();
+        view.set_scrollback(SNAPSHOT_LINES);
+        let mut history = Vec::new();
+        while view.scrollback() > 0 {
+            let n = view.scrollback().min(usize::from(rows));
+            history.extend(view.rows(0, cols).take(n));
+            view.set_scrollback(view.scrollback() - n);
+        }
+        history
+    }
+
+    /// NGS1 | rows, cols (LE u16) | title bytes (LE u32 length) | LZ4 block
+    /// with LE u32 decoded length. The block is a *repaint*, not PTY history:
+    /// vt100 serializes the entire styled grid, current SGR, modes and cursor.
+    pub fn encode_snapshot(&self) -> Vec<u8> {
+        let (rows, cols) = self.size();
+        let mut out = b"NGS1".to_vec();
+        out.extend(rows.to_le_bytes());
+        out.extend(cols.to_le_bytes());
+        out.extend((self.title().len() as u32).to_le_bytes());
+        out.extend(self.title().as_bytes());
+        let screen = self.parser.screen();
+        let mut repaint = Vec::new();
+        for line in self.recent_scrollback() {
+            repaint.extend(line.as_bytes());
+            repaint.extend(b"\r\n");
+        }
+        // Scroll the history prefix off the visible grid before repainting.
+        repaint.extend(std::iter::repeat_n(b'\n', usize::from(rows - 1)));
+        repaint.extend(b"\x1b[H");
+        if screen.alternate_screen() {
+            repaint.extend(b"\x1b[?1049h");
+        }
+        repaint.extend(screen.state_formatted());
+        out.extend(lz4_flex::compress_prepend_size(&repaint));
+        out
+    }
+}
+
+/// Decoding materializes a renderable grid. Consume it to continue feeding live bytes.
+pub struct ScreenSnapshot(ScreenState);
+impl std::ops::Deref for ScreenSnapshot {
+    type Target = ScreenState;
+    fn deref(&self) -> &ScreenState {
+        &self.0
+    }
+}
+impl ScreenSnapshot {
+    pub fn into_state(self) -> ScreenState {
+        self.0
+    }
+    pub fn decode(bytes: &[u8]) -> Result<Self, ScreenError> {
+        use ScreenError::Snapshot;
+        if bytes.len() < 16 || bytes.len() > MAX_BYTES || &bytes[..4] != b"NGS1" {
+            return Err(Snapshot);
+        }
+        let rows = u16::from_le_bytes([bytes[4], bytes[5]]);
+        let cols = u16::from_le_bytes([bytes[6], bytes[7]]);
+        validate(rows, cols)?;
+        let n = u32::from_le_bytes(bytes[8..12].try_into().map_err(|_| Snapshot)?) as usize;
+        let (title, compressed) = bytes[12..].split_at_checked(n).ok_or(Snapshot)?;
+        let title = std::str::from_utf8(title).map_err(|_| Snapshot)?;
+        let (size, block) = lz4_flex::block::uncompressed_size(compressed).map_err(|_| Snapshot)?;
+        if size == 0 || size > MAX_BYTES {
+            return Err(Snapshot);
+        }
+        let data = lz4_flex::decompress(block, size).map_err(|_| Snapshot)?;
+        if data.len() != size {
+            return Err(Snapshot);
+        }
+        let mut state = ScreenState::new(rows, cols)?;
+        state.process(&data);
+        state.parser.callbacks_mut().0 = title.into();
+        Ok(Self(state))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn style_wide_selection_and_dirty_rows() {
+        let mut s = ScreenState::new(4, 16).unwrap();
+        s.clear_dirty();
+        for b in "\x1b[1;3;4;7;38;2;3;4;5;48;5;142mA猫e\u{301}Z".as_bytes() {
+            s.process(&[*b]);
+        }
+        let c = s.cell(0, 1).unwrap();
+        assert_eq!(c.fgcolor(), Color::Rgb(3, 4, 5));
+        assert_eq!(c.bgcolor(), Color::Idx(142));
+        assert!(c.bold() && c.italic() && c.underline() && c.inverse());
+        assert_eq!(s.extract_selection(0, 3, 0, 2), "猫e\u{301}");
+        assert_eq!(s.extract_selection(0, 1, 0, 1), "猫");
+        assert_eq!(s.dirty_rows(), &BTreeSet::from([0]));
+        s.clear_dirty();
+        s.process(b"\x1b[3;2Hx");
+        assert_eq!(s.dirty_rows(), &BTreeSet::from([0, 2]));
+        s.resize(3, 10).unwrap();
+        assert_eq!(s.dirty_rows().len(), 3);
+        assert!(s.resize(0, 1).is_err());
+    }
+    #[test]
+    fn compressed_repaint_roundtrip_and_resume() {
+        let mut s = ScreenState::new(3, 12).unwrap();
+        s.process("old\r\nolder\r\nA\r\n\x1b]2;test\x07\x1b[?25l\x1b[1;3;4;7;38;2;1;2;3;48;5;132m猫e\u{301}\x1b[0m\r\nlast".as_bytes());
+        assert_eq!(s.recent_scrollback(), ["old", "older"]);
+        let data = s.encode_snapshot();
+        assert_eq!(data, s.encode_snapshot());
+        let mut restored = ScreenSnapshot::decode(&data).unwrap().into_state();
+        assert_eq!(restored.recent_scrollback(), s.recent_scrollback());
+        assert_eq!(restored.title(), "test");
+        assert!(!restored.cursor_visible());
+        assert_eq!(restored.cursor_position(), s.cursor_position());
+        for row in 0..3 {
+            for col in 0..12 {
+                assert_eq!(restored.cell(row, col), s.cell(row, col));
+            }
+        }
+        restored.process(b"!");
+        assert!(restored.contents().ends_with("last!"));
+        for n in 0..16 {
+            assert!(ScreenSnapshot::decode(&data[..n]).is_err());
+        }
+        assert!(ScreenSnapshot::decode(&data[..data.len() - 1]).is_err());
+    }
+}

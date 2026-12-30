@@ -1,0 +1,137 @@
+use crate::{
+    NodeHandle, Packet,
+    config::{ConfigPaths, Credentials},
+};
+use anyhow::{Context, Result, bail, ensure};
+use futures_util::{SinkExt, StreamExt};
+use negiko_protocol::{ControlFrame, ControlOp as Op, SecurityMode};
+use reqwest::Url;
+use std::{net::IpAddr, time::Duration};
+use tokio::time::{self, Instant};
+use tokio_tungstenite::{
+    connect_async,
+    tungstenite::{Message, client::IntoClientRequest, http::HeaderValue},
+};
+use uuid::Uuid;
+
+fn secure_endpoint(input: &str, tls: &str, clear: &str) -> Result<Url> {
+    let url = Url::parse(input)?;
+    let local = url.host_str().is_some_and(|h| {
+        h == "localhost"
+            || h.trim_matches(['[', ']'])
+                .parse::<IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+    });
+    ensure!(
+        url.scheme() == tls || (url.scheme() == clear && local),
+        "use TLS outside loopback"
+    );
+    ensure!(
+        url.username().is_empty() && url.password().is_none(),
+        "unexpected URL credentials"
+    );
+    Ok(url)
+}
+
+impl ConfigPaths {
+    pub async fn claim_pairing_code(
+        &self,
+        hub_http_url: &str,
+        code: &str,
+        display_name: &str,
+        os_info: &str,
+    ) -> Result<Credentials> {
+        let url = secure_endpoint(
+            &format!(
+                "{}/api/v1/nodes/pair/claim",
+                hub_http_url.trim_end_matches('/')
+            ),
+            "https",
+            "http",
+        )?;
+        let res = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(15))
+            .build()?
+            .post(url)
+            .json(&serde_json::json!({"code":code,"display_name":display_name,"os_info":os_info}))
+            .send()
+            .await?;
+        ensure!(
+            res.status().is_success(),
+            "pairing refused: {}",
+            res.status()
+        );
+        let creds: Credentials = res.json().await?;
+        ensure!(
+            !creds.device_token.is_empty() && !creds.node_id.is_empty(),
+            "incomplete pairing credentials"
+        );
+        secure_endpoint(&creds.bridge_ws_url, "wss", "ws")?;
+        self.save_credentials(&creds)?;
+        Ok(creds)
+    }
+}
+
+impl NodeHandle {
+    pub async fn connect_hub(&self, credentials: Credentials) -> Result<()> {
+        ensure!(
+            self.0.config.security_mode != SecurityMode::LocalOnly,
+            "local only mode"
+        );
+        secure_endpoint(&credentials.bridge_ws_url, "wss", "ws")?;
+        let mut backoff = Duration::from_millis(250);
+        loop {
+            let start = Instant::now();
+            if let Err(e) = self.bridge(&credentials).await {
+                eprintln!("hub disconnected: {e}");
+            }
+            if start.elapsed() >= Duration::from_secs(60) {
+                backoff = Duration::from_millis(250);
+            }
+            time::sleep(backoff).await;
+            backoff = (backoff * 2).min(Duration::from_secs(30));
+        }
+    }
+    async fn bridge(&self, creds: &Credentials) -> Result<()> {
+        let mut request = creds.bridge_ws_url.as_str().into_client_request()?;
+        let mut auth = HeaderValue::from_str(&format!("Bearer {}", creds.device_token))?;
+        auth.set_sensitive(true);
+        request.headers_mut().insert("authorization", auth);
+        let (mut ws, _) = time::timeout(Duration::from_secs(15), connect_async(request)).await??;
+        let n = self.summary(creds.node_id.clone());
+        let hello = Op::NodeHello {
+            node_id: n.node_id,
+            display_name: n.display_name,
+            os_info: n.os_info,
+            version: 1,
+            security_mode: n.security_mode,
+            agents: n.agents,
+            recipes: n.recipes,
+            allowed_roots: n.allowed_roots,
+        };
+        ws.send(Packet::control(&Uuid::new_v4().to_string(), hello).wire()?)
+            .await?;
+        let message = time::timeout(Duration::from_secs(10), ws.next())
+            .await?
+            .context("no welcome")??;
+        let Message::Text(text) = message else {
+            bail!("expected welcome")
+        };
+        let frame: ControlFrame = serde_json::from_str(&text)?;
+        let Op::NodeWelcome {
+            node_id,
+            version: 1,
+            heartbeat_ms,
+        } = frame.payload
+        else {
+            bail!("invalid welcome")
+        };
+        ensure!(
+            node_id == creds.node_id && (1..=300000).contains(&heartbeat_ms),
+            "invalid hub identity or heartbeat"
+        );
+        self.pump(ws, Some((&node_id, Duration::from_millis(heartbeat_ms))))
+            .await
+    }
+}
