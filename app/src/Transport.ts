@@ -1,0 +1,127 @@
+import { signal } from 'nsh';
+import { connect, type WebSocketConnection } from 'websocket';
+import { Protocol } from 'negiko-native';
+import { uuid, type Frame, type Mode, type NodeInfo } from './types';
+
+type Socket = Pick<WebSocketConnection, 'write' | 'read' | 'close'>;
+export type Dial = (url: string) => Promise<Socket>;
+export type BinaryPacket = { kind: number; session_id: string; payload: Uint8Array };
+
+export function hubOrigin(input: string) {
+  const url = new URL(input.trim());
+  const loopback = ['localhost', '127.0.0.1'].includes(url.hostname);
+  if (
+    (url.protocol !== 'https:' && !(loopback && url.protocol === 'http:')) ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    url.pathname !== '/'
+  )
+    throw Error('Use an HTTPS Hub origin, or HTTP on loopback');
+  return url.origin;
+}
+export class Hub {
+  constructor(
+    readonly origin: string,
+    private token = '',
+  ) {}
+  socket() {
+    return this.origin.replace(/^http/, 'ws') + '/api/v1/ws?token=' + encodeURIComponent(this.token);
+  }
+  async api<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
+    const headers: Record<string, string> = {};
+    if (this.token) headers.Authorization = 'Bearer ' + this.token;
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    const res = await fetch(this.origin + '/api/v1/' + path, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      redirect: 'error',
+    });
+    if (!res.ok) {
+      const problem = (await res.json().catch(() => null)) as { error?: string } | null;
+      throw Error(problem?.error || 'Hub HTTP ' + res.status);
+    }
+    return res.status === 204 ? (undefined as T) : ((await res.json()) as T);
+  }
+}
+
+// A link owns exactly one reader. Epochs make stale dials, reads and retries
+// harmless on logout, root changes and switching accounts.
+export class Transport {
+  readonly status = signal<'Offline' | 'Connecting' | 'Online'>('Offline');
+  readonly nodes = signal<NodeInfo[]>([]);
+  private socket?: Socket;
+  private epoch = 0;
+  private retry?: number;
+  private listeners = new Set<(frame: BinaryPacket) => void>();
+  constructor(
+    readonly mode: Mode,
+    private receive: (frame: Frame) => void,
+    private lost: () => void,
+    private dial: Dial = connect,
+  ) {}
+  onBinary(fn: (packet: BinaryPacket) => void) {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+  close() {
+    this.epoch++;
+    clearTimeout(this.retry);
+    this.status.set('Offline');
+    this.nodes.set([]);
+    const socket = this.socket;
+    this.socket = undefined;
+    if (socket) void socket.close().catch(() => {});
+  }
+  open(url: string) {
+    this.close();
+    void this.pump(url, this.epoch, 500);
+  }
+  private async pump(url: string, epoch: number, delay: number) {
+    if (this.epoch !== epoch) return;
+    this.status.set('Connecting');
+    let socket: Socket | undefined;
+    try {
+      socket = await this.dial(url);
+      if (epoch !== this.epoch) return;
+      this.socket = socket;
+      this.status.set('Online');
+      await this.send({ op: 'node.list' });
+      while (epoch === this.epoch) {
+        const data = await socket.read();
+        if (epoch !== this.epoch || data === null) return;
+        delay = 500;
+        if (typeof data === 'string') {
+          const frame: Frame = JSON.parse(Protocol.decodeControl(data));
+          if (frame.payload.op === 'node.presence') this.nodes.set(frame.payload.nodes);
+          this.receive(frame);
+        } else if (this.listeners.size) {
+          const header = JSON.parse(Protocol.decodeBinary(data));
+          for (const fn of this.listeners)
+            fn({ ...header, payload: data.subarray(header.payload_offset) });
+        }
+      }
+    } catch {
+      /* Do not log the token-bearing handshake URL. */
+    } finally {
+      if (socket) void socket.close().catch(() => {});
+      if (epoch === this.epoch) {
+        this.socket = undefined;
+        this.nodes.set([]);
+        this.status.set('Offline');
+        this.lost();
+        this.retry = setTimeout(() => void this.pump(url, epoch, Math.min(15000, delay * 2)), delay);
+      }
+    }
+  }
+  async send(payload: object, id: string = uuid(), target: string | null = null) {
+    if (!this.socket) throw Error(this.mode + ' is offline');
+    await this.socket.write(Protocol.encodeControl(id, target, JSON.stringify(payload)));
+  }
+  async stdin(session: string, bytes: Uint8Array) {
+    if (!this.socket) throw Error('Offline');
+    await this.socket.write(Protocol.encodeBinary(1, session, bytes));
+  }
+}
