@@ -113,6 +113,10 @@ impl Relay {
     pub fn current(&self, nid: &str, peer: &Peer) -> bool {
         self.nodes.get(nid).is_some_and(|n| n.peer.id == peer.id)
     }
+
+    pub fn online_count(&self, uid: &str) -> usize {
+        self.nodes.values().filter(|n| n.peer.uid == uid).count()
+    }
     // Keep session bindings across transient reconnects. Only the same
     // authenticated node can resume them (e.g. to serve a PTY snapshot).
     pub fn disconnect(&mut self, nid: &str) {
@@ -223,12 +227,20 @@ impl Relay {
             | PtySnapshotRequest { session_id } => Some((session_id, Kind::Pty)),
             NodePing { .. }
             | AcpSpawn { .. }
+            | SubagentSpawn { .. }
             | PtyOpen { .. }
             | LocalConfigGet
             | LocalAgentUpsert { .. }
             | LocalAgentRemove { .. }
             | LocalRecipeUpsert { .. }
             | LocalRecipeRemove { .. }
+            | LocalMcpUpsert { .. }
+            | LocalMcpRemove { .. }
+            | LocalMcpToolsList { .. }
+            | LocalMcpToolCall { .. }
+            | LocalWorkspaceRules { .. }
+            | LocalWebFetch { .. }
+            | LocalWebSearch { .. }
             | LocalOpenApp { .. }
             | LocalMkdir { .. }
             | LocalWorkspaceTree { .. }
@@ -236,11 +248,22 @@ impl Relay {
             | LocalWorkspaceGit { .. }
             | LocalFsDiff { .. }
             | LocalFsWrite { .. }
+            | LocalFsSave { .. }
+            | LocalFsRename { .. }
+            | LocalFsDelete { .. }
             | LocalExec { .. }
             | LocalExecCancel { .. }
             | LocalFsTree { .. }
             | LocalFsRead { .. }
             | LocalGitStatus { .. }
+            | LocalGitDiff { .. }
+            | LocalGitStage { .. }
+            | LocalGitCommit { .. }
+            | LocalGitBranches { .. }
+            | LocalGitCheckout { .. }
+            | LocalWorktreeCreate { .. }
+            | LocalWorktreeMerge { .. }
+            | LocalWorktreeRemove { .. }
             | LocalRunRecipe { .. } => None,
             _ => return peer.error(id, "unsupported_op"),
         };
@@ -328,6 +351,9 @@ impl Relay {
                 return false;
             }
             AcpSpawned { session_id, .. } => opened.push((*session_id, Kind::Acp)),
+            SubagentSpawned {
+                child_session_id, ..
+            } => opened.push((*child_session_id, Kind::Acp)),
             PtyOpened { session_id } => opened.push((*session_id, Kind::Pty)),
             LocalRecipeStarted {
                 run_id,
@@ -352,11 +378,23 @@ impl Relay {
             | Error { .. }
             | NodePong { .. }
             | LocalConfigState { .. }
+            | LocalMcpTools { .. }
+            | LocalMcpToolResult { .. }
+            | LocalWorkspaceRulesLoaded { .. }
+            | LocalWebFetched { .. }
+            | LocalWebSearchResults { .. }
             | LocalFsDiffPreview { .. }
+            | LocalFsSaved { .. }
             | LocalExecOutput { .. }
             | LocalFsEntries { .. }
             | LocalFsContent { .. }
-            | LocalGitState { .. } => {}
+            | LocalGitState { .. }
+            | LocalGitDiffPreview { .. }
+            | LocalGitCommitted { .. }
+            | LocalGitBranchList { .. }
+            | LocalWorktreeCreated { .. }
+            | LocalWorktreeMerged { .. }
+            | SubagentCompleted { .. } => {}
             _ => return false,
         }
         // Never let an untrusted node replace a different session's route.

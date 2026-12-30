@@ -1,6 +1,6 @@
 use crate::{NodeHandle, Origin, config::AgentConfig};
 use anyhow::{Result, bail, ensure};
-use negiko_protocol::{AgentDefinition, ControlOp as Op};
+use negiko_protocol::{AgentDefinition, ControlOp as Op, McpTransport};
 use std::path::Path;
 
 impl NodeHandle {
@@ -27,6 +27,7 @@ impl NodeHandle {
                 .iter()
                 .map(|p| p.to_string_lossy().into_owned())
                 .collect(),
+            mcp_servers: defs.mcp_servers.clone(),
         }
     }
     pub(crate) async fn edit_definitions(&self, origin: Origin, op: Op) -> Result<Op> {
@@ -54,8 +55,45 @@ impl NodeHandle {
                     r.id, r.command, r.args, r.run_in_pty
                 )
             }
+            Op::LocalMcpUpsert { server: s } => {
+                ensure!(
+                    !s.id.trim().is_empty()
+                        && !s.id.contains(char::is_control)
+                        && !s.label.trim().is_empty()
+                        && !s.label.contains(char::is_control),
+                    "invalid MCP server definition"
+                );
+                match &s.transport {
+                    McpTransport::Stdio { command, args, env } => {
+                        validate(&s.id, &s.label, command, args)?;
+                        ensure!(
+                            env.iter().all(|(k, v)| !k.is_empty()
+                                && !k.contains(['=', '\0'])
+                                && !v.contains('\0')),
+                            "invalid MCP environment"
+                        );
+                        format!("set MCP stdio server {:?}: {:?} {:?}", s.id, command, args)
+                    }
+                    McpTransport::Http { url, headers } => {
+                        let parsed = reqwest::Url::parse(url)
+                            .map_err(|_| anyhow::anyhow!("invalid MCP HTTP URL"))?;
+                        ensure!(
+                            matches!(parsed.scheme(), "http" | "https"),
+                            "MCP URL must be http or https"
+                        );
+                        ensure!(
+                            headers.iter().all(|(k, v)| !k.is_empty()
+                                && !k.contains(char::is_control)
+                                && !v.contains(['\r', '\n', '\0'])),
+                            "invalid MCP headers"
+                        );
+                        format!("set MCP HTTP server {:?}: {}", s.id, url)
+                    }
+                }
+            }
             Op::LocalAgentRemove { agent_id } => format!("remove agent {agent_id:?}"),
             Op::LocalRecipeRemove { recipe_id } => format!("remove recipe {recipe_id:?}"),
+            Op::LocalMcpRemove { server_id } => format!("remove MCP server {server_id:?}"),
             _ => bail!("not a configuration edit"),
         };
         if origin == Origin::Hub {
@@ -90,6 +128,13 @@ impl NodeHandle {
                     next.recipes.push(recipe);
                 }
             }
+            Op::LocalMcpUpsert { server } => {
+                if let Some(old) = next.mcp_servers.iter_mut().find(|m| m.id == server.id) {
+                    *old = server;
+                } else {
+                    next.mcp_servers.push(server);
+                }
+            }
             Op::LocalAgentRemove { agent_id } => {
                 ensure!(next.acp_agents.remove(&agent_id).is_some(), "unknown agent");
             }
@@ -98,6 +143,13 @@ impl NodeHandle {
                 ensure!(
                     next.recipes.len() != current.recipes.len(),
                     "unknown recipe"
+                );
+            }
+            Op::LocalMcpRemove { server_id } => {
+                next.mcp_servers.retain(|m| m.id != server_id);
+                ensure!(
+                    next.mcp_servers.len() != current.mcp_servers.len(),
+                    "unknown MCP server"
                 );
             }
             _ => bail!("not a configuration edit"),

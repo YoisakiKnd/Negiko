@@ -1,0 +1,83 @@
+//! Stage 2 wire models for Git worktrees, web tools, MCP servers,
+//! sub-agent orchestration reports, and account quota telemetry.
+use crate::TokenUsage;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use uuid::Uuid;
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreeInfo {
+    pub path: String,
+    pub branch: Option<String>,
+    pub head: String,
+    pub is_main: bool,
+    pub is_managed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebSearchResult {
+    pub title: String,
+    pub url: String,
+    pub snippet: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum McpTransport {
+    Stdio {
+        command: String,
+        #[serde(default)]
+        args: Vec<String>,
+        #[serde(default)]
+        env: BTreeMap<String, String>,
+    },
+    Http {
+        url: String,
+        #[serde(default)]
+        headers: BTreeMap<String, String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpServerDefinition {
+    pub id: String,
+    pub label: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub transport: McpTransport,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct McpToolSpec {
+    pub server_id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub input_schema: serde_json::Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SubagentReport {
+    pub child_session_id: Uuid,
+    pub parent_session_id: Option<String>,
+    pub agent: String,
+    pub cwd: String,
+    pub worktree_path: Option<String>,
+    pub branch: Option<String>,
+    pub status: String,
+    pub summary_text: String,
+    pub changed_files: Vec<String>,
+    pub usage: Option<TokenUsage>,
+    pub duration_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccountUsage {
+    pub daily_used_tokens: u64,
+    pub daily_token_quota: Option<u64>,
+    pub remaining_percent: Option<f64>,
+    pub online_nodes: usize,
+}

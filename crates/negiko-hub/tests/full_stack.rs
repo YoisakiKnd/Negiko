@@ -479,3 +479,281 @@ async fn studio_sessions_rest_crud_and_tenant_isolation() {
 
     hub.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn hub_subagent_relay_web_ssrf_and_account_usage_telemetry() {
+    use negiko_protocol::{AccountUsage, AgentDefinition, AgentDriver};
+    use std::process::Command;
+
+    // Build acp_full_probe from negiko-node examples for live Hub -> Node subagent relay test
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("negiko-node");
+    let built = Command::new(env!("CARGO"))
+        .current_dir(&manifest_dir)
+        .args([
+            "build",
+            "--offline",
+            "--example",
+            "acp_full_probe",
+            "--message-format=json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let acp_exe = String::from_utf8(built.stdout)
+        .unwrap()
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find_map(|v| v["executable"].as_str().map(str::to_owned))
+        .unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("project");
+    fs::create_dir(&workspace).unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(&workspace)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-b", "main"]);
+    fs::write(workspace.join("base.txt"), "base\n").unwrap();
+    git(&["add", "base.txt"]);
+    git(&[
+        "-c",
+        "user.name=test",
+        "-c",
+        "user.email=test@example.org",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-m",
+        "init",
+    ]);
+    let cwd = workspace.to_string_lossy().into_owned();
+
+    let (addr, hub) = start_hub_server(HubConfig {
+        bind_addr: "127.0.0.1:0".parse().unwrap(),
+        dev_master_key: Some([77; 32]),
+        database_url: format!("sqlite://{}?mode=rwc", dir.path().join("hub.db").display()),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::new();
+
+    // Register admin user
+    let account: Value = client
+        .post(format!("{base}/api/v1/auth/register"))
+        .json(&json!({"username":"lead","password":"integration-only-password"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let token = account["token"].as_str().unwrap().to_owned();
+    let uid = account["user"]["id"].as_str().unwrap().to_owned();
+
+    // 1. Hub SSRF guard rejects loopback and cloud metadata URLs with 403
+    for blocked in [
+        "http://127.0.0.1:80/",
+        "http://169.254.169.254/latest/meta-data/",
+    ] {
+        let status = client
+            .post(format!("{base}/api/v1/web/fetch"))
+            .bearer_auth(&token)
+            .json(&json!({ "url": blocked }))
+            .send()
+            .await
+            .unwrap()
+            .status();
+        assert_eq!(
+            status,
+            reqwest::StatusCode::FORBIDDEN,
+            "expected 403 for {blocked}"
+        );
+    }
+
+    // 2. Account usage telemetry before pairing & quota
+    let usage0: AccountUsage = client
+        .get(format!("{base}/api/v1/account/usage"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(usage0.daily_used_tokens, 0);
+    assert_eq!(usage0.daily_token_quota, None);
+    assert_eq!(usage0.remaining_percent, None);
+    assert_eq!(usage0.online_nodes, 0);
+
+    // Set daily quota via admin endpoint
+    client
+        .patch(format!("{base}/api/v1/admin/users/{uid}/quota"))
+        .bearer_auth(&token)
+        .json(&json!({ "daily_token_quota": 1000 }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+
+    // Pair & connect a live Node
+    let issued: Value = client
+        .post(format!("{base}/api/v1/nodes/pair/create"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let paths = ConfigPaths::resolve(Some(dir.path().join("cfg"))).unwrap();
+    let creds = paths
+        .claim_pairing_code(
+            &base,
+            issued["code"].as_str().unwrap(),
+            "worker-node",
+            std::env::consts::OS,
+        )
+        .await
+        .unwrap();
+    let nid = creds.node_id.clone();
+
+    let (mut web, _) = connect_async(format!("ws://{addr}/api/v1/ws?token={token}"))
+        .await
+        .unwrap();
+    presence(&mut web, &nid, false).await;
+
+    let node = NodeHandle::new(NodeConfig {
+        node_name: "worker-node".into(),
+        security_mode: SecurityMode::FullTrust,
+        allowed_roots: vec![workspace.clone()],
+        ..paths.load_or_init().unwrap()
+    })
+    .unwrap();
+    let bridge = node.clone();
+    let task = tokio::spawn(async move { bridge.connect_hub(creds).await });
+    presence(&mut web, &nid, true).await;
+
+    // Verify account usage now reflects quota=1000, remaining=100%, online_nodes=1
+    let usage1: AccountUsage = client
+        .get(format!("{base}/api/v1/account/usage"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(usage1.daily_used_tokens, 0);
+    assert_eq!(usage1.daily_token_quota, Some(1000));
+    assert_eq!(usage1.remaining_percent, Some(100.0));
+    assert_eq!(usage1.online_nodes, 1);
+
+    // 3. Relay SubagentSpawn -> SubagentSpawned -> AcpEvent -> SubagentCompleted through Hub!
+    let agent = AgentDefinition {
+        driver: AgentDriver::Acp,
+        id: "hub-subagent".into(),
+        label: "Hub Subagent".into(),
+        command: acp_exe,
+        args: vec![],
+        env: Default::default(),
+    };
+    send(&mut web, &nid, "upsert", Op::LocalAgentUpsert { agent }).await;
+    assert!(matches!(
+        control(&mut web).await.payload,
+        Op::LocalConfigState { .. }
+    ));
+    assert!(matches!(
+        control(&mut web).await.payload,
+        Op::NodePresence { .. }
+    ));
+
+    send(
+        &mut web,
+        &nid,
+        "sub1",
+        Op::SubagentSpawn {
+            parent_session_id: Some("root-pane".into()),
+            agent: "hub-subagent".into(),
+            cwd: cwd.clone(),
+            prompt: "subagent_edit".into(),
+            isolate_worktree: true,
+            worktree_name: Some("hub-wt".into()),
+        },
+    )
+    .await;
+
+    let spawned_frame = control(&mut web).await;
+    assert_eq!(spawned_frame.target_node_id.as_deref(), Some(nid.as_str()));
+    let Op::SubagentSpawned {
+        child_session_id,
+        branch,
+        ..
+    } = spawned_frame.payload
+    else {
+        panic!("expected SubagentSpawned, got {spawned_frame:?}")
+    };
+    assert_eq!(branch.as_deref(), Some("negiko/hub-wt"));
+
+    let mut saw_acp_event = false;
+    let report = timeout(Duration::from_secs(15), async {
+        loop {
+            let f = control(&mut web).await;
+            match f.payload {
+                Op::AcpEvent { session_id, .. } if session_id == child_session_id => {
+                    saw_acp_event = true;
+                }
+                Op::SubagentCompleted { report } => break report,
+                other => panic!("unexpected relayed op: {other:?}"),
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for SubagentCompleted over Hub");
+
+    assert!(
+        saw_acp_event,
+        "live AcpEvents for child subagent must be relayed"
+    );
+    assert_eq!(report.child_session_id, child_session_id);
+    assert_eq!(report.parent_session_id.as_deref(), Some("root-pane"));
+    assert_eq!(report.status, "end_turn");
+    assert_eq!(report.summary_text, "subagent done");
+    assert!(
+        report
+            .changed_files
+            .contains(&"subagent_out.txt".to_owned())
+    );
+
+    task.abort();
+    let _ = task.await;
+    web.close(None).await.unwrap();
+    drop(node);
+    hub.shutdown().await.unwrap();
+}

@@ -18,6 +18,7 @@ struct FullProbe {
     mode: RefCell<String>,
     model: RefCell<String>,
     thinking: RefCell<String>,
+    mcp_servers: RefCell<Vec<String>>,
 }
 
 impl FullProbe {
@@ -72,8 +73,13 @@ impl Agent for FullProbe {
         *self.mode.borrow_mut() = "code".into();
         *self.model.borrow_mut() = "alpha-1".into();
         *self.thinking.borrow_mut() = "low".into();
-        Ok(InitializeResponse::new(req.protocol_version)
-            .agent_capabilities(AgentCapabilities::new().load_session(true)))
+        Ok(
+            InitializeResponse::new(req.protocol_version).agent_capabilities(
+                AgentCapabilities::new()
+                    .load_session(true)
+                    .mcp_capabilities(McpCapabilities::new().http(true)),
+            ),
+        )
     }
 
     async fn authenticate(&self, _: AuthenticateRequest) -> Result<AuthenticateResponse> {
@@ -82,6 +88,16 @@ impl Agent for FullProbe {
 
     async fn new_session(&self, req: NewSessionRequest) -> Result<NewSessionResponse> {
         let _ = self.cwd.set(req.cwd);
+        *self.mcp_servers.borrow_mut() = req
+            .mcp_servers
+            .into_iter()
+            .map(|m| match m {
+                McpServer::Stdio(s) => format!("stdio:{}", s.name),
+                McpServer::Http(h) => format!("http:{}", h.name),
+                McpServer::Sse(s) => format!("sse:{}", s.name),
+                _ => "other".into(),
+            })
+            .collect();
         Ok(NewSessionResponse::new(SessionId::new("acp-sess-1"))
             .modes(self.modes())
             .config_options(self.config_options()))
@@ -271,9 +287,18 @@ impl Agent for FullProbe {
                 "mode": *self.mode.borrow(),
                 "model": *self.model.borrow(),
                 "thinking": *self.thinking.borrow(),
+                "mcp_servers": *self.mcp_servers.borrow(),
             });
             send(SessionUpdate::AgentMessageChunk(ContentChunk::new(
                 summary.to_string().into(),
+            )))
+            .await?;
+        } else if text == "subagent_edit" {
+            let cwd = self.cwd.get().ok_or_else(Error::internal_error)?;
+            std::fs::write(cwd.join("subagent_out.txt"), "isolated-worktree-result\n")
+                .map_err(|_| Error::internal_error())?;
+            send(SessionUpdate::AgentMessageChunk(ContentChunk::new(
+                "subagent done".into(),
             )))
             .await?;
         } else if text.starts_with("/compact") {

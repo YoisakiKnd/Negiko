@@ -15,6 +15,7 @@ pub fn routes() -> Router<App> {
         .route("/auth/login", post(login))
         .route("/auth/me", get(me))
         .route("/auth/logout", post(logout))
+        .route("/account/usage", get(account_usage))
         .route("/admin/users", get(users))
         .route("/admin/users/{id}/quota", patch(quota))
 }
@@ -179,6 +180,38 @@ async fn login(State(app): State<App>, Json(c): Json<Credentials>) -> Result<Jso
 
 async fn me(s: Session) -> Json<User> {
     Json(s.user)
+}
+
+async fn account_usage(
+    s: Session,
+    State(app): State<App>,
+) -> Result<Json<negiko_protocol::AccountUsage>> {
+    let (used_raw, quota_raw): (i64, Option<i64>) = sqlx::query_as(
+        "SELECT coalesce(tokens_used, 0), daily_token_quota
+         FROM users
+         LEFT JOIN daily_usage ON user_id = id AND day_utc = date('now')
+         WHERE id = ?",
+    )
+    .bind(&s.user.id)
+    .fetch_one(&app.db)
+    .await?;
+    let daily_used_tokens = u64::try_from(used_raw.max(0)).unwrap_or(0);
+    let daily_token_quota = quota_raw.and_then(|q| u64::try_from(q).ok());
+    let remaining_percent = daily_token_quota.map(|quota| {
+        if quota == 0 {
+            0.0
+        } else {
+            ((quota.saturating_sub(daily_used_tokens) as f64) / (quota as f64) * 100.0)
+                .clamp(0.0, 100.0)
+        }
+    });
+    let online_nodes = app.relay.lock().await.online_count(&s.user.id);
+    Ok(Json(negiko_protocol::AccountUsage {
+        daily_used_tokens,
+        daily_token_quota,
+        remaining_percent,
+        online_nodes,
+    }))
 }
 
 async fn logout(State(app): State<App>, s: Session) -> Result<StatusCode> {

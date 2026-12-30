@@ -4,6 +4,7 @@
 pub mod binary;
 pub mod cli;
 pub mod event;
+pub mod ops;
 pub mod provider;
 pub mod rpc;
 pub mod studio;
@@ -12,6 +13,7 @@ pub mod thread;
 pub use binary::*;
 pub use cli::*;
 pub use event::*;
+pub use ops::*;
 pub use provider::*;
 pub use rpc::*;
 pub use studio::*;

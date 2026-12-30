@@ -1621,3 +1621,919 @@ async fn local_studio_session_transcript_crud_and_summary_isolation() {
     };
     assert!(sessions.is_empty());
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn git_worktree_lifecycle_and_workspace_file_mutations() {
+    use std::os::unix::fs::symlink;
+    let dir = repo();
+    git(&dir, &["config", "user.name", "test"]);
+    git(&dir, &["config", "user.email", "test@example.org"]);
+    git(&dir, &["config", "commit.gpgsign", "false"]);
+    let node = NodeHandle::new(config(&dir)).unwrap();
+    let (_, mut ws) = serve(node).await;
+    let cwd = root(&dir);
+
+    // 1. Untracked file unified diff + unstaged diff + staged diff + base_ref + flag injection rejection
+    let new_file = format!("{cwd}/new.txt");
+    let Op::LocalFsSaved { sha256 } = execute(
+        &mut ws,
+        Op::LocalFsSave {
+            path: new_file.clone(),
+            content: "hello\nworld\n".into(),
+            expected_sha256: Some("absent".into()),
+        },
+    )
+    .await
+    else {
+        panic!("expected LocalFsSaved")
+    };
+    // SHA-256 mismatch conflict detection
+    assert!(matches!(
+        execute(
+            &mut ws,
+            Op::LocalFsSave {
+                path: new_file.clone(),
+                content: "conflict".into(),
+                expected_sha256: Some("wronghash".into()),
+            }
+        )
+        .await,
+        Op::Error { .. }
+    ));
+    // Valid SHA-256 update succeeds
+    assert!(matches!(
+        execute(
+            &mut ws,
+            Op::LocalFsSave {
+                path: new_file.clone(),
+                content: "hello\nupdated\n".into(),
+                expected_sha256: Some(sha256),
+            }
+        )
+        .await,
+        Op::LocalFsSaved { .. }
+    ));
+
+    let Op::LocalGitDiffPreview {
+        unified_diff,
+        truncated,
+        ..
+    } = execute(
+        &mut ws,
+        Op::LocalGitDiff {
+            cwd: cwd.clone(),
+            path: Some("new.txt".into()),
+            staged: false,
+            base_ref: None,
+        },
+    )
+    .await
+    else {
+        panic!("expected untracked diff preview")
+    };
+    assert!(!truncated);
+    assert!(unified_diff.contains("+updated"));
+
+    // Reject git flag injection on base_ref and checkout branch
+    assert!(matches!(
+        execute(
+            &mut ws,
+            Op::LocalGitDiff {
+                cwd: cwd.clone(),
+                path: None,
+                staged: false,
+                base_ref: Some("--output=/tmp/pwn".into()),
+            }
+        )
+        .await,
+        Op::Error { .. }
+    ));
+    assert!(matches!(
+        execute(
+            &mut ws,
+            Op::LocalGitCheckout {
+                cwd: cwd.clone(),
+                branch: "-evil".into(),
+                create: true,
+            }
+        )
+        .await,
+        Op::Error { .. }
+    ));
+
+    // Stage -> verify staged diff -> unstage -> stage -> commit
+    let Op::LocalGitState { changes, .. } = execute(
+        &mut ws,
+        Op::LocalGitStage {
+            cwd: cwd.clone(),
+            paths: vec!["new.txt".into()],
+            stage: true,
+        },
+    )
+    .await
+    else {
+        panic!()
+    };
+    assert!(
+        changes
+            .iter()
+            .any(|c| c.path == "new.txt" && c.index_status == 'A')
+    );
+
+    let Op::LocalGitDiffPreview { unified_diff, .. } = execute(
+        &mut ws,
+        Op::LocalGitDiff {
+            cwd: cwd.clone(),
+            path: Some("new.txt".into()),
+            staged: true,
+            base_ref: None,
+        },
+    )
+    .await
+    else {
+        panic!()
+    };
+    assert!(unified_diff.contains("+updated"));
+
+    let Op::LocalGitState { changes, .. } = execute(
+        &mut ws,
+        Op::LocalGitStage {
+            cwd: cwd.clone(),
+            paths: vec!["new.txt".into()],
+            stage: false,
+        },
+    )
+    .await
+    else {
+        panic!()
+    };
+    assert!(
+        changes
+            .iter()
+            .any(|c| c.path == "new.txt" && c.index_status == '?')
+    );
+
+    assert!(matches!(
+        execute(
+            &mut ws,
+            Op::LocalGitStage {
+                cwd: cwd.clone(),
+                paths: vec!["new.txt".into()],
+                stage: true,
+            }
+        )
+        .await,
+        Op::LocalGitState { .. }
+    ));
+    let Op::LocalGitCommitted {
+        commit_hash,
+        summary,
+    } = execute(
+        &mut ws,
+        Op::LocalGitCommit {
+            cwd: cwd.clone(),
+            message: "add new file".into(),
+        },
+    )
+    .await
+    else {
+        panic!("expected LocalGitCommitted")
+    };
+    assert!(!commit_hash.is_empty());
+    assert_eq!(summary, "add new file");
+
+    // Diff against HEAD~1 shows the committed addition
+    let Op::LocalGitDiffPreview { unified_diff, .. } = execute(
+        &mut ws,
+        Op::LocalGitDiff {
+            cwd: cwd.clone(),
+            path: None,
+            staged: false,
+            base_ref: Some("HEAD~1".into()),
+        },
+    )
+    .await
+    else {
+        panic!()
+    };
+    assert!(unified_diff.contains("+updated"));
+
+    // Branch creation & checkout back to main
+    let Op::LocalGitState { branch, .. } = execute(
+        &mut ws,
+        Op::LocalGitCheckout {
+            cwd: cwd.clone(),
+            branch: "feature/test".into(),
+            create: true,
+        },
+    )
+    .await
+    else {
+        panic!()
+    };
+    assert_eq!(branch.as_deref(), Some("feature/test"));
+    let Op::LocalGitBranchList {
+        current,
+        branches,
+        worktrees,
+    } = execute(&mut ws, Op::LocalGitBranches { cwd: cwd.clone() }).await
+    else {
+        panic!()
+    };
+    assert_eq!(current.as_deref(), Some("feature/test"));
+    assert!(branches.contains(&"main".to_owned()));
+    assert!(branches.contains(&"feature/test".to_owned()));
+    assert_eq!(worktrees.len(), 1);
+    assert!(worktrees[0].is_main);
+
+    assert!(matches!(
+        execute(
+            &mut ws,
+            Op::LocalGitCheckout {
+                cwd: cwd.clone(),
+                branch: "main".into(),
+                create: false,
+            }
+        )
+        .await,
+        Op::LocalGitState { branch: Some(b), .. } if b == "main"
+    ));
+
+    // 2. Parallel Worktree Creation: .negiko/ must NEVER show up in git status!
+    let Op::LocalWorktreeCreated { worktree } = execute(
+        &mut ws,
+        Op::LocalWorktreeCreate {
+            cwd: cwd.clone(),
+            name: "Parallel Task!".into(),
+            base_ref: None,
+        },
+    )
+    .await
+    else {
+        panic!("expected LocalWorktreeCreated")
+    };
+    assert_eq!(worktree.branch.as_deref(), Some("negiko/parallel-task"));
+    assert!(worktree.is_managed);
+    assert!(!worktree.is_main);
+
+    let Op::LocalGitState { changes, .. } =
+        execute(&mut ws, Op::LocalGitStatus { cwd: cwd.clone() }).await
+    else {
+        panic!()
+    };
+    assert!(
+        changes.is_empty(),
+        ".negiko/ must be excluded from git status, got: {changes:?}"
+    );
+
+    // Parallel edits in worktree vs main tree without collision
+    assert!(matches!(
+        execute(
+            &mut ws,
+            Op::LocalFsSave {
+                path: format!("{}/parallel.txt", worktree.path),
+                content: "from-worktree\n".into(),
+                expected_sha256: None,
+            }
+        )
+        .await,
+        Op::LocalFsSaved { .. }
+    ));
+    assert!(!dir.path().join("parallel.txt").exists());
+
+    // Merging a dirty worktree must fail
+    assert!(matches!(
+        execute(
+            &mut ws,
+            Op::LocalWorktreeMerge {
+                cwd: cwd.clone(),
+                worktree_path: worktree.path.clone(),
+                remove_after: true,
+            }
+        )
+        .await,
+        Op::Error { message, .. } if message.contains("uncommitted")
+    ));
+
+    // Commit inside worktree, then merge + remove_after into main
+    assert!(matches!(
+        execute(
+            &mut ws,
+            Op::LocalGitStage {
+                cwd: worktree.path.clone(),
+                paths: vec!["parallel.txt".into()],
+                stage: true,
+            }
+        )
+        .await,
+        Op::LocalGitState { .. }
+    ));
+    assert!(matches!(
+        execute(
+            &mut ws,
+            Op::LocalGitCommit {
+                cwd: worktree.path.clone(),
+                message: "worktree commit".into(),
+            }
+        )
+        .await,
+        Op::LocalGitCommitted { .. }
+    ));
+    let Op::LocalWorktreeMerged {
+        commit_hash,
+        removed,
+    } = execute(
+        &mut ws,
+        Op::LocalWorktreeMerge {
+            cwd: cwd.clone(),
+            worktree_path: worktree.path.clone(),
+            remove_after: true,
+        },
+    )
+    .await
+    else {
+        panic!("expected LocalWorktreeMerged")
+    };
+    assert!(!commit_hash.is_empty());
+    assert!(removed);
+    assert!(!Path::new(&worktree.path).exists());
+    assert_eq!(
+        fs::read_to_string(dir.path().join("parallel.txt")).unwrap(),
+        "from-worktree\n"
+    );
+
+    // Refusing to remove main worktree
+    assert!(matches!(
+        execute(
+            &mut ws,
+            Op::LocalWorktreeRemove {
+                cwd: cwd.clone(),
+                worktree_path: cwd.clone(),
+                force: true,
+            }
+        )
+        .await,
+        Op::Error { message, .. } if message.contains("main worktree")
+    ));
+
+    // 3. Rename, Delete, and symlink / allowed-root deletion refusal
+    assert_eq!(
+        execute(
+            &mut ws,
+            Op::LocalFsRename {
+                from_path: new_file,
+                to_path: format!("{cwd}/renamed.txt"),
+            }
+        )
+        .await,
+        Op::Ack
+    );
+    assert!(dir.path().join("renamed.txt").is_file());
+    assert_eq!(
+        execute(
+            &mut ws,
+            Op::LocalFsDelete {
+                path: format!("{cwd}/renamed.txt"),
+            }
+        )
+        .await,
+        Op::Ack
+    );
+    assert!(!dir.path().join("renamed.txt").exists());
+    // Refusing to delete allowed root itself
+    assert!(matches!(
+        execute(&mut ws, Op::LocalFsDelete { path: cwd.clone() }).await,
+        Op::Error { .. }
+    ));
+    // Refusing symlink save/delete
+    let outside = tempdir().unwrap();
+    fs::write(outside.path().join("secret"), "nope").unwrap();
+    symlink(outside.path().join("secret"), dir.path().join("link.txt")).unwrap();
+    assert!(matches!(
+        execute(
+            &mut ws,
+            Op::LocalFsSave {
+                path: format!("{cwd}/link.txt"),
+                content: "overwrite".into(),
+                expected_sha256: None,
+            }
+        )
+        .await,
+        Op::Error { .. }
+    ));
+    assert!(matches!(
+        execute(
+            &mut ws,
+            Op::LocalFsDelete {
+                path: format!("{cwd}/link.txt"),
+            }
+        )
+        .await,
+        Op::Error { .. }
+    ));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn ssrf_web_tools_and_workspace_rules() {
+    use std::os::unix::fs::symlink;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    // 1. Default strict SSRF WebClient blocks loopback, metadata IP, file://, and non-global URLs
+    let strict = negiko_llm::WebClient::new();
+    for bad in [
+        "http://127.0.0.1:80/",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://localhost:8080/secret",
+        "file:///etc/passwd",
+    ] {
+        assert!(
+            matches!(
+                strict.fetch_url(bad).await,
+                Err(negiko_llm::WebError::Blocked(_))
+            ),
+            "expected SSRF block for {bad}"
+        );
+    }
+
+    // 2. Local mock HTTP server proving redirect-following, HTML parsing, and DDG Lite search parsing
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        for _ in 0..4 {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(stream);
+                let mut line = String::new();
+                if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                    return;
+                }
+                let mut hdr = String::new();
+                while reader.read_line(&mut hdr).await.unwrap_or(0) > 2 {
+                    hdr.clear();
+                }
+                let path = line.split_whitespace().nth(1).unwrap_or("/");
+                let resp = if path.starts_with("/redirect") {
+                    "HTTP/1.1 302 Found\r\nLocation: /page\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned()
+                } else if path.starts_with("/page") {
+                    let body = "<html><head><title>Negiko &amp; Guide</title><style>.x{}</style></head><body><script>bad()</script><h1>Title</h1><p>Clean &lt;body&gt;</p></body></html>";
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    )
+                } else if path.starts_with("/search") {
+                    let body = r#"<table>
+                        <tr><td><a class="result-link" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.rs%2Fnegiko">Negiko Docs</a></td></tr>
+                        <tr><td class="result-snippet">Rust workspace engine</td></tr>
+                    </table>"#;
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    )
+                } else {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_owned()
+                };
+                let _ = reader.get_mut().write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let dir = tempdir().unwrap();
+    let outside = tempdir().unwrap();
+    fs::write(dir.path().join("AGENTS.md"), "Always run cargo test.\n").unwrap();
+    fs::write(outside.path().join("CLAUDE.md"), "Secret outside rule\n").unwrap();
+    symlink(
+        outside.path().join("CLAUDE.md"),
+        dir.path().join("CLAUDE.md"),
+    )
+    .unwrap();
+
+    let web = negiko_llm::WebClient::for_testing(format!("http://{addr}/search"));
+    let node = NodeHandle::with_web_client(config(&dir), web).unwrap();
+    let (_, mut ws) = serve(node).await;
+
+    let Op::LocalWebFetched {
+        url,
+        title,
+        content,
+        truncated,
+    } = execute(
+        &mut ws,
+        Op::LocalWebFetch {
+            url: format!("http://{addr}/redirect"),
+        },
+    )
+    .await
+    else {
+        panic!("expected LocalWebFetched")
+    };
+    assert!(url.ends_with("/page"));
+    assert_eq!(title.as_deref(), Some("Negiko & Guide"));
+    assert!(content.contains("Title") && content.contains("Clean <body>"));
+    assert!(!content.contains("bad()"));
+    assert!(!truncated);
+
+    let Op::LocalWebSearchResults { results } = execute(
+        &mut ws,
+        Op::LocalWebSearch {
+            query: "negiko".into(),
+            max_results: Some(5),
+        },
+    )
+    .await
+    else {
+        panic!("expected LocalWebSearchResults")
+    };
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].title, "Negiko Docs");
+    assert_eq!(results[0].url, "https://docs.rs/negiko");
+    assert_eq!(results[0].snippet, "Rust workspace engine");
+
+    // Workspace rules: reads AGENTS.md and ignores symlinked CLAUDE.md
+    let workspace = dir
+        .path()
+        .canonicalize()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let Op::LocalWorkspaceRulesLoaded {
+        files,
+        combined_prompt,
+    } = execute(&mut ws, Op::LocalWorkspaceRules { workspace }).await
+    else {
+        panic!("expected LocalWorkspaceRulesLoaded")
+    };
+    assert_eq!(files, vec!["AGENTS.md"]);
+    assert!(combined_prompt.contains("Always run cargo test."));
+    assert!(!combined_prompt.contains("Secret outside rule"));
+
+    server.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn mcp_stdio_http_persistence_and_acp_forwarding() {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+    let dir = repo();
+    let paths = ConfigPaths::resolve(Some(dir.path().join(".cfg"))).unwrap();
+    let mut cfg = paths.load_or_init().unwrap();
+    cfg.allowed_roots = vec![dir.path().into()];
+
+    let mcp_exe = build_example("mcp_probe");
+    let acp_exe = build_example("acp_full_probe");
+
+    // Start a tiny mock HTTP MCP JSON-RPC server returning session ID + SSE tool result!
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let http_addr = listener.local_addr().unwrap();
+    let http_server = tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(stream);
+                let mut req_line = String::new();
+                if reader.read_line(&mut req_line).await.unwrap_or(0) == 0 {
+                    return;
+                }
+                let mut content_len = 0usize;
+                let mut session_hdr = String::new();
+                let mut auth_hdr = String::new();
+                loop {
+                    let mut h = String::new();
+                    let n = reader.read_line(&mut h).await.unwrap_or(0);
+                    if n <= 2 {
+                        break;
+                    }
+                    if let Some((k, v)) = h.split_once(':') {
+                        if k.eq_ignore_ascii_case("content-length") {
+                            content_len = v.trim().parse().unwrap_or(0);
+                        } else if k.eq_ignore_ascii_case("mcp-session-id") {
+                            session_hdr = v.trim().to_owned();
+                        } else if k.eq_ignore_ascii_case("x-api-key") {
+                            auth_hdr = v.trim().to_owned();
+                        }
+                    }
+                }
+                let mut body = vec![0u8; content_len];
+                let _ = reader.read_exact(&mut body).await;
+                let req: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+                let resp = match req["method"].as_str().unwrap_or("") {
+                    "initialize" => {
+                        let json_body = serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "id": req["id"],
+                            "result": { "protocolVersion": "2024-11-05", "capabilities": { "tools": {} } }
+                        })
+                        .to_string();
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: sess-42\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            json_body.len(),
+                            json_body
+                        )
+                    }
+                    "notifications/initialized" => {
+                        "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_owned()
+                    }
+                    "tools/list" => {
+                        let json_body = serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "id": req["id"],
+                            "result": {
+                                "tools": [{
+                                    "name": "http_echo",
+                                    "description": "HTTP tool",
+                                    "inputSchema": { "type": "object" }
+                                }]
+                            }
+                        })
+                        .to_string();
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            json_body.len(),
+                            json_body
+                        )
+                    }
+                    "tools/call" => {
+                        let sse = format!(
+                            "event: message\ndata: {}\n\n",
+                            serde_json::json!({
+                                "jsonrpc": "2.0",
+                                "id": req["id"],
+                                "result": {
+                                    "content": [{
+                                        "type": "text",
+                                        "text": format!("http:{}:sid={session_hdr}:key={auth_hdr}", req["params"]["arguments"]["v"].as_str().unwrap_or(""))
+                                    }],
+                                    "isError": false
+                                }
+                            })
+                        );
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            sse.len(),
+                            sse
+                        )
+                    }
+                    _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_owned(),
+                };
+                let _ = reader.get_mut().write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let node = NodeHandle::new(cfg).unwrap();
+    let (_, mut ws) = serve(node).await;
+
+    let stdio_server = McpServerDefinition {
+        id: "stdio-mcp".into(),
+        label: "Stdio Probe".into(),
+        enabled: true,
+        transport: McpTransport::Stdio {
+            command: mcp_exe,
+            args: vec![],
+            env: [("MCP_PROBE_PREFIX".into(), "probe".into())].into(),
+        },
+    };
+    let http_mcp = McpServerDefinition {
+        id: "http-mcp".into(),
+        label: "HTTP Probe".into(),
+        enabled: true,
+        transport: McpTransport::Http {
+            url: format!("http://{http_addr}/mcp"),
+            headers: [("x-api-key".into(), "tok123".into())].into(),
+        },
+    };
+
+    for server in [&stdio_server, &http_mcp] {
+        assert!(matches!(
+            execute(
+                &mut ws,
+                Op::LocalMcpUpsert {
+                    server: server.clone()
+                }
+            )
+            .await,
+            Op::LocalConfigState { mcp_servers, .. } if mcp_servers.iter().any(|m| m.id == server.id)
+        ));
+        assert!(matches!(op(&mut ws).await, Op::NodePresence { .. }));
+    }
+
+    // Persisted in node.toml across reload
+    let reloaded = paths.load().unwrap();
+    assert_eq!(reloaded.mcp_servers.len(), 2);
+
+    // List tools across both stdio & HTTP servers
+    let Op::LocalMcpTools { tools } =
+        execute(&mut ws, Op::LocalMcpToolsList { server_id: None }).await
+    else {
+        panic!("expected LocalMcpTools")
+    };
+    assert!(
+        tools
+            .iter()
+            .any(|t| t.server_id == "stdio-mcp" && t.name == "ping")
+    );
+    assert!(
+        tools
+            .iter()
+            .any(|t| t.server_id == "http-mcp" && t.name == "http_echo")
+    );
+
+    // Call stdio tool & HTTP SSE tool
+    let Op::LocalMcpToolResult { content, is_error } = execute(
+        &mut ws,
+        Op::LocalMcpToolCall {
+            server_id: "stdio-mcp".into(),
+            tool_name: "ping".into(),
+            arguments: serde_json::json!({ "text": "world" }),
+        },
+    )
+    .await
+    else {
+        panic!("expected stdio tool result")
+    };
+    assert!(!is_error);
+    assert_eq!(content, "probe:world:init=true");
+
+    let Op::LocalMcpToolResult { content, is_error } = execute(
+        &mut ws,
+        Op::LocalMcpToolCall {
+            server_id: "http-mcp".into(),
+            tool_name: "http_echo".into(),
+            arguments: serde_json::json!({ "v": "ok" }),
+        },
+    )
+    .await
+    else {
+        panic!("expected HTTP tool result")
+    };
+    assert!(!is_error);
+    assert_eq!(content, "http:ok:sid=sess-42:key=tok123");
+
+    // Verify enabled MCP servers are forwarded to ACP NewSessionRequest!
+    let agent = AgentDefinition {
+        driver: AgentDriver::Acp,
+        id: "acp-mcp".into(),
+        label: "ACP MCP".into(),
+        command: acp_exe,
+        args: vec![],
+        env: Default::default(),
+    };
+    assert!(matches!(
+        execute(&mut ws, Op::LocalAgentUpsert { agent }).await,
+        Op::LocalConfigState { .. }
+    ));
+    assert!(matches!(op(&mut ws).await, Op::NodePresence { .. }));
+    let Op::AcpSpawned { session_id, .. } = execute(
+        &mut ws,
+        Op::AcpSpawn {
+            agent: "acp-mcp".into(),
+            cwd: root(&dir),
+            resume_session: None,
+        },
+    )
+    .await
+    else {
+        panic!()
+    };
+    assert!(matches!(
+        op(&mut ws).await,
+        Op::AcpEvent {
+            event: Event::SessionState { .. },
+            ..
+        }
+    ));
+    assert_eq!(
+        execute(
+            &mut ws,
+            Op::AcpPrompt {
+                session_id,
+                blocks: vec![ContentBlock::Text {
+                    text: "status".into()
+                }],
+                delivery: PromptDelivery::Immediate,
+            }
+        )
+        .await,
+        Op::Ack
+    );
+    let mut status_text = String::new();
+    loop {
+        if let Op::AcpEvent { event, .. } = op(&mut ws).await {
+            match event {
+                Event::TextDelta { text } => status_text.push_str(&text),
+                Event::TurnCompleted { .. } => break,
+                Event::Error { message, .. } => panic!("{message}"),
+                _ => {}
+            }
+        }
+    }
+    let status: serde_json::Value = serde_json::from_str(&status_text).unwrap();
+    let forwarded = status["mcp_servers"].as_array().unwrap();
+    assert!(forwarded.contains(&serde_json::json!("stdio:stdio-mcp")));
+    assert!(forwarded.contains(&serde_json::json!("http:http-mcp")));
+
+    assert_eq!(execute(&mut ws, Op::AcpClose { session_id }).await, Op::Ack);
+    assert!(matches!(
+        execute(
+            &mut ws,
+            Op::LocalMcpRemove {
+                server_id: "http-mcp".into()
+            }
+        )
+        .await,
+        Op::LocalConfigState { mcp_servers, .. } if mcp_servers.len() == 1
+    ));
+
+    http_server.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn subagent_spawn_worktree_isolation_and_completion_report() {
+    let dir = repo();
+    let acp_exe = build_example("acp_full_probe");
+    let node = NodeHandle::new(config(&dir)).unwrap();
+    let (_, mut ws) = serve(node).await;
+    let agent = AgentDefinition {
+        driver: AgentDriver::Acp,
+        id: "acp-worker".into(),
+        label: "ACP Worker".into(),
+        command: acp_exe,
+        args: vec![],
+        env: Default::default(),
+    };
+    assert!(matches!(
+        execute(&mut ws, Op::LocalAgentUpsert { agent }).await,
+        Op::LocalConfigState { .. }
+    ));
+    assert!(matches!(op(&mut ws).await, Op::NodePresence { .. }));
+
+    let Op::SubagentSpawned {
+        child_session_id,
+        driver,
+        cwd: child_cwd,
+        worktree_path,
+        branch,
+        ..
+    } = execute(
+        &mut ws,
+        Op::SubagentSpawn {
+            parent_session_id: Some("parent-1".into()),
+            agent: "acp-worker".into(),
+            cwd: root(&dir),
+            prompt: "subagent_edit".into(),
+            isolate_worktree: true,
+            worktree_name: Some("worker-a".into()),
+        },
+    )
+    .await
+    else {
+        panic!("expected SubagentSpawned")
+    };
+    assert_eq!(driver, AgentDriver::Acp);
+    assert_eq!(branch.as_deref(), Some("negiko/worker-a"));
+    let wt = worktree_path.expect("expected isolated worktree path");
+    assert_eq!(child_cwd, wt);
+
+    let report = loop {
+        match op(&mut ws).await {
+            Op::SubagentCompleted { report } => break report,
+            Op::AcpEvent { .. } => {}
+            other => panic!("unexpected frame while waiting for subagent: {other:?}"),
+        }
+    };
+    assert_eq!(report.child_session_id, child_session_id);
+    assert_eq!(report.parent_session_id.as_deref(), Some("parent-1"));
+    assert_eq!(report.branch.as_deref(), Some("negiko/worker-a"));
+    assert_eq!(report.status, "end_turn");
+    assert_eq!(report.summary_text, "subagent done");
+    assert!(
+        report
+            .changed_files
+            .contains(&"subagent_out.txt".to_owned())
+    );
+    // Isolated edit lives only in the worktree, not in main tree!
+    assert!(!dir.path().join("subagent_out.txt").exists());
+    assert!(Path::new(&wt).join("subagent_out.txt").is_file());
+    assert_eq!(
+        execute(
+            &mut ws,
+            Op::AcpClose {
+                session_id: child_session_id
+            }
+        )
+        .await,
+        Op::Ack
+    );
+}

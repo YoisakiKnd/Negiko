@@ -8,8 +8,9 @@ use agent_client_protocol::{self as acp, Agent};
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
 use negiko_protocol::{
-    CliChoice, CliConfigOption, ContentBlock, FileLocation, PermissionKind as Kind,
-    PermissionOption, PlanItem, SlashCommand, ToolStatus, UnifiedEvent as Event,
+    CliChoice, CliConfigOption, ContentBlock, FileLocation, McpServerDefinition, McpTransport,
+    PermissionKind as Kind, PermissionOption, PlanItem, SlashCommand, ToolStatus,
+    UnifiedEvent as Event,
 };
 use similar::TextDiff;
 use std::{
@@ -491,6 +492,33 @@ impl acp::Client for Callbacks {
     }
 }
 
+fn acp_mcp_servers(servers: &[McpServerDefinition], allow_http: bool) -> Vec<acp::McpServer> {
+    servers
+        .iter()
+        .filter(|s| s.enabled)
+        .filter_map(|s| match &s.transport {
+            McpTransport::Stdio { command, args, env } => Some(acp::McpServer::Stdio(
+                acp::McpServerStdio::new(s.id.clone(), command.clone())
+                    .args(args.clone())
+                    .env(
+                        env.iter()
+                            .map(|(k, v)| acp::EnvVariable::new(k.clone(), v.clone()))
+                            .collect(),
+                    ),
+            )),
+            McpTransport::Http { url, headers } if allow_http => Some(acp::McpServer::Http(
+                acp::McpServerHttp::new(s.id.clone(), url.clone()).headers(
+                    headers
+                        .iter()
+                        .map(|(k, v)| acp::HttpHeader::new(k.clone(), v.clone()))
+                        .collect(),
+                ),
+            )),
+            McpTransport::Http { .. } => None,
+        })
+        .collect()
+}
+
 pub(super) async fn run(
     host: Rc<Host>,
     cfg: AgentConfig,
@@ -524,6 +552,10 @@ pub(super) async fn run(
         .client_capabilities(acp::ClientCapabilities::new().fs(fs).terminal(true));
     let (session, modes, options) = tokio::time::timeout(Duration::from_secs(29), async {
         let init = connection.initialize(init).await?;
+        let mcp_servers = acp_mcp_servers(
+            &host.mcp_servers,
+            init.agent_capabilities.mcp_capabilities.http,
+        );
         if let Some(id) = &host.resume {
             ensure!(
                 init.agent_capabilities.load_session,
@@ -531,12 +563,14 @@ pub(super) async fn run(
             );
             let sid = acp::SessionId::new(id.clone());
             let response = connection
-                .load_session(acp::LoadSessionRequest::new(sid.clone(), &host.cwd))
+                .load_session(
+                    acp::LoadSessionRequest::new(sid.clone(), &host.cwd).mcp_servers(mcp_servers),
+                )
                 .await?;
             Ok::<_, anyhow::Error>((sid, response.modes, response.config_options))
         } else {
             let response = connection
-                .new_session(acp::NewSessionRequest::new(&host.cwd))
+                .new_session(acp::NewSessionRequest::new(&host.cwd).mcp_servers(mcp_servers))
                 .await?;
             Ok((response.session_id, response.modes, response.config_options))
         }

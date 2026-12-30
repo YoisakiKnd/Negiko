@@ -5,5 +5,7 @@ mod completions;
 mod messages;
 mod responses;
 mod router;
+pub mod web;
 
 pub use router::*;
+pub use web::{FetchedPage, WebClient, WebError};

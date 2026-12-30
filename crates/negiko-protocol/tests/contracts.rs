@@ -377,3 +377,44 @@ fn stage1_cli_controls_and_studio_records_roundtrip_and_bound_size() {
     }];
     assert!(record.into_parts().is_err());
 }
+
+#[test]
+fn stage2_git_worktree_mcp_web_rules_and_subagent_contracts_roundtrip() {
+    let s = Uuid::from_u128(123);
+    for payload in [
+        json!({"op":"local.git_diff","cwd":"/work","path":"a.rs","staged":true,"base_ref":"main"}),
+        json!({"op":"local.git_diff_preview","path":"a.rs","unified_diff":"+x","truncated":false}),
+        json!({"op":"local.git_stage","cwd":"/work","paths":["a.rs"],"stage":true}),
+        json!({"op":"local.git_commit","cwd":"/work","message":"feat: init"}),
+        json!({"op":"local.git_committed","commit_hash":"abc1234","summary":"feat: init"}),
+        json!({"op":"local.git_branches","cwd":"/work"}),
+        json!({"op":"local.git_branch_list","current":"main","branches":["main"],"worktrees":[{"path":"/work","branch":"main","head":"abc","is_main":true,"is_managed":false}]}),
+        json!({"op":"local.git_checkout","cwd":"/work","branch":"feat","create":true}),
+        json!({"op":"local.worktree_create","cwd":"/work","name":"task-1","base_ref":null}),
+        json!({"op":"local.worktree_created","worktree":{"path":"/work/.negiko/worktrees/task-1","branch":"negiko/task-1","head":"abc","is_main":false,"is_managed":true}}),
+        json!({"op":"local.worktree_merge","cwd":"/work","worktree_path":"/work/.negiko/worktrees/task-1","remove_after":true}),
+        json!({"op":"local.worktree_merged","commit_hash":"def5678","removed":true}),
+        json!({"op":"local.worktree_remove","cwd":"/work","worktree_path":"/work/.negiko/worktrees/task-1","force":false}),
+        json!({"op":"local.fs_save","path":"/work/a.rs","content":"hi","expected_sha256":null}),
+        json!({"op":"local.fs_saved","sha256":"deadbeef"}),
+        json!({"op":"local.fs_rename","from_path":"/work/a.rs","to_path":"/work/b.rs"}),
+        json!({"op":"local.fs_delete","path":"/work/b.rs"}),
+        json!({"op":"local.workspace_rules","workspace":"/work"}),
+        json!({"op":"local.workspace_rules_loaded","files":["AGENTS.md"],"combined_prompt":"# AGENTS.md\n\nRule\n"}),
+        json!({"op":"local.web_fetch","url":"https://example.com"}),
+        json!({"op":"local.web_fetched","url":"https://example.com","title":"Example","content":"Hello","truncated":false}),
+        json!({"op":"local.web_search","query":"rust","max_results":5}),
+        json!({"op":"local.web_search_results","results":[{"title":"Rust","url":"https://rust-lang.org","snippet":"Fast"}]}),
+        json!({"op":"local.mcp_upsert","server":{"id":"s1","label":"Stdio","enabled":true,"transport":{"type":"stdio","command":"mcp","args":[],"env":{}}}}),
+        json!({"op":"local.mcp_remove","server_id":"s1"}),
+        json!({"op":"local.mcp_tools_list","server_id":"s1"}),
+        json!({"op":"local.mcp_tools","tools":[{"server_id":"s1","name":"ping","description":"Ping","input_schema":{"type":"object"}}]}),
+        json!({"op":"local.mcp_tool_call","server_id":"s1","tool_name":"ping","arguments":{"text":"hi"}}),
+        json!({"op":"local.mcp_tool_result","content":"pong","is_error":false}),
+        json!({"op":"subagent.spawn","parent_session_id":"p1","agent":"pi","cwd":"/work","prompt":"do it","isolate_worktree":true,"worktree_name":"w1"}),
+        json!({"op":"subagent.spawned","child_session_id":s,"driver":"pi_rpc","external_session_id":"s.jsonl","cwd":"/work/.negiko/worktrees/w1","worktree_path":"/work/.negiko/worktrees/w1","branch":"negiko/w1"}),
+        json!({"op":"subagent.completed","report":{"child_session_id":s,"parent_session_id":"p1","agent":"pi","cwd":"/work/.negiko/worktrees/w1","worktree_path":"/work/.negiko/worktrees/w1","branch":"negiko/w1","status":"end_turn","summary_text":"done","changed_files":["a.rs"],"usage":null,"duration_ms":42}}),
+    ] {
+        roundtrip(payload);
+    }
+}

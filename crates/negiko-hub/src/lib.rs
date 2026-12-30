@@ -13,6 +13,7 @@ pub mod providers;
 mod relay;
 mod studio;
 mod threads;
+mod web;
 
 use anyhow::{Context, Result};
 use axum::Router;
@@ -31,6 +32,7 @@ struct Hub {
     db: sqlx::SqlitePool,
     vault: crypto::Vault,
     llm: negiko_llm::LlmClient,
+    web: negiko_llm::WebClient,
     bridge_url: Option<String>,
     pairing: Mutex<pairing::Pairing>,
     relay: Mutex<relay::Relay>,
@@ -68,6 +70,7 @@ pub async fn start_hub_server(config: HubConfig) -> Result<(SocketAddr, Shutdown
         bridge_url: config.bridge_url()?,
         db: db::connect(&config.database_url).await?,
         llm: negiko_llm::LlmClient::new()?,
+        web: negiko_llm::WebClient::new(),
         pairing: Mutex::default(),
         relay: Mutex::default(),
         turns: Default::default(),
@@ -92,6 +95,7 @@ pub async fn start_hub_server(config: HubConfig) -> Result<(SocketAddr, Shutdown
         .merge(providers::routes())
         .merge(threads::routes())
         .merge(studio::routes())
+        .merge(web::routes())
         .merge(bots::routes())
         .merge(pairing::routes())
         .merge(bridge_hub::routes())

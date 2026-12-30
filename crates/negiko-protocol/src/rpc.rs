@@ -1,7 +1,8 @@
 //! JSON text frames. Responses echo the request ID; session events are routed
 //! by session UUID. Security policy announcements originate at the node only.
 use crate::{
-    AgentDriver, CanonicalMessage, ContentBlock, PromptDelivery, StudioSessionRecord, UnifiedEvent,
+    AgentDriver, CanonicalMessage, ContentBlock, McpServerDefinition, McpToolSpec, PromptDelivery,
+    StudioSessionRecord, SubagentReport, UnifiedEvent, WebSearchResult, WorktreeInfo,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -236,6 +237,8 @@ pub enum ControlOp {
         agents: Vec<AgentDefinition>,
         recipes: Vec<RecipeDefinition>,
         allowed_roots: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        mcp_servers: Vec<McpServerDefinition>,
     },
     #[serde(rename = "local.agent_upsert")]
     LocalAgentUpsert { agent: AgentDefinition },
@@ -245,6 +248,151 @@ pub enum ControlOp {
     LocalRecipeUpsert { recipe: RecipeDefinition },
     #[serde(rename = "local.recipe_remove")]
     LocalRecipeRemove { recipe_id: String },
+    #[serde(rename = "local.mcp_upsert")]
+    LocalMcpUpsert { server: McpServerDefinition },
+    #[serde(rename = "local.mcp_remove")]
+    LocalMcpRemove { server_id: String },
+    #[serde(rename = "local.mcp_tools_list")]
+    LocalMcpToolsList {
+        #[serde(default)]
+        server_id: Option<String>,
+    },
+    #[serde(rename = "local.mcp_tools")]
+    LocalMcpTools { tools: Vec<McpToolSpec> },
+    #[serde(rename = "local.mcp_tool_call")]
+    LocalMcpToolCall {
+        server_id: String,
+        tool_name: String,
+        arguments: serde_json::Value,
+    },
+    #[serde(rename = "local.mcp_tool_result")]
+    LocalMcpToolResult { content: String, is_error: bool },
+    #[serde(rename = "local.workspace_rules")]
+    LocalWorkspaceRules { workspace: String },
+    #[serde(rename = "local.workspace_rules_loaded")]
+    LocalWorkspaceRulesLoaded {
+        files: Vec<String>,
+        combined_prompt: String,
+    },
+    #[serde(rename = "local.web_fetch")]
+    LocalWebFetch { url: String },
+    #[serde(rename = "local.web_fetched")]
+    LocalWebFetched {
+        url: String,
+        title: Option<String>,
+        content: String,
+        truncated: bool,
+    },
+    #[serde(rename = "local.web_search")]
+    LocalWebSearch {
+        query: String,
+        #[serde(default)]
+        max_results: Option<u8>,
+    },
+    #[serde(rename = "local.web_search_results")]
+    LocalWebSearchResults { results: Vec<WebSearchResult> },
+    #[serde(rename = "local.fs_save")]
+    LocalFsSave {
+        path: String,
+        content: String,
+        #[serde(default)]
+        expected_sha256: Option<String>,
+    },
+    #[serde(rename = "local.fs_saved")]
+    LocalFsSaved { sha256: String },
+    #[serde(rename = "local.fs_rename")]
+    LocalFsRename { from_path: String, to_path: String },
+    #[serde(rename = "local.fs_delete")]
+    LocalFsDelete { path: String },
+    #[serde(rename = "local.git_diff")]
+    LocalGitDiff {
+        cwd: String,
+        path: Option<String>,
+        #[serde(default)]
+        staged: bool,
+        base_ref: Option<String>,
+    },
+    #[serde(rename = "local.git_diff_preview")]
+    LocalGitDiffPreview {
+        path: Option<String>,
+        unified_diff: String,
+        truncated: bool,
+    },
+    #[serde(rename = "local.git_stage")]
+    LocalGitStage {
+        cwd: String,
+        paths: Vec<String>,
+        stage: bool,
+    },
+    #[serde(rename = "local.git_commit")]
+    LocalGitCommit { cwd: String, message: String },
+    #[serde(rename = "local.git_committed")]
+    LocalGitCommitted {
+        commit_hash: String,
+        summary: String,
+    },
+    #[serde(rename = "local.git_branches")]
+    LocalGitBranches { cwd: String },
+    #[serde(rename = "local.git_branch_list")]
+    LocalGitBranchList {
+        current: Option<String>,
+        branches: Vec<String>,
+        worktrees: Vec<WorktreeInfo>,
+    },
+    #[serde(rename = "local.git_checkout")]
+    LocalGitCheckout {
+        cwd: String,
+        branch: String,
+        #[serde(default)]
+        create: bool,
+    },
+    #[serde(rename = "local.worktree_create")]
+    LocalWorktreeCreate {
+        cwd: String,
+        name: String,
+        base_ref: Option<String>,
+    },
+    #[serde(rename = "local.worktree_created")]
+    LocalWorktreeCreated { worktree: WorktreeInfo },
+    #[serde(rename = "local.worktree_merge")]
+    LocalWorktreeMerge {
+        cwd: String,
+        worktree_path: String,
+        #[serde(default)]
+        remove_after: bool,
+    },
+    #[serde(rename = "local.worktree_merged")]
+    LocalWorktreeMerged { commit_hash: String, removed: bool },
+    #[serde(rename = "local.worktree_remove")]
+    LocalWorktreeRemove {
+        cwd: String,
+        worktree_path: String,
+        #[serde(default)]
+        force: bool,
+    },
+    #[serde(rename = "subagent.spawn")]
+    SubagentSpawn {
+        parent_session_id: Option<String>,
+        agent: String,
+        cwd: String,
+        prompt: String,
+        #[serde(default)]
+        isolate_worktree: bool,
+        worktree_name: Option<String>,
+    },
+    #[serde(rename = "subagent.spawned")]
+    SubagentSpawned {
+        child_session_id: Uuid,
+        #[serde(default, skip_serializing_if = "is_default")]
+        driver: AgentDriver,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        external_session_id: Option<String>,
+        cwd: String,
+        worktree_path: Option<String>,
+        branch: Option<String>,
+    },
+    #[serde(rename = "subagent.completed")]
+    SubagentCompleted { report: Box<SubagentReport> },
     #[serde(rename = "local.open_app")]
     LocalOpenApp {
         app: String,

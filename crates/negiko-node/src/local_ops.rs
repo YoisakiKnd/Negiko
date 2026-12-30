@@ -1,7 +1,9 @@
-use crate::{NodeHandle, Origin, config::Recipe};
+use crate::{NodeHandle, Origin, config::Recipe, git_ops, sandbox};
 use anyhow::{Context, Result, ensure};
 use async_trait::async_trait;
-use negiko_protocol::{ControlOp as Op, FsEntry, GitChange, SecurityMode};
+use cap_std::{ambient_authority, fs::Dir};
+use negiko_protocol::{ControlOp as Op, FsEntry, SecurityMode};
+use sha2::{Digest, Sha256};
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
@@ -12,6 +14,8 @@ use tokio::{
     process::Command,
 };
 use uuid::Uuid;
+
+const MAX_SAVE_BYTES: usize = 2 * 1024 * 1024;
 
 #[async_trait]
 pub trait LocalConfirmation: Send + Sync {
@@ -118,7 +122,53 @@ impl NodeHandle {
                     truncated,
                 })
             }
-            Op::LocalGitStatus { cwd } => git_status(&self.cwd(&cwd)?).await,
+            Op::LocalFsSave {
+                path,
+                content,
+                expected_sha256,
+            } => self.fs_save(origin, &path, &content, expected_sha256).await,
+            Op::LocalFsRename { from_path, to_path } => {
+                self.fs_rename(origin, &from_path, &to_path).await
+            }
+            Op::LocalFsDelete { path } => self.fs_delete(origin, &path).await,
+            Op::LocalGitStatus { cwd } => git_ops::git_status(&self.cwd(&cwd)?).await,
+            Op::LocalGitDiff {
+                cwd,
+                path,
+                staged,
+                base_ref,
+            } => self.git_diff(&cwd, path, staged, base_ref).await,
+            Op::LocalGitStage { cwd, paths, stage } => {
+                self.git_stage(origin, &cwd, paths, stage).await
+            }
+            Op::LocalGitCommit { cwd, message } => self.git_commit(origin, &cwd, message).await,
+            Op::LocalGitBranches { cwd } => self.git_branches(&cwd).await,
+            Op::LocalGitCheckout {
+                cwd,
+                branch,
+                create,
+            } => self.git_checkout(origin, &cwd, branch, create).await,
+            Op::LocalWorktreeCreate {
+                cwd,
+                name,
+                base_ref,
+            } => self.worktree_create(origin, &cwd, name, base_ref).await,
+            Op::LocalWorktreeMerge {
+                cwd,
+                worktree_path,
+                remove_after,
+            } => {
+                self.worktree_merge(origin, &cwd, worktree_path, remove_after)
+                    .await
+            }
+            Op::LocalWorktreeRemove {
+                cwd,
+                worktree_path,
+                force,
+            } => {
+                self.worktree_remove(origin, &cwd, worktree_path, force)
+                    .await
+            }
             Op::LocalOpenApp {
                 app,
                 target,
@@ -232,6 +282,120 @@ impl NodeHandle {
             pty_session_id: None,
         })
     }
+    fn root_and_relative(&self, raw: &str) -> Result<(PathBuf, PathBuf)> {
+        let candidate = Path::new(raw);
+        let resolved = if candidate.try_exists().unwrap_or(false) {
+            if candidate.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
+                anyhow::bail!("symlinks are not allowed");
+            }
+            candidate.canonicalize()?
+        } else {
+            let mut ancestor = candidate;
+            let mut tail = Vec::new();
+            loop {
+                if ancestor.try_exists().unwrap_or(false) {
+                    let mut base = ancestor.canonicalize()?;
+                    for part in tail.into_iter().rev() {
+                        base.push(part);
+                    }
+                    break base;
+                }
+                let name = ancestor.file_name().context("path parent does not exist")?;
+                tail.push(name.to_os_string());
+                ancestor = ancestor.parent().context("outside allowed roots")?;
+            }
+        };
+        let root = self
+            .0
+            .config
+            .allowed_roots
+            .iter()
+            .filter(|r| resolved.starts_with(r))
+            .max_by_key(|r| r.components().count())
+            .cloned()
+            .context("outside allowed roots")?;
+        let rel = sandbox::relative(&root, resolved.to_str().context("invalid UTF-8 path")?)?
+            .to_path_buf();
+        Ok((root, rel))
+    }
+
+    async fn fs_save(
+        &self,
+        origin: Origin,
+        path: &str,
+        content: &str,
+        expected_sha256: Option<String>,
+    ) -> Result<Op> {
+        ensure!(content.len() <= MAX_SAVE_BYTES, "file too large");
+        let (root, rel) = self.root_and_relative(path)?;
+        ensure!(rel != Path::new("."), "cannot overwrite workspace root");
+        if origin == Origin::Hub {
+            self.confirm_program("Save file", &root.join(&rel)).await?;
+            self.authorize(origin)?;
+        }
+        let dir = Dir::open_ambient_dir(&root, ambient_authority())?;
+        sandbox::check_path(&dir, &rel)?;
+        if let Some(expected) = expected_sha256 {
+            let current_hash = if dir.try_exists(&rel)? {
+                ensure!(dir.metadata(&rel)?.is_file(), "not a regular file");
+                let existing = dir.read(&rel)?;
+                format!("{:x}", Sha256::digest(&existing))
+            } else {
+                "absent".into()
+            };
+            ensure!(
+                current_hash == expected,
+                "file changed since last read (sha256 mismatch)"
+            );
+        }
+        sandbox::write_with_limit(&dir, &rel, content, MAX_SAVE_BYTES)?;
+        let sha256 = format!("{:x}", Sha256::digest(content.as_bytes()));
+        Ok(Op::LocalFsSaved { sha256 })
+    }
+
+    async fn fs_rename(&self, origin: Origin, from_path: &str, to_path: &str) -> Result<Op> {
+        let (from_root, from_rel) = self.root_and_relative(from_path)?;
+        let (to_root, to_rel) = self.root_and_relative(to_path)?;
+        ensure!(
+            from_rel != Path::new(".") && to_rel != Path::new("."),
+            "cannot rename an allowed root"
+        );
+        if origin == Origin::Hub {
+            self.confirm_program("Rename path", &from_root.join(&from_rel))
+                .await?;
+            self.authorize(origin)?;
+        }
+        let from_dir = Dir::open_ambient_dir(&from_root, ambient_authority())?;
+        let to_dir = Dir::open_ambient_dir(&to_root, ambient_authority())?;
+        sandbox::check_path(&from_dir, &from_rel)?;
+        sandbox::check_path(&to_dir, &to_rel)?;
+        ensure!(from_dir.try_exists(&from_rel)?, "source path not found");
+        if let Some(parent) = to_rel.parent().filter(|p| !p.as_os_str().is_empty()) {
+            to_dir.create_dir_all(parent)?;
+        }
+        from_dir.rename(&from_rel, &to_dir, &to_rel)?;
+        Ok(Op::Ack)
+    }
+
+    async fn fs_delete(&self, origin: Origin, path: &str) -> Result<Op> {
+        let (root, rel) = self.root_and_relative(path)?;
+        ensure!(rel != Path::new("."), "cannot delete an allowed root");
+        if origin == Origin::Hub {
+            self.confirm_program("Delete path", &root.join(&rel))
+                .await?;
+            self.authorize(origin)?;
+        }
+        let dir = Dir::open_ambient_dir(&root, ambient_authority())?;
+        sandbox::check_path(&dir, &rel)?;
+        let meta = dir.symlink_metadata(&rel).context("path not found")?;
+        ensure!(!meta.is_symlink(), "refusing to delete symlink");
+        if meta.is_dir() {
+            dir.remove_dir(&rel)?;
+        } else {
+            dir.remove_file(&rel)?;
+        }
+        Ok(Op::Ack)
+    }
 }
 
 async fn capture(mut reader: impl AsyncRead + Unpin) -> String {
@@ -240,63 +404,4 @@ async fn capture(mut reader: impl AsyncRead + Unpin) -> String {
     // Drain even after the preview fills, so verbose jobs cannot deadlock.
     let _ = tokio::io::copy(&mut reader, &mut tokio::io::sink()).await;
     String::from_utf8_lossy(&bytes).into_owned()
-}
-
-async fn git(cwd: &Path, args: &[&str]) -> Result<Vec<u8>> {
-    let out = Command::new("git")
-        .current_dir(cwd)
-        .args(["--no-optional-locks", "-c", "core.fsmonitor=false"])
-        .args(args)
-        .kill_on_drop(true)
-        .output()
-        .await?;
-    ensure!(
-        out.status.success(),
-        "git: {}",
-        String::from_utf8_lossy(&out.stderr).trim()
-    );
-    Ok(out.stdout)
-}
-async fn git_status(cwd: &Path) -> Result<Op> {
-    let raw = git(cwd, &["status", "--porcelain=v1", "-b", "-z"]).await?;
-    let mut records = raw.split(|b| *b == 0).filter(|r| !r.is_empty());
-    let header = String::from_utf8_lossy(records.next().context("missing git branch")?);
-    let branch = header
-        .strip_prefix("## ")
-        .context("invalid branch header")?;
-    let branch = branch
-        .strip_prefix("No commits yet on ")
-        .or_else(|| branch.strip_prefix("Initial commit on "))
-        .unwrap_or(branch);
-    let branch = (!branch.starts_with("HEAD ("))
-        .then(|| branch.split("...").next().unwrap_or_default().to_owned());
-    let mut changes = vec![];
-    while let Some(record) = records.next() {
-        ensure!(record.len() >= 4 && record[2] == b' ', "invalid git status");
-        let original_path = if record[..2].iter().any(|b| matches!(b, b'R' | b'C')) {
-            Some(
-                String::from_utf8_lossy(records.next().context("missing rename source")?)
-                    .into_owned(),
-            )
-        } else {
-            None
-        };
-        changes.push(GitChange {
-            index_status: record[0] as char,
-            worktree_status: record[1] as char,
-            path: String::from_utf8_lossy(&record[3..]).into_owned(),
-            original_path,
-        });
-    }
-    let list = git(cwd, &["worktree", "list", "--porcelain", "-z"]).await?;
-    let worktrees = list
-        .split(|b| *b == 0)
-        .filter_map(|r| r.strip_prefix(b"worktree "))
-        .map(|p| String::from_utf8_lossy(p).into_owned())
-        .collect();
-    Ok(Op::LocalGitState {
-        branch,
-        changes,
-        worktrees,
-    })
 }

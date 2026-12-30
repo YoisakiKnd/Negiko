@@ -9,6 +9,9 @@ pub mod pty_manager;
 mod acp_terminal;
 mod cli_host;
 mod definitions;
+mod git_ops;
+mod mcp;
+mod orchestrator;
 mod pi_host;
 mod pi_tools;
 mod sandbox;
@@ -19,7 +22,7 @@ use cli_host::{CliHost, Control, Launch};
 use config::NodeConfig;
 use futures_util::TryStreamExt;
 use local_ops::{DenyUnlisted, LocalConfirmation, canonical_dir};
-use negiko_llm::{LlmClient, LlmRequest};
+use negiko_llm::{LlmClient, LlmRequest, WebClient};
 use negiko_protocol::{
     BinaryFrame, CanonicalThread, ControlFrame, ControlOp as Op, FrameKind, NodeSummary,
     ProviderProfile, ProviderScope, PublicProviderInfo, SecurityMode, UnifiedEvent,
@@ -128,6 +131,7 @@ struct Core {
     ptys: PtyManager,
     acp: CliHost,
     client: LlmClient,
+    web: WebClient,
     turns: Arc<Mutex<HashMap<Uuid, Option<oneshot::Sender<()>>>>>,
 }
 impl Drop for Core {
@@ -147,8 +151,18 @@ impl NodeHandle {
         Self::with_confirmation(config, Arc::new(DenyUnlisted))
     }
     pub fn with_confirmation(
+        config: NodeConfig,
+        confirm: Arc<dyn LocalConfirmation>,
+    ) -> Result<Self> {
+        Self::with_clients(config, confirm, WebClient::new())
+    }
+    pub fn with_web_client(config: NodeConfig, web: WebClient) -> Result<Self> {
+        Self::with_clients(config, Arc::new(DenyUnlisted), web)
+    }
+    fn with_clients(
         mut config: NodeConfig,
         confirm: Arc<dyn LocalConfirmation>,
+        web: WebClient,
     ) -> Result<Self> {
         for root in &mut config.allowed_roots {
             *root = canonical_dir(root)?;
@@ -167,6 +181,7 @@ impl NodeHandle {
             definitions: Mutex::new(config::Definitions {
                 acp_agents: std::mem::take(&mut config.acp_agents),
                 recipes: std::mem::take(&mut config.recipes),
+                mcp_servers: std::mem::take(&mut config.mcp_servers),
             }),
             providers: Mutex::new(std::mem::take(&mut config.providers)),
             config,
@@ -175,6 +190,7 @@ impl NodeHandle {
             acp: CliHost::default(),
             bus,
             client: LlmClient::new()?,
+            web,
             turns: Arc::default(),
         })))
     }
@@ -397,14 +413,15 @@ impl NodeHandle {
                 cwd,
                 resume_session,
             } => {
-                let config = core
-                    .definitions
-                    .lock()
-                    .unwrap()
-                    .acp_agents
-                    .get(&agent)
-                    .context("unknown agent")?
-                    .clone();
+                let (config, mcp_servers) = {
+                    let defs = core.definitions.lock().unwrap();
+                    let config = defs
+                        .acp_agents
+                        .get(&agent)
+                        .context("unknown agent")?
+                        .clone();
+                    (config, defs.mcp_servers.clone())
+                };
                 core.acp
                     .spawn(
                         Launch {
@@ -414,11 +431,32 @@ impl NodeHandle {
                             origin,
                             policy: core.policy.subscribe(),
                             resume: resume_session,
+                            mcp_servers,
                         },
                         config,
                         id.into(),
                     )
                     .await?
+            }
+            Op::SubagentSpawn {
+                parent_session_id,
+                agent,
+                cwd,
+                prompt,
+                isolate_worktree,
+                worktree_name,
+            } => {
+                self.spawn_subagent(
+                    origin,
+                    id,
+                    parent_session_id,
+                    agent,
+                    cwd,
+                    prompt,
+                    isolate_worktree,
+                    worktree_name,
+                )
+                .await?
             }
             Op::AcpPrompt {
                 session_id,
@@ -583,7 +621,72 @@ impl NodeHandle {
             Op::LocalAgentUpsert { .. }
             | Op::LocalAgentRemove { .. }
             | Op::LocalRecipeUpsert { .. }
-            | Op::LocalRecipeRemove { .. } => self.edit_definitions(origin, op).await?,
+            | Op::LocalRecipeRemove { .. }
+            | Op::LocalMcpUpsert { .. }
+            | Op::LocalMcpRemove { .. } => self.edit_definitions(origin, op).await?,
+            Op::LocalMcpToolsList { server_id } => {
+                let servers: Vec<_> = {
+                    let defs = core.definitions.lock().unwrap();
+                    if let Some(ref sid) = server_id {
+                        let s = defs
+                            .mcp_servers
+                            .iter()
+                            .find(|m| &m.id == sid)
+                            .context("unknown MCP server")?
+                            .clone();
+                        vec![s]
+                    } else {
+                        defs.mcp_servers
+                            .iter()
+                            .filter(|m| m.enabled)
+                            .cloned()
+                            .collect()
+                    }
+                };
+                let mut tools = Vec::new();
+                for server in &servers {
+                    tools.extend(mcp::list_tools(server).await?);
+                }
+                Op::LocalMcpTools { tools }
+            }
+            Op::LocalMcpToolCall {
+                server_id,
+                tool_name,
+                arguments,
+            } => {
+                let server = core
+                    .definitions
+                    .lock()
+                    .unwrap()
+                    .mcp_servers
+                    .iter()
+                    .find(|m| m.id == server_id && m.enabled)
+                    .context("unknown or disabled MCP server")?
+                    .clone();
+                if origin == Origin::Hub {
+                    self.confirm_program(
+                        &format!("MCP call {server_id}:{tool_name}"),
+                        std::path::Path::new(&server_id),
+                    )
+                    .await?;
+                    self.authorize(origin)?;
+                }
+                let (content, is_error) = mcp::call_tool(&server, &tool_name, arguments).await?;
+                Op::LocalMcpToolResult { content, is_error }
+            }
+            Op::LocalWebFetch { url } => {
+                let page = core.web.fetch_url(&url).await?;
+                Op::LocalWebFetched {
+                    url: page.url,
+                    title: page.title,
+                    content: page.content,
+                    truncated: page.truncated,
+                }
+            }
+            Op::LocalWebSearch { query, max_results } => {
+                let results = core.web.web_search(&query, max_results).await?;
+                Op::LocalWebSearchResults { results }
+            }
             other => self.local(other, id, origin).await?,
         };
         Ok(Packet::control(id, reply))

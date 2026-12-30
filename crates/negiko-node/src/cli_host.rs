@@ -6,8 +6,8 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use negiko_protocol::{
-    AgentDriver, CliSessionState, ContentBlock, ControlOp as Op, PermissionKind as Kind,
-    PermissionOption, PromptDelivery, UnifiedEvent as Event,
+    AgentDriver, CliSessionState, ContentBlock, ControlOp as Op, McpServerDefinition,
+    PermissionKind as Kind, PermissionOption, PromptDelivery, UnifiedEvent as Event,
 };
 use std::{
     cell::RefCell,
@@ -49,6 +49,7 @@ pub(super) struct Launch {
     pub origin: Origin,
     pub policy: watch::Receiver<Policy>,
     pub resume: Option<String>,
+    pub mcp_servers: Vec<McpServerDefinition>,
 }
 struct Session {
     tx: mpsc::Sender<Action>,

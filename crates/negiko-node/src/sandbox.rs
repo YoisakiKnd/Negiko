@@ -38,7 +38,7 @@ pub(super) fn relative<'a>(root: &Path, path: &'a str) -> Result<&'a Path> {
         p
     })
 }
-fn check_path(dir: &Dir, path: &Path) -> Result<()> {
+pub(super) fn check_path(dir: &Dir, path: &Path) -> Result<()> {
     let mut prefix = std::path::PathBuf::new();
     for part in path.components() {
         prefix.push(part);
@@ -81,7 +81,15 @@ fn base_revision(dir: &Dir, path: &Path) -> Result<(String, String)> {
     Ok((text, revision))
 }
 fn write(dir: &Dir, path: &Path, content: &str) -> Result<()> {
-    ensure!(content.len() <= LIMIT, "file too large");
+    write_with_limit(dir, path, content, LIMIT)
+}
+pub(super) fn write_with_limit(
+    dir: &Dir,
+    path: &Path,
+    content: &str,
+    max_bytes: usize,
+) -> Result<()> {
+    ensure!(content.len() <= max_bytes, "file too large");
     check_path(dir, path)?;
     let name = path.file_name().context("missing filename")?;
     let parent = path.parent().context("missing parent")?;
@@ -131,6 +139,7 @@ impl NodeHandle {
             Op::LocalWorkspaceTree { workspace, .. }
             | Op::LocalWorkspaceRead { workspace, .. }
             | Op::LocalWorkspaceGit { workspace }
+            | Op::LocalWorkspaceRules { workspace }
             | Op::LocalFsDiff { workspace, .. }
             | Op::LocalFsWrite { workspace, .. }
             | Op::LocalExec { workspace, .. } => workspace,
@@ -218,6 +227,44 @@ impl NodeHandle {
                 );
                 write(&dir, p, &content)?;
                 Ok(Op::Ack)
+            }
+            Op::LocalWorkspaceRules { .. } => {
+                const MAX_RULES_BYTES: usize = 32 * 1024;
+                let mut files = Vec::new();
+                let mut combined = String::new();
+                for name in ["AGENTS.md", "CLAUDE.md"] {
+                    let rel = Path::new(name);
+                    let Ok(Some((text, _))) = read(&dir, rel) else {
+                        continue;
+                    };
+                    let trimmed = text.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let section = format!("# {name}\n\n{trimmed}\n");
+                    let remaining = MAX_RULES_BYTES.saturating_sub(combined.len());
+                    if remaining == 0 {
+                        break;
+                    }
+                    if !combined.is_empty() {
+                        if remaining <= 1 {
+                            break;
+                        }
+                        combined.push('\n');
+                    }
+                    let rem = MAX_RULES_BYTES.saturating_sub(combined.len());
+                    if section.len() <= rem {
+                        combined.push_str(&section);
+                    } else {
+                        let end = section.floor_char_boundary(rem);
+                        combined.push_str(&section[..end]);
+                    }
+                    files.push(name.to_owned());
+                }
+                Ok(Op::LocalWorkspaceRulesLoaded {
+                    files,
+                    combined_prompt: combined,
+                })
             }
             Op::LocalWorkspaceGit { .. } => {
                 execute(

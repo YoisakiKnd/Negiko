@@ -231,16 +231,81 @@ export type AgentDefinition = {
   env: Record<string, string>;
 };
 export type RecipeDefinition = Omit<AgentDefinition, 'env' | 'driver'> & { run_in_pty: boolean };
+export type WorktreeInfo = {
+  path: string;
+  branch: string | null;
+  head: string;
+  is_main: boolean;
+  is_managed: boolean;
+};
+export type WebSearchResult = { title: string; url: string; snippet: string };
+export type McpTransport =
+  | { type: 'stdio'; command: string; args?: string[]; env?: Record<string, string> }
+  | { type: 'http'; url: string; headers?: Record<string, string> };
+export type McpServerDefinition = {
+  id: string;
+  label: string;
+  enabled: boolean;
+  transport: McpTransport;
+};
+export type McpToolSpec = {
+  server_id: string;
+  name: string;
+  description?: string | null;
+  input_schema: Record<string, unknown>;
+};
+export type SubagentReport = {
+  child_session_id: string;
+  parent_session_id?: string | null;
+  agent: string;
+  cwd: string;
+  worktree_path?: string | null;
+  branch?: string | null;
+  status: string;
+  summary_text: string;
+  changed_files: string[];
+  usage?: Usage | null;
+  duration_ms: number;
+};
+export type AccountUsage = {
+  daily_used_tokens: number;
+  daily_token_quota: number | null;
+  remaining_percent: number | null;
+  online_nodes: number;
+};
+
 export type NodeConfig = {
   op: 'local.config_state';
   agents: AgentDefinition[];
   recipes: RecipeDefinition[];
   allowed_roots: string[];
+  mcp_servers?: McpServerDefinition[];
 };
 export type StudioOp =
   | NodeConfig
   | { op: 'local.studio_sessions'; sessions: StudioSessionRecord[] }
   | { op: 'local.studio_session'; session: StudioSessionRecord }
+  | { op: 'local.mcp_tools'; tools: McpToolSpec[] }
+  | { op: 'local.mcp_tool_result'; content: string; is_error: boolean }
+  | { op: 'local.workspace_rules_loaded'; files: string[]; combined_prompt: string }
+  | { op: 'local.web_fetched'; url: string; title: string | null; content: string; truncated: boolean }
+  | { op: 'local.web_search_results'; results: WebSearchResult[] }
+  | { op: 'local.fs_saved'; sha256: string }
+  | { op: 'local.git_diff_preview'; path: string | null; unified_diff: string; truncated: boolean }
+  | { op: 'local.git_committed'; commit_hash: string; summary: string }
+  | { op: 'local.git_branch_list'; current: string | null; branches: string[]; worktrees: WorktreeInfo[] }
+  | { op: 'local.worktree_created'; worktree: WorktreeInfo }
+  | { op: 'local.worktree_merged'; commit_hash: string; removed: boolean }
+  | {
+      op: 'subagent.spawned';
+      child_session_id: string;
+      driver?: AgentDriver;
+      external_session_id?: string | null;
+      cwd: string;
+      worktree_path?: string | null;
+      branch?: string | null;
+    }
+  | { op: 'subagent.completed'; report: SubagentReport }
   | { op: 'local.fs_diff_preview'; revision: string; path: string; unified_diff: string }
   | {
       op: 'local.exec_output';

@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, ensure};
-use negiko_protocol::{AgentDriver, ProviderProfile, SecurityMode};
+use negiko_protocol::{AgentDriver, McpServerDefinition, ProviderProfile, SecurityMode};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -25,6 +25,8 @@ pub use negiko_protocol::RecipeDefinition as Recipe;
 pub(crate) struct Definitions {
     pub acp_agents: BTreeMap<String, AgentConfig>,
     pub recipes: Vec<Recipe>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_servers: Vec<McpServerDefinition>,
 }
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default)]
@@ -50,6 +52,7 @@ pub struct NodeConfig {
     pub hub: HubConfig,
     pub acp_agents: BTreeMap<String, AgentConfig>,
     pub recipes: Vec<Recipe>,
+    pub mcp_servers: Vec<McpServerDefinition>,
     #[serde(skip)]
     pub providers: Vec<ProviderProfile>,
     /// Set only by ConfigPaths::load. Programmatic configs are memory-only.
@@ -67,6 +70,7 @@ impl Default for NodeConfig {
             hub: HubConfig::default(),
             acp_agents: presets(),
             recipes: vec![],
+            mcp_servers: vec![],
             providers: vec![],
             paths: None,
         }
@@ -181,6 +185,13 @@ impl NodeConfig {
             ensure!(
                 !recipe.id.is_empty() && ids.insert(&recipe.id),
                 "empty or duplicate recipe ID"
+            );
+        }
+        let mut mcp_ids = HashSet::new();
+        for server in &cfg.mcp_servers {
+            ensure!(
+                !server.id.is_empty() && mcp_ids.insert(&server.id),
+                "empty or duplicate MCP server ID"
             );
         }
         Ok(cfg)
@@ -302,6 +313,11 @@ enabled = true
         self.edit_node(|doc| {
             for key in ["acp_agents", "recipes"] {
                 doc[key] = std::mem::take(&mut defs[key]);
+            }
+            if defs.contains_key("mcp_servers") {
+                doc["mcp_servers"] = std::mem::take(&mut defs["mcp_servers"]);
+            } else {
+                doc.remove("mcp_servers");
             }
             doc["managed_agents"] = toml_edit::value(true);
         })
