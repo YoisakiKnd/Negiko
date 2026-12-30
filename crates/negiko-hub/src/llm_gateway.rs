@@ -1,0 +1,342 @@
+use crate::{
+    App,
+    db::now,
+    error::*,
+    providers,
+    relay::{Peer, frame},
+    threads,
+};
+use axum::{extract::ws::Message, http::StatusCode};
+use futures_util::StreamExt;
+use negiko_llm::{LlmError, LlmRequest, TurnStream};
+use negiko_protocol::{
+    CanonicalMessage, ContentBlock, ControlFrame, ControlOp, ProviderProfile, ProviderScope,
+    TurnAggregator, UnifiedEvent,
+};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex, Weak},
+};
+use tokio::sync::Mutex as AsyncMutex;
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+#[derive(Default)]
+pub struct Turns {
+    active: Mutex<HashMap<(String, Uuid), CancellationToken>>,
+    shared: Mutex<HashMap<String, Weak<AsyncMutex<()>>>>,
+}
+
+impl Turns {
+    // Serialize shared turns per user, not per WebSocket or globally. No SQL
+    // transaction stays open across network I/O. BYOK never takes this lock.
+    fn budget(&self, uid: &str) -> Arc<AsyncMutex<()>> {
+        let mut locks = self.shared.lock().unwrap();
+        locks.retain(|_, v| v.strong_count() > 0);
+        if let Some(lock) = locks.get(uid).and_then(Weak::upgrade) {
+            return lock;
+        }
+        let lock = Arc::new(AsyncMutex::new(()));
+        locks.insert(uid.into(), Arc::downgrade(&lock));
+        lock
+    }
+}
+
+pub fn cancel(app: &App, peer: &Peer, id: &str, thread: Uuid) {
+    if let Some(stop) = app
+        .turns
+        .active
+        .lock()
+        .unwrap()
+        .get(&(peer.uid.clone(), thread))
+    {
+        stop.cancel();
+        peer.send(frame(id, ControlOp::Ack));
+    } else {
+        peer.error(id, "turn_not_found");
+    }
+}
+
+struct Turn {
+    peer: Peer,
+    id: String,
+    thread: Uuid,
+    stop: CancellationToken,
+}
+
+impl Turn {
+    fn event(&self, event: UnifiedEvent) -> Message {
+        frame(
+            &self.id,
+            ControlOp::BotEvent {
+                thread_id: self.thread,
+                event,
+            },
+        )
+    }
+}
+
+pub fn start(app: &App, peer: &Peer, f: ControlFrame) {
+    let ControlOp::BotTurnStart {
+        thread_id,
+        provider_id,
+        model,
+        messages,
+        max_output_tokens,
+        parse_think_tags,
+    } = f.payload
+    else {
+        return;
+    };
+    let turn = Turn {
+        peer: peer.clone(),
+        id: f.id,
+        thread: thread_id,
+        stop: peer.stop.child_token(),
+    };
+    let key = (peer.uid.clone(), thread_id);
+    {
+        let mut active = app.turns.active.lock().unwrap();
+        if active.contains_key(&key) {
+            return peer.error(&turn.id, "turn_in_progress");
+        }
+        active.insert(key.clone(), turn.stop.clone());
+    }
+    let hub = app.clone();
+    app.tasks.spawn(async move {
+        let result = run(
+            &hub,
+            &turn,
+            &provider_id,
+            &model,
+            messages,
+            max_output_tokens,
+            parse_think_tags,
+        )
+        .await;
+        hub.turns.active.lock().unwrap().remove(&key);
+        match result {
+            Ok(Some(message)) => {
+                let _ = turn.peer.tx.send(message).await;
+            }
+            Ok(None) => {} // cancelled
+            Err(e) => turn.peer.error(&turn.id, e.1),
+        }
+    });
+}
+
+const UPSTREAM: Error = Error(StatusCode::BAD_GATEWAY, "upstream_error");
+
+fn http_error(
+    provider: &ProviderProfile,
+    status: StatusCode,
+    code: Option<String>,
+    detail: String,
+) -> ControlOp {
+    let mut diagnostic = String::new();
+    // Treat the code as untrusted too: only expose short identifiers, not
+    // another free-form response body disguised as a shared provider code.
+    if let Some(code) = code.filter(|c| {
+        (1..=96).contains(&c.len())
+            && c.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b))
+    }) {
+        diagnostic.push_str(&format!(" ({code})"));
+    }
+    if provider.scope == ProviderScope::UserPersonal && !detail.trim().is_empty() {
+        diagnostic.push_str(": ");
+        diagnostic.push_str(detail.trim());
+    }
+    // Scrub before truncation so the length limit cannot expose a key prefix.
+    // Use a one-byte marker that cannot occur in an HTTP header: subsequent
+    // replacements must not expand previously redacted strings.
+    for secret in provider
+        .api_key
+        .iter()
+        .chain(provider.extra_headers.values())
+    {
+        if !secret.is_empty() && diagnostic.contains(secret) {
+            diagnostic = diagnostic.replace(secret, "\0");
+        }
+    }
+    let message = format!(
+        "upstream HTTP {}{}",
+        status.as_u16(),
+        diagnostic.replace('\0', "[redacted]")
+    );
+    ControlOp::Error {
+        code: UPSTREAM.1.into(),
+        message: message
+            .replace(char::is_control, " ")
+            .chars()
+            .take(512)
+            .collect(),
+    }
+}
+
+async fn run(
+    app: &App,
+    turn: &Turn,
+    provider_id: &str,
+    model: &str,
+    messages: Vec<CanonicalMessage>,
+    mut limit: Option<u32>,
+    parse_think_tags: bool,
+) -> Result<Option<Message>> {
+    let uid = &turn.peer.uid;
+    let provider = providers::resolve(app, uid, provider_id).await?;
+    if messages.is_empty()
+        || (!provider.models.is_empty() && !provider.models.iter().any(|m| m.id == model))
+    {
+        return Err(INVALID);
+    }
+    let shared = provider.scope == ProviderScope::ServerShared;
+    let budget = if shared {
+        let guard = tokio::select! {
+            _ = turn.stop.cancelled() => return Ok(None),
+            guard = app.turns.budget(uid).lock_owned() => guard,
+        };
+        // A stream crossing UTC midnight is charged to its admission day.
+        let (day, remaining): (String, Option<i64>) = sqlx::query_as(
+            "SELECT date('now'), daily_token_quota-coalesce(tokens_used,0)
+             FROM users
+             LEFT JOIN daily_usage ON user_id=id AND day_utc=date('now')
+             WHERE id=?",
+        )
+        .bind(uid)
+        .fetch_one(&app.db)
+        .await?;
+        if let Some(left) = remaining {
+            if left <= 0 {
+                return Err(Error(StatusCode::TOO_MANY_REQUESTS, "quota_exceeded"));
+            }
+            if let Ok(cap) = u32::try_from(left) {
+                limit = Some(limit.unwrap_or(cap).min(cap));
+            }
+        }
+        Some((guard, day))
+    } else {
+        None
+    };
+    let title = threads::initial_title(&messages);
+    let mut thread = threads::load(app, uid, turn.thread, Some(&title)).await?;
+    let from = thread.messages.len();
+    // Accept either an incremental prompt or a client replaying the history.
+    // Existing UUIDs always refer to the server's canonical copy.
+    let mut known: HashSet<_> = thread.messages.iter().map(|m| m.id).collect();
+    thread
+        .messages
+        .extend(messages.into_iter().filter(|m| known.insert(m.id)));
+    if thread.messages.len() == from {
+        return Err(INVALID);
+    }
+    let mut request = LlmRequest::new(model, &thread);
+    request.max_output_tokens = limit;
+    request.parse_think_tags = parse_think_tags;
+    let key = provider.api_key.as_deref().ok_or(INTERNAL)?;
+    let stream = tokio::select! {
+        biased;
+        _ = turn.stop.cancelled() => return Ok(None),
+        response = app.llm.stream_turn(&provider, key, &request) => match response {
+            Ok(stream) => stream,
+            Err(LlmError::Status { status, code, message }) => {
+                let error = http_error(&provider, status, code, message);
+                return Ok(Some(frame(&turn.id, error)));
+            }
+            Err(_) => return Err(UPSTREAM),
+        },
+    };
+    let mut estimate = estimate_tokens(&thread.messages);
+    let result = stream_events(turn, stream, model, &mut estimate).await;
+    let mut tx = app.db.begin().await?;
+    if let Some((_, day)) = &budget {
+        let tokens = match &result {
+            Ok(Some((_, UnifiedEvent::TurnCompleted { usage: Some(u), .. }))) => {
+                u.input_tokens.saturating_add(u.output_tokens)
+            }
+            _ => 0,
+        };
+        // Some compatible providers omit usage. Charge an estimate in that
+        // case and on partial streams so cancelling isn't a quota bypass.
+        let tokens = if tokens == 0 { estimate.max(1) } else { tokens };
+        sqlx::query(
+            "INSERT INTO daily_usage(user_id, day_utc, tokens_used, requests_used)
+             VALUES(?, ?, ?, 1)
+             ON CONFLICT(user_id, day_utc) DO UPDATE SET
+             tokens_used=tokens_used+excluded.tokens_used, requests_used=requests_used+1",
+        )
+        .bind(uid)
+        .bind(day)
+        .bind(i64::try_from(tokens).unwrap_or(i64::MAX))
+        .execute(&mut *tx)
+        .await?;
+    }
+    if let Ok(Some((assistant, event))) = result {
+        thread.messages.push(assistant);
+        let saved = threads::save(&mut tx, uid, &thread, from, provider_id, model).await?;
+        tx.commit().await?;
+        if !saved {
+            return Err(MISSING);
+        }
+        // Completion is the client's read-after-write barrier.
+        return Ok(Some(turn.event(event)));
+    }
+    tx.commit().await?;
+    result.map(|_| None)
+}
+
+fn estimate_tokens(messages: &[CanonicalMessage]) -> u64 {
+    messages
+        .iter()
+        .flat_map(|m| &m.blocks)
+        .map(|block| match block {
+            ContentBlock::Text { text } | ContentBlock::Thinking { text, .. } => text.len(),
+            ContentBlock::ToolUse { input_json, .. } => input_json.len(),
+            ContentBlock::ToolResult { content, .. } => content.len(),
+            ContentBlock::Image { .. } => 4096,
+        })
+        .sum::<usize>()
+        .div_ceil(4) as u64
+}
+
+async fn stream_events(
+    turn: &Turn,
+    mut stream: TurnStream,
+    model: &str,
+    estimate: &mut u64,
+) -> Result<Option<(CanonicalMessage, UnifiedEvent)>> {
+    let mut aggregator = TurnAggregator::new(now(), Some(model.into()));
+    let mut bytes = 0;
+    loop {
+        let event = tokio::select! {
+            biased;
+            _ = turn.stop.cancelled() => return Ok(None),
+            next = stream.next() => next.ok_or(UPSTREAM)?.map_err(|_| UPSTREAM)?,
+        };
+        match &event {
+            // Providers can echo credentials in diagnostic bodies.
+            UnifiedEvent::Error { .. } => {
+                turn.peer.send(turn.event(UnifiedEvent::Error {
+                    code: "upstream_error".into(),
+                    message: "Provider stream failed".into(),
+                }));
+                return Ok(None);
+            }
+            UnifiedEvent::TextDelta { text } | UnifiedEvent::ThinkingDelta { text, .. } => {
+                bytes += text.len()
+            }
+            UnifiedEvent::ToolCallArgsDelta { args_chunk, .. } => bytes += args_chunk.len(),
+            _ => {}
+        }
+        *estimate += (bytes / 4) as u64;
+        bytes %= 4;
+        aggregator.push(&event).map_err(|_| UPSTREAM)?;
+        if matches!(event, UnifiedEvent::TurnCompleted { .. }) {
+            return Ok(Some((aggregator.finish().map_err(|_| UPSTREAM)?, event)));
+        }
+        tokio::select! {
+            _ = turn.stop.cancelled() => return Ok(None),
+            sent = turn.peer.tx.send(turn.event(event)) => if sent.is_err() { return Ok(None); },
+        }
+    }
+}
