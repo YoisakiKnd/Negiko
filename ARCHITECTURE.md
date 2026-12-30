@@ -1,0 +1,554 @@
+# Negiko 完整项目架构与实施计划
+
+> **Negiko**（`Negi` 葱 + `Neko` 猫）：基于 **全栈 Rust + Longbridge NSH (`longbridge/nsh`)** 构建的跨端 AI 极速对话与本地多 CLI 协同工作台。
+> 支持 **本机原生独立运行**、**多人 Web 云端共享部署**，以及 **网页端远程向本地下令 $\leftrightarrow$ 本地中间件接收指令操作自身 CLI 与本地程序** 的双向联动。
+
+---
+
+## 目录
+
+1. [产品定位与核心架构原则](#1-产品定位与核心架构原则)
+2. [系统总体拓扑与三种运行形态](#2-系统总体拓扑与三种运行形态)
+3. [工程目录结构与依赖选型矩阵](#3-工程目录结构与依赖选型矩阵)
+4. [统一协议契约设计 (`negiko-protocol`)](#4-统一协议契约设计-negiko-protocol)
+5. [三大 LLM API 引擎与双层密钥体系 (`negiko-llm`)](#5-三大-llm-api-引擎与双层密钥体系-negiko-llm)
+6. [自研本地中间件内核设计 (`negiko-node` & `negikod`)](#6-自研本地中间件内核设计-negiko-node--negikod)
+7. [零 DOM 跨端硬件加速终端 (`negiko-term`)](#7-零-dom-跨端硬件加速终端-negiko-term)
+8. [多人 Web 云端网关与数据存储 (`negiko-hub`)](#8-多人-web-云端网关与数据存储-negiko-hub)
+9. [NSH 混合前端双视图规格 (`negiko-nshm` + `app/`)](#9-nsh-混合前端双视图规格-negiko-nshm--app)
+10. [配置文件规范 (`hub.toml` / `node.toml`)](#10-配置文件规范-hubtoml--nodetoml)
+11. [分阶段实施计划与验收清单 (Roadmap)](#11-分阶段实施计划与验收清单-roadmap)
+
+---
+
+## 1. 产品定位与核心架构原则
+
+### 1.1 两大核心功能空间
+1. **功能一：类 Grok Bot 极速对话空间 (`BotView`)**
+   - 极简、秒开、零干扰的流式对话体验；
+   - 原生对接业界最通用的三大标准 API 协议：**`POST /v1/responses`**、**`POST /v1/chat/completions`**、**`POST /v1/messages`**；
+   - 支持多人网页端「管理员配置服务器共享池 + 用户个人自行配置（BYOK）」无缝混排与会话中途无损切模型；
+   - 支持 **一键派发 (`Dispatch to Workspace`)**：在对话页聊清楚方案后，一键携带上下文派发给任意在线本地机器上的指定 CLI Agent 落地执行。
+2. **功能二：多 CLI 与本地程序协同工作区 (`StudioView`)**
+   - 统一纳管本机及多台配对远程电脑上的各类 AI Coding CLI（Claude Code、Codex、Gemini CLI、OpenCode 等）与传统命令行工具；
+   - 同时具备受控操作目标机器本地程序的能力（唤起本地 IDE 并定位文件行列、浏览工作区目录与 Git 状态、执行本地自定义脚本/构建任务）。
+
+### 1.2 四条架构铁律（避坑准则）
+1. **绝不编写“终端 ANSI 字符转聊天气泡”解析器**：彻底摒弃 Alma/`herdr` 式针对每个 CLI 硬抠终端文本的脆弱路线。凡是 GUI 卡片化交互，一律走标准 **ACP (Agent Client Protocol, JSON-RPC 2.0 over stdio)**；凡是不支持 ACP 的 CLI，一律走原生 PTY 终端面板直通渲染。
+2. **统一内部事件总线 (`UnifiedEvent`)**：三大 HTTP LLM API 的 SSE 流与本地 ACP CLI 的输出在底层全部收敛为同一套结构化事件流，前端 80% 以上的流式消息、思考块、工具状态组件直接复用。
+3. **零 DOM 终端自绘**：不引入 `xterm.js` 等重 DOM 终端库，基于 NSH 原生提供的 **`GpuView` (`wgpu`) + 纯 Rust `vt100` 状态机 + 1×1 透明光标跟随 IME 输入代理**，一套 Rust 渲染管线同时在桌面端（Metal/DX12/Vulkan）与 Web 端（WASM + WebGPU/WebGL2）实现 120FPS 终端渲染与断线秒恢复。
+4. **内核与传输解耦**：本地中间件能力封装为独立库 `negiko-node`。原生桌面端可在进程内直接嵌入运行（开箱即用无需起后台），也可编译为几 MB 的单文件无头守护进程 `negikod` 反向连接云端 `negiko-hub` 接受网页端远程操控。
+
+---
+
+## 2. 系统总体拓扑与三种运行形态
+
+```mermaid
+flowchart TD
+    subgraph Cloud["多人 Web 云端层 (negiko-hub + NSH Web)"]
+        WebUI["NSH Web 前端 (TSX + negiko-nshm.wasm)"]
+        Hub["negiko-hub (Axum 多租户网关)"]
+        SharedKeys["管理员服务器共享 API 池 (密钥不出服务端)"]
+        UserKeys["用户个人 API 配置 (BYOK 加密存储)"]
+        SQLite[("SQLite (用户/会话/节点绑定)")]
+
+        WebUI <-->|"HTTPS / WSS (单连接双帧)"| Hub
+        Hub --> SharedKeys
+        Hub --> UserKeys
+        Hub --> SQLite
+    end
+
+    subgraph LocalHost["用户本地机器 (本机可用 + 接受网页远程下令)"]
+        DesktopUI["NSH 原生桌面端 (TSX + QuickJS + negiko-nshm)"]
+        NodeCore["negiko-node (自研本地中间件内核)"]
+        LocalKeys["本机 API 配置 (~/.config/negiko)"]
+        ACPHost["ACP 进程宿主 (stdio JSON-RPC)"]
+        PTYHost["原生 PTY 引擎 (portable-pty + vt100 快照)"]
+        LocalOps["本地程序与系统控制器 (带三级安全闸门)"]
+
+        DesktopUI <-->|"进程内 Channel 或本地 IPC"| NodeCore
+        NodeCore --> LocalKeys
+        NodeCore --> ACPHost
+        NodeCore --> PTYHost
+        NodeCore --> LocalOps
+    end
+
+    NodeCore <-->|"反向加密 WSS 隧道 (配对凭证 + 双向指令/事件流)"| Hub
+    SharedKeys -->|"negiko-llm"| APIs["/v1/responses | /v1/chat/completions | /v1/messages"]
+    UserKeys -->|"negiko-llm"| APIs
+    LocalKeys -->|"negiko-llm"| APIs
+    ACPHost <-->|"stdio"| Agents["Claude Code / Codex / Gemini CLI / OpenCode"]
+    PTYHost <-->|"PTY"| RawCLI["zsh / bash / pwsh / 非 ACP CLI"]
+    LocalOps -->|"OS Command"| NativeApps["Cursor / VS Code / Zed / Finder / Git / 本地脚本"]
+```
+
+### 三种运行形态说明
+- **形态 A — 本机独立模式**：启动 `negiko` 原生桌面应用，`negiko-nshm` 在进程内直接拉起 `negiko-node` 与 `negiko-llm`。无需部署任何公网服务即可在本地使用 Grok Bot 对话与本地 CLI 工作区。
+- **形态 B — 多人纯网页模式**：用户通过浏览器登录部署在服务器上的 `negiko-hub`，即使电脑未安装本地端，也可直接使用管理员配置的共享模型或个人配置的 API Key 进行高速对话。
+- **形态 C — 网页 $\leftrightarrow$ 本地双向协同模式**：
+  - 本地运行 `negikod` 守护进程（或在本地桌面端开启“接入云端 Hub”），主动出站建立 `wss://<hub-domain>/api/v1/bridge` 加密长连接（彻底规避 HTTPS 网页直连 `ws://127.0.0.1` 的浏览器混合内容与 PNA 拦截）；
+  - **网页远控本地**：用户在外部浏览器或移动设备网页上选中自己在线的本地节点，远程创建本地 CLI 会话、审批文件写入、查看实时终端、触发本地程序；
+  - **本地接管与主权控制**：本机可实时同步观察网页下发的会话并随时插手输入，同时本机保留最高权限开关（随时降级为“高危操作需本机二次确认”或一键切断远控）。
+
+---
+
+## 3. 工程目录结构与依赖选型矩阵
+
+### 3.1 目录树规划
+
+```text
+negiko/
+├── Cargo.toml                      # Workspace 根配置 (resolver = "2")
+├── ARCHITECTURE.md                 # 本架构与实施计划文档
+├── crates/
+│   ├── negiko-protocol/            # [Native + WASM] 零 OS 依赖的纯协议与模型定义
+│   │   └── src/
+│   │       ├── lib.rs
+│   │       ├── thread.rs           # CanonicalThread / Message / ContentBlock
+│   │       ├── event.rs            # UnifiedEvent (收敛 3 类 API 与 ACP 事件)
+│   │       ├── rpc.rs              # ControlFrame (Client <-> Hub <-> Node 信令)
+│   │       ├── binary.rs           # BinaryFrame 编解码 ([1B type][16B uuid][bytes])
+│   │       └── provider.rs         # ProviderProfile (ServerShared / UserPersonal)
+│   │
+│   ├── negiko-llm/                 # [Native] 三大 LLM API 请求构造与流式归一化引擎
+│   │   └── src/
+│   │       ├── lib.rs
+│   │       ├── router.rs           # 统一分发 trait LlmDriver
+│   │       ├── responses.rs        # OpenAI POST /v1/responses 适配器
+│   │       ├── completions.rs      # OpenAI POST /v1/chat/completions 适配器
+│   │       └── messages.rs         # Anthropic POST /v1/messages 适配器
+│   │
+│   ├── negiko-term/                # [Native + WASM] 纯 Rust 终端网格与 wgpu 渲染内核
+│   │   └── src/
+│   │       ├── lib.rs
+│   │       ├── screen.rs           # vt100::Parser 封装、脏行追踪、快照导出与鼠标选区提取
+│   │       └── renderer.rs         # wgpu 背景网格绘制 + glyphon 字形图集单次渲染管线
+│   │
+│   ├── negiko-node/                # [Native] 自研本地中间件核心库
+│   │   └── src/
+│   │       ├── lib.rs
+│   │       ├── config.rs           # node.toml 解析与安全策略
+│   │       ├── acp_host.rs         # 基于 agent-client-protocol 的 stdio 宿主与 Diff/审批拦截
+│   │       ├── pty_manager.rs      # portable-pty 进程池 + 常驻 vt100 状态机
+│   │       ├── local_ops.rs        # 本地应用唤起、安全沙箱目录树、Git 状态、自定义 Recipe
+│   │       └── hub_connector.rs    # 反向 WSS 重连状态机、配对握手与心跳
+│   │
+│   ├── negiko-hub/                 # [Native Bin] 多人 Web 服务端网关
+│   │   └── src/
+│   │       ├── main.rs
+│   │       ├── auth.rs             # 多用户登录/Session/JWT 与配对码签发
+│   │       ├── db.rs               # SQLite 存储与 API Key AEAD 加密落盘
+│   │       ├── llm_gateway.rs      # 共享池配额校验与 SSE 流转发
+│   │       └── bridge_hub.rs       # User <-> Web Clients <-> Paired Local Nodes 路由表
+│   │
+│   ├── negikod/                    # [Native Bin] 无头本地守护进程命令行工具
+│   │   └── src/main.rs             # `negikod start` / `negikod pair <code>` / `negikod status`
+│   │
+│   └── negiko-nshm/                # [Native + WASM] NSH Rust 扩展模块
+│       └── src/
+│           ├── lib.rs
+│           ├── transport.rs        # Desktop 进程内直连 vs Web WASM WebSocket 抽象
+│           ├── store.rs            # 暴露给 TSX 的响应式会话与节点状态
+│           └── gpu_terminal.rs     # 挂载 negiko-term 到 NSH GpuView 组件
+│
+└── app/                            # [NSH TSX 前端工程]
+    ├── nsh.json
+    └── src/
+        ├── App.tsx                 # 全局布局、连接指示器、快捷键中枢
+        ├── views/
+        │   ├── BotView.tsx         # 类 Grok Bot 极速对话页 + 一键派发抽屉
+        │   └── StudioView.tsx      # 多节点 CLI 分屏工作区
+        └── components/
+            ├── StreamMessage.tsx   # 通用流式消息组件 (BotView 与 AcpAgentPane 共用)
+            ├── AcpAgentPane.tsx    # ACP 面板 (内联 Diff 对比 + [允许/拒绝] 审批卡)
+            ├── TerminalPane.tsx    # GpuView 终端画布 + 1x1 透明光标跟随 IME 输入层
+            ├── LocalActionDock.tsx # 远程/本地唤起 IDE、Git 变更速览、快捷脚本栏
+            └── SettingsModal.tsx   # 共享模型列表、个人 BYOK 接口配置、节点配对管理
+```
+
+### 3.2 核心 Rust Crates 依赖选型
+
+| 领域 | 选定 Crate | 选型理由与注意事项 |
+| :--- | :--- | :--- |
+| 跨端 UI 框架 | `longbridge/nsh` (`nsh-core`, `nsh_ui`, `nshm`) | TSX 布局热重载 + Rust `nshm` 原生扩展 + `GpuView` 自定义 `wgpu` 表面 |
+| 异步与网络 | `tokio`, `axum`, `tokio-tungstenite`, `reqwest` | Rust 生态标准组合；注意 `negiko-protocol` 与 `negiko-term` 禁用 `tokio` 原生特性以保证 `wasm32` 编译纯净 |
+| SSE 流解析 | `eventsource-stream` + `futures-util` | 稳定处理跨 chunk 拆包的 SSE `event:` 与 `data:` 帧 |
+| ACP 协议 | `agent-client-protocol`, `agent-client-protocol-schema` | Zed 官方维护的 Rust 原生 ACP 标准实现，免手写底层 JSON-RPC 状态机 |
+| 伪终端与解析 | `portable-pty`, `vt100` | `portable-pty` 跨 macOS/Linux/Win ConPTY 最稳；`vt100` 纯 Rust 零系统依赖可同时跑在服务端与 WASM |
+| GPU 终端文字 | `wgpu`, `glyphon` (基于 `cosmic-text`) | `glyphon` 原生支持 CJK 宽字符排版、Fallback 字体与纹理图集缓存，极易嵌入 NSH `GpuView` |
+| 数据库与加密 | `sqlx` (SQLite), `chacha20poly1305`, `argon2` | 单文件 SQLite 易于部署备份；服务端存储的共享/个人 API Key 必须经 AEAD 加密落盘 |
+| 文件差异对比 | `similar` | 在 `negiko-node` 拦截 ACP 文件修改时，快速生成结构化 Unified Diff 行数据 |
+
+---
+
+## 4. 统一协议契约设计 (`negiko-protocol`)
+
+### 4.1 协议无关的标准会话模型 (`CanonicalThread`)
+为保证同一个对话中**可随时在 `responses`、`completions`、`messages` 之间切换模型**，且能**一键将历史上下文派发给本地 ACP CLI**，内部绝不直接存储某一家厂商的原始 JSON，而是存储以下标准结构：
+
+```rust
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CanonicalMessage {
+    pub id: Uuid,
+    pub role: Role, // System | User | Assistant | Tool
+    pub blocks: Vec<ContentBlock>,
+    pub created_at_ms: i64,
+    pub model_tag: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ContentBlock {
+    Text { text: String },
+    Thinking {
+        text: String,
+        /// Anthropic /v1/messages 多轮工具调用回传必填的签名；其他协议为 None
+        signature: Option<String>,
+    },
+    Image { mime_type: String, data_base64: String },
+    ToolUse { call_id: String, name: String, input_json: String },
+    ToolResult { call_id: String, content: String, is_error: bool },
+}
+```
+
+### 4.2 统一流式事件总线 (`UnifiedEvent`)
+三大 API 适配器与本地 ACP 宿主全部向前端产出同一套事件枚举：
+
+```rust
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum UnifiedEvent {
+    TurnStarted { turn_id: Uuid, provider_or_agent: String },
+    ThinkingDelta { text: String, signature_delta: Option<String> },
+    TextDelta { text: String },
+    ToolCallStarted { call_id: String, name: String, title: Option<String> },
+    ToolCallArgsDelta { call_id: String, args_chunk: String },
+    ToolCallStatus {
+        call_id: String,
+        status: ToolStatus, // Pending | Running | Completed | Failed | Rejected
+        output_preview: Option<String>,
+        locations: Vec<FileLocation>,
+    },
+    /// ACP 文件写入拦截生成的结构化前后对比
+    DiffGenerated { call_id: String, path: String, unified_diff: String },
+    /// ACP 权限请求或本地高危操作确认请求
+    PermissionRequired {
+        request_id: String,
+        session_id: Uuid,
+        title: String,
+        detail: String,
+        options: Vec<PermissionOption>, // AllowOnce | AllowSession | Deny
+    },
+    PermissionResolved { request_id: String, chosen_option_id: String, decided_by: String },
+    TurnCompleted { usage: Option<TokenUsage>, stop_reason: String },
+    Error { code: String, message: String },
+}
+```
+
+### 4.3 单连接双帧多路复用协议 (`Web <-> Hub <-> Node`)
+在单条 WebSocket 连接上按帧类型分流，兼顾开发便利性与终端吞吐性能：
+
+1. **Text Frame（UTF-8 JSON 控制与结构化事件帧）**：
+   ```json
+   {
+     "id": "req_01J...",
+     "target_node_id": "node_macbook_pro",
+     "payload": {
+       "op": "acp.spawn",
+       "agent": "codex",
+       "cwd": "/Users/tenonsuzu/Documents/Codes/Negiko"
+     }
+   }
+   ```
+2. **Binary Frame（零编码损耗高速终端流）**：
+   - 固定 17 字节包头 + 原始负载：`[1 Byte FrameKind][16 Bytes PtySessionUuid][Raw Bytes]`
+   - `0x01`: `PtyStdin`（前端键盘/IME 输入发往本地 PTY）
+   - `0x02`: `PtyStdout`（本地 PTY 输出流推往前端或用于增量更新）
+   - `0x03`: `ScreenSnapshot`（重连时下发经压缩的 `vt100` 当前屏幕完整二维状态）
+
+---
+
+## 5. 三大 LLM API 引擎与双层密钥体系 (`negiko-llm`)
+
+### 5.1 三大协议精确适配表
+
+| 处理环节 | 1. OpenAI Responses (`POST /v1/responses`) | 2. Chat Completions (`POST /v1/chat/completions`) | 3. Anthropic Messages (`POST /v1/messages`) |
+| :--- | :--- | :--- | :--- |
+| **Endpoint 拼接** | `{base_url}/responses` | `{base_url}/chat/completions` | `{base_url}/messages` |
+| **认证 Header** | `Authorization: Bearer <key>` | `Authorization: Bearer <key>` | 默认 `x-api-key: <key>` + `anthropic-version: 2023-06-01`；提供开关切换为 `Authorization: Bearer` 兼容第三方网关 |
+| **上下文序列化** | 默认将 `CanonicalThread` 转为无状态 `input` 数组（保障中途切去其他协议不断档）；同渠道连续追问可选启用 `previous_response_id` | 转为标准 `messages` 数组；合并相邻同角色块；开启 `stream_options: {"include_usage": true}` | 抽离 `System` 为顶层 `system` 数组；严格保证 `user`/`assistant` 交替；自动在系统提示词与末尾倒数第二轮插入 `cache_control: {"type": "ephemeral"}` |
+| **推理流提取** | 监听 `response.reasoning_summary_text.delta` 与 `response.reasoning_text.delta` | 同时兼容 `delta.reasoning_content`、`delta.reasoning`，并提供可选的首部 `<think>...</think>` 状态机剥离器 | 监听 `content_block_delta` 下的 `thinking_delta` **并同步累加 `signature_delta`** 存入 `CanonicalMessage` |
+| **工具流提取** | `response.output_item.added` (`type == "function_call"`) + `response.function_call_arguments.delta` | 按 `delta.tool_calls[index]` 建槽位累加 `id`、`function.name` 与 `function.arguments` | `content_block_start` (`type == "tool_use"`) + `content_block_delta` (`input_json_delta`) |
+
+### 5.2 多人端「管理员共享池 + 个人 BYOK」模型路由
+- **`ProviderScope::ServerShared`（服务器共享）**：
+  - 由管理员在 `hub.toml` 或后台录入，API Key 经服务端主密钥加密存储，**前端接口列表仅返回 `{ provider_id, display_name, protocol, models[], badge: "shared" }`，绝不向客户端暴露明文 Key**；
+  - 支持配置可选的每用户每日请求数 / Token 限额。
+- **`ProviderScope::UserPersonal`（个人自定义）**：
+  - 用户在网页端自行添加个人的 `responses` / `completions` / `messages` 接口与 Key（加密绑定在该 `user_id` 名下；本机独立模式下则存于本地 `~/.config/negiko/providers.toml`）；
+  - 在 Grok Bot 输入框的模型选择器中，`[共享]` 与 `[个人]` 模型合并展示、秒级切换。
+
+---
+
+## 6. 自研本地中间件内核设计 (`negiko-node` & `negikod`)
+
+### 6.1 ACP 宿主模块 (`acp_host.rs`)
+基于官方 `agent-client-protocol` crate 实现客户端宿主，无需关心各家 CLI 内部如何渲染 TUI：
+
+- **内置开箱预设（同时支持 `node.toml` 自定义扩展）**：
+  - `claude`: `npx -y @agentclientprotocol/claude-agent-acp`（若检测到全局已装二进制则直调，减少启动延迟）
+  - `codex`: `npx -y @zed-industries/codex-acp`
+  - `gemini`: `gemini --acp`
+  - `opencode`: `opencode acp`
+- **客户端侧回调能力实现（核心体验来源）**：
+  1. **文件写入拦截与实时 Diff**：处理 ACP Agent 发来的文件修改请求时，先读取磁盘旧内容，用 `similar` 计算 Unified Diff 并向前端发出 `UnifiedEvent::DiffGenerated`，使网页端和桌面端都能看到媲美 IDE 的红绿变更卡片。
+  2. **双端抢占式权限审批**：收到 Agent 的 `request_permission` 时，生成 `request_id` 并将 `oneshot::Sender` 存入挂起表，同时广播 `PermissionRequired`。用户在**远程网页**或**本机桌面**任意一端点击允许/拒绝，立即唤醒对应 `oneshot` 返回 JSON-RPC 响应并向另一端广播 `PermissionResolved` 消除弹窗。
+
+### 6.2 原生 PTY 托管模块 (`pty_manager.rs`)
+- 使用 `portable-pty` 拉起系统默认 Shell（macOS `zsh`、Linux `bash`、Windows PowerShell）或任意非 ACP 命令行程序，自动注入 `TERM=xterm-256color`、`COLORTERM=truecolor`。
+- **双路输出管道**：PTY Master 读出的每一个字节块，一方面通过 Binary Frame `0x02` 实时推给正在订阅的前端，另一方面同步喂给常驻内存的 `negiko_term::Screen` (`vt100::Parser`，默认保留 5,000 行回滚缓冲)。
+- **断线重连零丢失**：网页关闭或刷新后再次点开该终端会话时，中间件先发送一帧 `0x03 ScreenSnapshot` 瞬间还原当前完整屏幕（含颜色、光标位置与 TUI 画面），再无缝衔接实时输出流。
+
+### 6.3 本地程序与系统操作器 (`local_ops.rs`)
+面向“网页远程操控本地程序”场景，提供结构化 RPC 能力与严格安全边界：
+
+- **标准能力集**：
+  - `local.open_app`：支持在本地机器上唤起编辑器/软件（如 `cursor --goto <file>:<line>`、`code --goto <file>:<line>`、`zed <path>`、系统文件管理器定位文件、默认浏览器打开本地开发端口）；
+  - `local.fs`：受沙箱限制的目录树懒加载、轻量文本文件预览、工作区搜索；
+  - `local.git`：读取指定目录的当前分支、`git status --porcelain` 变更列表、Worktree 列表与单文件 Diff；
+  - `local.recipe`：一键触发用户在 `node.toml` 中登记的本地常用命令（如启动项目测试、打包构建、重启本地 Docker 服务），输出可绑定到一个 PTY 面板实时查看。
+- **本机三级安全主权策略 (`SecurityMode`)**：
+  1. `FullTrust`：允许同一账号认证通过的远程网页执行白名单目录内的所有 CLI 与程序操作；
+  2. `PromptHighRisk`（默认推荐）：浏览目录、Git 状态与已授权会话对话直接放行；执行未登记的外部程序、访问白名单外目录或删除类高危操作时，必须在**本机**弹窗或命令行确认；
+  3. `LocalOnly`：物理级一键断联开关，拒绝一切来自云端 Hub 的下行控制帧，仅服务本机 UI。
+
+---
+
+## 7. 零 DOM 跨端硬件加速终端 (`negiko-term`)
+
+为了彻底摆脱 DOM 终端在刷日志时的节点爆炸与跨端割裂，在 `negiko-term` 中构建纯 Rust GPU 终端渲染器，并通过 `negiko-nshm` 接入 NSH 的 **`GpuView`**：
+
+```mermaid
+flowchart LR
+    Stream["PTY Binary Frame / Snapshot"] --> Parser["vt100::Parser (二维 Cell 矩阵 + Dirty Rows)"]
+    Parser --> BgPass["wgpu Pass 1: Instanced Quads (背景色块 / 光标 / 鼠标选区反色)"]
+    Parser --> TextPass["wgpu Pass 2: glyphon TextRenderer (等宽字体 + CJK + Nerd Font 图集)"]
+    BgPass --> Surface["NSH GpuView (Desktop: Metal/DX12/Vulkan | Web: WebGPU/WebGL2)"]
+    TextPass --> Surface
+```
+
+### 输入法（IME）与剪贴板交互方案
+- **光标跟随透明输入代理**：在 TSX 的 `<TerminalPane />` 组件中，`GpuView` 上层覆盖一个尺寸 `1px × 1px`、`opacity: 0` 的原生 NSH `TextInput`；
+- 每当 `vt100` 光标位置 `(row, col)` 变化时，`negiko-nshm` 同步更新该隐藏输入框的相对像素偏移 `(col * cell_px_w, (row + 1) * cell_px_h)`；
+- **效果**：无论是 macOS 原生窗口还是浏览器网页，敲中文时系统拼音候选框都会精准吸附在终端光标正下方；提交上屏字符串直接转为 `0x01 PtyStdin` 二进制帧发送；特殊按键（`Ctrl+C`、`Tab`、`Esc`、方向键）在 `onKeyDown` 层直接映射为标准 VT 转义序列。
+- **鼠标选词复制**：完全在 Rust 网格层根据鼠标按下/拖拽的像素坐标换算 `(row, col)` 选区区间并高亮，复制时直接从 `vt100` 提取对应行文本写入剪贴板。
+
+---
+
+## 8. 多人 Web 云端网关与数据存储 (`negiko-hub`)
+
+### 8.1 SQLite 核心表结构草案
+
+```sql
+-- 1. 用户表 (首个注册或配置文件指定者为 admin)
+CREATE TABLE users (
+    id TEXT PRIMARY KEY,
+    username TEXT UNIQUE NOT NULL,
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'member', -- 'admin' | 'member'
+    daily_token_quota INTEGER,           -- NULL 表示不限额
+    created_at INTEGER NOT NULL
+);
+
+-- 2. API 渠道配置表 (scope='shared' 为管理员配置；scope='personal' 归属具体 owner_user_id)
+CREATE TABLE providers (
+    id TEXT PRIMARY KEY,
+    scope TEXT NOT NULL,                 -- 'shared' | 'personal'
+    owner_user_id TEXT,                  -- shared 时为 NULL
+    name TEXT NOT NULL,
+    protocol TEXT NOT NULL,              -- 'openai_responses' | 'openai_completions' | 'anthropic_messages'
+    base_url TEXT NOT NULL,
+    encrypted_api_key BLOB NOT NULL,     -- ChaCha20-Poly1305 AEAD 加密存储
+    extra_headers_json TEXT,             -- 如 Anthropic Bearer 模式或自定义 Header
+    models_json TEXT NOT NULL,           -- 可用模型 ID 与能力标记列表
+    enabled INTEGER NOT NULL DEFAULT 1
+);
+
+-- 3. 已配对的本地中间件节点表
+CREATE TABLE paired_nodes (
+    node_id TEXT PRIMARY KEY,
+    owner_user_id TEXT NOT NULL REFERENCES users(id),
+    display_name TEXT NOT NULL,
+    device_token_hash TEXT NOT NULL,     -- 配对成功后签发的长期设备 Token 哈希
+    os_info TEXT,
+    last_seen_at INTEGER
+);
+
+-- 4. 云端对话会话与标准消息表 (驱动多人 Grok Bot 历史漫游)
+CREATE TABLE threads (
+    id TEXT PRIMARY KEY,
+    owner_user_id TEXT NOT NULL REFERENCES users(id),
+    title TEXT NOT NULL,
+    active_provider_id TEXT,
+    active_model TEXT,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE messages (
+    id TEXT PRIMARY KEY,
+    thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    role TEXT NOT NULL,
+    blocks_json TEXT NOT NULL,           -- 序列化后的 Vec<ContentBlock>
+    created_at INTEGER NOT NULL
+);
+```
+
+### 8.2 多租户节点配对与隔离机制
+1. 用户登录网页端，点击「连接新本地电脑」，`negiko-hub` 生成一个 **5 分钟有效的一次性 6 位配对码**（内存中绑定 `code -> user_id`）。
+2. 用户在本地运行 `negikod pair 839204 --hub https://negiko.example.com`（或在本地桌面端输入该配对码）。
+3. `negikod` 换取专属高强度随机 `device_token` 存入 `~/.config/negiko/credentials.toml`，后续每次启动自动通过 `wss://.../api/v1/bridge` 认证上线。
+4. **严格租户隔离**：`bridge_hub.rs` 中的连接路由表以 `(user_id, node_id)` 为复合键，任何来自网页端的指令在转发前强制校验 `session.user_id == node.owner_user_id`，从根源杜绝跨用户越权访问他人本地机器。
+
+---
+
+## 9. NSH 混合前端双视图规格 (`negiko-nshm` + `app/`)
+
+### 9.1 视图一：`BotView.tsx`（类 Grok Bot 极速对话页）
+- **极简中心化布局**：无会话时居中大输入框，开聊后平滑过渡为沉浸式瀑布流；
+- **模型快切胶囊**：按 `[共享]` 与 `[个人]` 分组展示所有可用模型，标注底层协议图标（`Responses` / `Completions` / `Messages`），支持快捷键一键呼出过滤；
+- **思考过程优雅折叠**：实时滚动推理摘要并计时，正文开始输出后自动收起为一行摘要条（可点击展开检查完整思维链）；
+- **一键派发抽屉 (`Dispatch to CLI`)**：
+  - 每条回复底部与输入框旁提供 **`派发到本地工作区 ->`** 按钮；
+  - 点击后选择：**目标在线节点**（如 `本机` / `MacBook-Pro`） + **工作目录** + **目标 ACP Agent**（`Claude Code` / `Codex` / `Gemini` / `OpenCode`）；
+  - 自动将当前讨论结论打包为结构化任务简报，切入 `StudioView` 并立即拉起该本地 CLI 开始干活。
+
+### 9.2 视图二：`StudioView.tsx`（多 CLI 与本地程序工作区）
+- **左侧聚焦导航栏（解决多任务混乱痛点）**：
+  - 顶部节点选择器：清晰显示各台机器在线状态、延迟及本机安全模式；
+  - 会话按行动优先级自动归类置顶：
+    - 🔴 **待你处理 (`Needs Input`)**：有 ACP 文件修改权限待批或 Agent 正在提问（带一键快捷批准按钮）；
+    - 🟢 **运行中 (`Running`)**：后台正在思考、改代码或跑编译；
+    - ⚪ **空闲/已完成 (`Idle`)**。
+- **右侧动态分屏画布（支持单屏 / 左右双栏 / 田字四分屏）**：
+  - 每个分屏槽位可任意挂载 **ACP 结构化 Agent 面板** 或 **原生 GPU 终端面板**；
+  - 面板右上角集成 **本地快捷动作栏 (`LocalActionDock`)**：查看当前目录未提交的 Git 变更数，一键点击「在目标电脑的 Cursor / VS Code / Zed 中打开」或运行预设构建脚本。
+
+---
+
+## 10. 配置文件规范 (`hub.toml` / `node.toml`)
+
+### 10.1 本地中间件配置 `~/.config/negiko/node.toml`
+
+```toml
+node_name = "Tenon-MacBook"
+security_mode = "prompt_high_risk" # "full_trust" | "prompt_high_risk" | "local_only"
+
+# 允许远程网页浏览与启动 CLI 的根目录白名单
+allowed_roots = [
+  "/Users/tenonsuzu/Documents/Codes"
+]
+
+[hub]
+enabled = true
+url = "wss://negiko.example.com/api/v1/bridge"
+
+# ACP Agent 启动命令注册表 (可覆盖内置预设或新增自研 Agent)
+[acp_agents.claude]
+label = "Claude Code"
+command = "npx"
+args = ["-y", "@agentclientprotocol/claude-agent-acp"]
+
+[acp_agents.codex]
+label = "Codex"
+command = "npx"
+args = ["-y", "@zed-industries/codex-acp"]
+
+[acp_agents.gemini]
+label = "Gemini CLI"
+command = "gemini"
+args = ["--acp"]
+
+[acp_agents.opencode]
+label = "OpenCode"
+command = "opencode"
+args = ["acp"]
+
+# 允许网页一键触发的本地快捷动作
+[[recipes]]
+id = "cargo-check"
+label = "运行 Cargo Check"
+command = "cargo"
+args = ["check", "--workspace"]
+run_in_pty = true
+```
+
+### 10.2 多人服务端配置 `hub.toml`
+
+```toml
+bind_addr = "0.0.0.0:8787"
+database_url = "sqlite://./negiko_hub.db?mode=rwc"
+# 用于加密落盘 API Key 的 32 字节主密钥建议从环境变量 NEGIKO_MASTER_KEY 注入
+
+# 管理员预置的服务器共享 API 池 (也可在网页管理面板动态增删)
+[[shared_providers]]
+id = "shared-responses"
+name = "主力 Responses 接口"
+protocol = "openai_responses"
+base_url = "https://api.openai.com/v1"
+api_key_env = "SHARED_OPENAI_API_KEY"
+models = ["gpt-5", "o3"]
+
+[[shared_providers]]
+id = "shared-grok"
+name = "Grok 极速通道"
+protocol = "openai_completions"
+base_url = "https://api.x.ai/v1"
+api_key_env = "SHARED_XAI_API_KEY"
+models = ["grok-4"]
+
+[[shared_providers]]
+id = "shared-claude"
+name = "Claude Messages 接口"
+protocol = "anthropic_messages"
+base_url = "https://api.anthropic.com/v1"
+api_key_env = "SHARED_ANTHROPIC_API_KEY"
+auth_style = "x-api-key" # 或 "bearer"
+models = ["claude-sonnet-4-5", "claude-opus-4-5"]
+```
+
+---
+
+## 11. 分阶段实施计划与验收清单 (Roadmap)
+
+建议严格按**自底向上、每层可独立命令行/脚本验收**的节奏推进，避免前端与底层同时铺开导致联调困难：
+
+### Phase 1：协议底座与三大 API 归一化引擎 (`negiko-protocol` + `negiko-llm`)
+- [ ] 初始化 Cargo Workspace，建立 `negiko-protocol`，确保同时通过 `cargo check` 与 `cargo check --target wasm32-unknown-unknown`。
+- [ ] 实现 `CanonicalThread` 到 `openai_responses`、`openai_completions`、`anthropic_messages` 的请求转换器。
+- [ ] 实现三套 SSE 状态机，涵盖文本流、推理思考流（含 Anthropic `signature_delta` 留存与 Completions `reasoning_content` 兼容）以及流式 Tool Call 拼装。
+- **验收标准 (DoD)**：编写一个最小命令行集成测试，在**同一个 `CanonicalThread` 会话**中先用 `completions` 提问，第 2 轮切到 `messages` 追问，第 3 轮切到 `responses` 调用工具，全程输出干净一致的 `UnifiedEvent` 且上下文完全衔接。
+
+### Phase 2：自研本地中间件内核与守护进程 (`negiko-node` + `negikod` + `negiko-term` 状态层)
+- [ ] 在 `negiko-term` 中封装 `vt100::Parser`，实现字节流喂入、脏行标记与 `ScreenSnapshot` 序列化。
+- [ ] 在 `negiko-node` 中接入 `portable-pty`，打通本地 WebSocket 二进制帧 `0x01/0x02/0x03` 读写与 `resize`。
+- [ ] 在 `negiko-node` 中接入 `agent-client-protocol`，实现 `acp_host`（子进程管理、文件写入 `similar` Diff 拦截、`oneshot` 挂起权限审批）。
+- [ ] 实现 `local_ops`（白名单目录校验、打开本地编辑器、Git 状态读取、三级安全模式拦截）并封装出 `negikod` CLI。
+- **验收标准 (DoD)**：本地启动 `negikod`，用测试脚本连上本地 WS：① 能驱动 `codex-acp` / `claude-agent-acp` 跑完一次带文件修改审批的交互；② 启动 `zsh` 执行 `htop` 或彩色输出后断开重连，能通过 `ScreenSnapshot` 完整还原当前屏幕矩阵；③ 发送 `local.open_app` 能正常唤起本地编辑器。
+
+### Phase 3：多人 Web 云端网关与反向隧道合龙 (`negiko-hub`)
+- [ ] 使用 `axum` + `sqlx (SQLite)` 搭建用户注册/登录、管理员角色判定与 ChaCha20-Poly1305 密钥加密存取。
+- [ ] 实现 `ServerShared` 共享模型池 + `UserPersonal` 个人模型合并查询接口及服务端 SSE 代理网关。
+- [ ] 实现 6 位配对码握手接口与 `bridge_hub` 多租户 WebSocket 路由表，在 `negiko-node` 中完成 `hub_connector` 断线指数退避自动重连。
+- **验收标准 (DoD)**：启动 `negiko-hub`，注册 User A 与 User B；`negikod pair` 绑定到 User A 后，User A 的连接可顺畅双向收发本地 ACP/PTY 帧，而 User B 尝试向该 `node_id` 发指令被网关 100% 拒绝。
+
+### Phase 4：NSH 混合工程与类 Grok Bot 极速页 (`negiko-nshm` + `BotView.tsx`)
+- [ ] 初始化 `app/` NSH TSX 工程与 `negiko-nshm` 扩展 crate，打通双模式 `Transport`（桌面端直连进程内 `negiko-node`，`--target web` 走浏览器 WebSocket 连 `negiko-hub`）。
+- [ ] 完成 `SettingsModal.tsx`（共享模型展示、个人三协议接口增删、节点配对码生成）与通用 `<StreamMessage />` 组件。
+- [ ] 完成 `BotView.tsx` 极速流式对话、思考折叠与会话中途切模型体验。
+- **验收标准 (DoD)**：`nsh run`（原生桌面端）与 `nsh package --target web`（挂载到 `negiko-hub` 多人访问）均能流畅使用类 Grok Bot 页面对话。
+
+### Phase 5：GPU 终端渲染、多 CLI 工作区与全链路收官 (`negiko-term` GPU 层 + `StudioView.tsx`)
+- [ ] 在 `negiko-term` 中基于 `wgpu` + `glyphon` 实现网格背景与等宽/CJK 字形图集渲染管线，并通过 `negiko-nshm` 注册为 NSH `GpuView` 组件。
+- [ ] 在 `TerminalPane.tsx` 中叠放 1×1 透明光标跟随输入框，调通中英文 IME 候选框定位、键盘快捷键转义与鼠标网格选词复制。
+- [ ] 完成 `AcpAgentPane.tsx`（内联 Diff 渲染 + 权限审批按钮）、左侧三态聚焦栏与分屏容器 `StudioView.tsx`，并接通 `BotView` 的「一键派发到本地 CLI 工作区」闭环。
+- **验收标准 (DoD)**：在外部浏览器打开多人网页，先用共享 API 在 Grok Bot 页敲定改代码方案，一键派发给家里电脑在线的 `negikod` 驱动本地 CLI 修改代码，在网页上审阅 Diff 点同意落盘，并在旁边的 120FPS GPU 终端分屏里跑过测试、一键唤起本机 IDE。

@@ -1,0 +1,493 @@
+use crate::{completions, messages, responses};
+use async_trait::async_trait;
+use eventsource_stream::{Event, EventStreamError, Eventsource};
+use futures_util::{StreamExt, stream::BoxStream};
+use negiko_protocol::{
+    AnthropicAuthStyle, CanonicalThread, ContentBlock, ProviderProfile, Role, TokenUsage,
+    UnifiedEvent, WireProtocol,
+};
+use reqwest::{
+    Client, StatusCode,
+    header::{self, HeaderMap, HeaderName, HeaderValue},
+};
+use serde_json::{Value, json};
+use std::time::Duration;
+use thiserror::Error;
+use uuid::Uuid;
+
+#[derive(Debug, Clone)]
+pub struct ToolDefinition {
+    pub name: String,
+    pub description: String,
+    pub parameters: Value,
+}
+
+impl ToolDefinition {
+    pub(crate) fn function(&self) -> Value {
+        json!({"name":self.name,"description":self.description,"parameters":self.parameters})
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct LlmRequest<'a> {
+    pub model: &'a str,
+    pub thread: &'a CanonicalThread,
+    pub tools: Vec<ToolDefinition>,
+    pub max_output_tokens: Option<u32>,
+    /// Responses reasoning configuration, e.g. {"effort":"medium"}.
+    pub reasoning: Option<Value>,
+    /// Messages extended thinking configuration.
+    pub thinking: Option<Value>,
+    /// Responses only. Must identify the most recent assistant turn; only
+    /// subsequent messages (plus system instructions) are then sent.
+    pub previous_response_id: Option<&'a str>,
+    pub parse_think_tags: bool,
+}
+
+impl<'a> LlmRequest<'a> {
+    pub fn new(model: &'a str, thread: &'a CanonicalThread) -> Self {
+        Self {
+            model,
+            thread,
+            tools: Vec::new(),
+            max_output_tokens: None,
+            reasoning: None,
+            thinking: None,
+            previous_response_id: None,
+            parse_think_tags: false,
+        }
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum LlmError {
+    #[error("invalid request: {0}")]
+    InvalidRequest(&'static str),
+    #[error("HTTP transport: {0}")]
+    Http(#[from] reqwest::Error),
+    #[error("provider returned HTTP {status} ({detail}): {message}", detail = .code.as_deref().unwrap_or("upstream"))]
+    Status {
+        status: StatusCode,
+        code: Option<String>,
+        message: String,
+    },
+    #[error("SSE transport: {0}")]
+    Sse(String),
+    #[error("invalid SSE JSON: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("invalid provider stream: {0}")]
+    Protocol(&'static str),
+    #[error("provider disconnected before terminal event")]
+    UnexpectedEof,
+}
+
+pub type TurnStream = BoxStream<'static, Result<UnifiedEvent, LlmError>>;
+
+#[async_trait]
+pub trait LlmDriver: Send + Sync {
+    async fn stream_turn(
+        &self,
+        provider: &ProviderProfile,
+        api_key: &str,
+        req: &LlmRequest<'_>,
+    ) -> Result<TurnStream, LlmError>;
+}
+
+#[derive(Clone)]
+pub struct LlmClient {
+    http: Client,
+}
+
+#[async_trait]
+impl LlmDriver for LlmClient {
+    async fn stream_turn(
+        &self,
+        provider: &ProviderProfile,
+        api_key: &str,
+        req: &LlmRequest<'_>,
+    ) -> Result<TurnStream, LlmError> {
+        LlmClient::stream_turn(self, provider, api_key, req).await
+    }
+}
+
+impl LlmClient {
+    pub fn new() -> Result<Self, LlmError> {
+        // Never forward custom credential headers to a redirect target.
+        let http = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(15))
+            .read_timeout(Duration::from_secs(180))
+            .build()?;
+        Ok(Self { http })
+    }
+
+    /// Dropping the returned stream cancels the HTTP body, without a background task.
+    pub async fn stream_turn(
+        &self,
+        provider: &ProviderProfile,
+        api_key: &str,
+        req: &LlmRequest<'_>,
+    ) -> Result<TurnStream, LlmError> {
+        validate(req)?;
+        let (path, body, decoder): (&str, Value, Box<dyn Decoder>) = match provider.protocol {
+            WireProtocol::OpenAiResponses => (
+                "responses",
+                responses::body(req),
+                Box::<responses::Responses>::default(),
+            ),
+            WireProtocol::OpenAiCompletions => (
+                "chat/completions",
+                completions::body(req),
+                Box::new(completions::Completions::new(req.parse_think_tags)),
+            ),
+            WireProtocol::AnthropicMessages => (
+                "messages",
+                messages::body(req)?,
+                Box::<messages::Messages>::default(),
+            ),
+        };
+        let url = format!("{}/{path}", provider.base_url.trim_end_matches('/'));
+        let res = self
+            .http
+            .post(url)
+            .headers(headers(provider, api_key)?)
+            .json(&body)
+            .send()
+            .await
+            .map_err(reqwest::Error::without_url)?;
+        if !res.status().is_success() {
+            return Err(status_error(res).await);
+        }
+        Ok(stream(res, provider.provider_id.clone(), decoder))
+    }
+}
+
+/// Stop polling at the limit, even if the upstream keeps its connection open.
+/// A broken body must not obscure the status or the prefix already received.
+async fn status_error(mut res: reqwest::Response) -> LlmError {
+    const LIMIT: usize = 16 * 1024;
+    let status = res.status();
+    let mut bytes = Vec::new();
+    while bytes.len() < LIMIT {
+        let Ok(Some(chunk)) = res.chunk().await else {
+            break;
+        };
+        bytes.extend_from_slice(&chunk[..chunk.len().min(LIMIT - bytes.len())]);
+    }
+    let body = serde_json::from_slice::<Value>(&bytes).unwrap_or_default();
+    let error = body.get("error").unwrap_or(&body);
+    let code = match &error["code"] {
+        Value::Number(n) => Some(n.to_string()),
+        value => value
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .or_else(|| error["type"].as_str())
+            .map(str::to_owned),
+    };
+    let mut message = match error["message"].as_str().or_else(|| error.as_str()) {
+        Some(text) => text.trim().to_owned(),
+        None => String::from_utf8_lossy(&bytes).trim().to_owned(),
+    };
+    // Lossy replacement of a split UTF-8 sequence may expand the final bytes.
+    message.truncate(message.floor_char_boundary(LIMIT));
+    if message.is_empty() {
+        message = status
+            .canonical_reason()
+            .unwrap_or("empty response")
+            .to_owned();
+    }
+    LlmError::Status {
+        status,
+        code,
+        message,
+    }
+}
+
+fn validate(req: &LlmRequest<'_>) -> Result<(), LlmError> {
+    if req.model.trim().is_empty() || req.max_output_tokens == Some(0) {
+        return Err(LlmError::InvalidRequest(
+            "missing model or zero token budget",
+        ));
+    }
+    for msg in &req.thread.messages {
+        for block in &msg.blocks {
+            let valid = match block {
+                ContentBlock::Text { .. } => msg.role != Role::Tool,
+                ContentBlock::Thinking { .. } | ContentBlock::ToolUse { .. } => {
+                    msg.role == Role::Assistant
+                }
+                ContentBlock::Image { .. } => msg.role == Role::User,
+                ContentBlock::ToolResult { .. } => matches!(msg.role, Role::Tool | Role::User),
+            };
+            if !valid {
+                return Err(LlmError::InvalidRequest(
+                    "incompatible message role and block",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn headers(provider: &ProviderProfile, key: &str) -> Result<HeaderMap, LlmError> {
+    let mut headers = HeaderMap::new();
+    let invalid = || LlmError::InvalidRequest("invalid or reserved HTTP header");
+    for (name, value) in &provider.extra_headers {
+        let name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| invalid())?;
+        if matches!(
+            name.as_str(),
+            "authorization"
+                | "x-api-key"
+                | "anthropic-version"
+                | "host"
+                | "content-length"
+                | "transfer-encoding"
+                | "content-type"
+                | "accept"
+                | "connection"
+        ) {
+            return Err(invalid());
+        }
+        let mut value = HeaderValue::from_str(value).map_err(|_| invalid())?;
+        value.set_sensitive(true);
+        headers.insert(name, value);
+    }
+    headers.insert(
+        header::ACCEPT,
+        HeaderValue::from_static("text/event-stream"),
+    );
+    let anthropic = provider.protocol == WireProtocol::AnthropicMessages;
+    if anthropic {
+        headers.insert("anthropic-version", HeaderValue::from_static("2023-06-01"));
+    }
+    let (name, credential) = if anthropic && provider.auth_style == AnthropicAuthStyle::XApiKey {
+        (
+            HeaderName::from_static("x-api-key"),
+            HeaderValue::from_str(key),
+        )
+    } else {
+        (
+            header::AUTHORIZATION,
+            HeaderValue::from_str(&format!("Bearer {key}")),
+        )
+    };
+    let mut credential = credential.map_err(|_| invalid())?;
+    credential.set_sensitive(true);
+    headers.insert(name, credential);
+    Ok(headers)
+}
+
+pub(crate) trait Decoder: Send {
+    fn decode(
+        &mut self,
+        kind: &str,
+        value: &Value,
+        out: &mut Vec<UnifiedEvent>,
+    ) -> Result<(), LlmError>;
+}
+
+// Bound memory even when a gateway never sends an SSE record delimiter.
+// Count bytes only: eventsource-stream still owns UTF-8, CRLF and data folding.
+#[derive(Default)]
+struct FrameLimit {
+    bytes: usize,
+    empty_line: bool,
+    after_cr: bool,
+}
+
+impl FrameLimit {
+    const MAX: usize = 16 * 1024 * 1024;
+
+    fn check(&mut self, chunk: &[u8]) -> Result<(), LlmError> {
+        for &byte in chunk {
+            self.bytes += 1;
+            if self.bytes > Self::MAX {
+                return Err(LlmError::Protocol("SSE record exceeds 16 MiB"));
+            }
+            if byte == b'\n' && self.after_cr {
+                self.after_cr = false;
+                continue;
+            }
+            self.after_cr = byte == b'\r';
+            let newline = self.after_cr || byte == b'\n';
+            if newline && self.empty_line {
+                self.bytes = 0;
+            }
+            self.empty_line = newline;
+        }
+        Ok(())
+    }
+}
+
+fn provider_error(kind: &str, value: &Value) -> UnifiedEvent {
+    let err = value
+        .pointer("/response/error")
+        .or_else(|| value.get("error"))
+        .filter(|v| !v.is_null())
+        .unwrap_or(value);
+    UnifiedEvent::Error {
+        code: err["code"]
+            .as_str()
+            .or_else(|| err["type"].as_str())
+            .unwrap_or(kind)
+            .into(),
+        message: err["message"]
+            .as_str()
+            .or_else(|| err.as_str())
+            .unwrap_or("provider error")
+            .into(),
+    }
+}
+
+fn decode_frame(
+    frame: Event,
+    decoder: &mut dyn Decoder,
+    out: &mut Vec<UnifiedEvent>,
+) -> Result<(), LlmError> {
+    let data = frame.data.trim();
+    if data == "[DONE]" {
+        return decoder.decode(data, &Value::Null, out);
+    }
+    let value: Value = serde_json::from_str(data)?;
+    let kind = value["type"].as_str().unwrap_or(&frame.event);
+    if matches!(kind, "error" | "response.failed")
+        || frame.event == "error"
+        || !value["error"].is_null()
+    {
+        out.push(provider_error(kind, &value));
+        return Ok(());
+    }
+    decoder.decode(kind, &value, out)
+}
+
+fn stream(res: reqwest::Response, provider: String, mut decoder: Box<dyn Decoder>) -> TurnStream {
+    let mut limit = FrameLimit::default();
+    let mut sse = res
+        .bytes_stream()
+        .map(move |chunk| {
+            let bytes = chunk.map_err(reqwest::Error::without_url)?;
+            limit.check(&bytes)?;
+            Ok::<_, LlmError>(bytes)
+        })
+        .eventsource();
+    Box::pin(async_stream::try_stream! {
+        let mut start = Some(UnifiedEvent::TurnStarted {
+            turn_id: Uuid::new_v4(),
+            provider_or_agent: provider,
+        });
+        let mut events = Vec::new();
+        while let Some(frame) = sse.next().await {
+            let frame = frame.map_err(|err| match err {
+                EventStreamError::Transport(inner) => inner,
+                other => LlmError::Sse(other.to_string()),
+            })?;
+            if frame.data.trim().is_empty() || frame.event == "ping" { continue; }
+            decode_frame(frame, decoder.as_mut(), &mut events)?;
+            if let Some(event) = start.take() { yield event; }
+            for event in events.drain(..) {
+                let terminal = matches!(event, UnifiedEvent::TurnCompleted { .. } | UnifiedEvent::Error { .. });
+                yield event;
+                if terminal { return; }
+            }
+        }
+        Err(LlmError::UnexpectedEof)?;
+    })
+}
+
+pub(crate) fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, LlmError> {
+    value[key]
+        .as_str()
+        .ok_or(LlmError::Protocol("missing required string field"))
+}
+
+pub(crate) fn text(out: &mut Vec<UnifiedEvent>, chunk: &str, thinking: bool) {
+    if !chunk.is_empty() {
+        out.push(if thinking {
+            UnifiedEvent::ThinkingDelta {
+                text: chunk.into(),
+                signature_delta: None,
+            }
+        } else {
+            UnifiedEvent::TextDelta { text: chunk.into() }
+        });
+    }
+}
+
+pub(crate) fn start_call(
+    out: &mut Vec<UnifiedEvent>,
+    id: &str,
+    name: &str,
+) -> Result<(), LlmError> {
+    if id.is_empty() || name.is_empty() {
+        return Err(LlmError::Protocol("incomplete tool identity"));
+    }
+    out.push(UnifiedEvent::ToolCallStarted {
+        call_id: id.into(),
+        name: name.into(),
+        title: None,
+    });
+    Ok(())
+}
+
+pub(crate) fn args(out: &mut Vec<UnifiedEvent>, id: &str, chunk: &str) {
+    if !chunk.is_empty() {
+        out.push(UnifiedEvent::ToolCallArgsDelta {
+            call_id: id.into(),
+            args_chunk: chunk.into(),
+        });
+    }
+}
+
+pub(crate) fn openai_usage(value: &Value) -> Option<TokenUsage> {
+    value.as_object()?;
+    let count = |a: &str, b: &str| {
+        value
+            .pointer(a)
+            .or_else(|| value.pointer(b))
+            .and_then(Value::as_u64)
+            .unwrap_or_default()
+    };
+    Some(TokenUsage {
+        input_tokens: count("/input_tokens", "/prompt_tokens"),
+        output_tokens: count("/output_tokens", "/completion_tokens"),
+        cache_read_input_tokens: count(
+            "/input_tokens_details/cached_tokens",
+            "/prompt_tokens_details/cached_tokens",
+        ),
+        reasoning_tokens: count(
+            "/output_tokens_details/reasoning_tokens",
+            "/completion_tokens_details/reasoning_tokens",
+        ),
+        ..Default::default()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn record_limit_is_not_reset_by_a_split_crlf_or_multiline_data() {
+        let mut limit = FrameLimit {
+            bytes: FrameLimit::MAX - 4,
+            ..Default::default()
+        };
+        limit.check(b"a\r").unwrap();
+        limit.check(b"\nb").unwrap();
+        assert!(matches!(limit.check(b"!"), Err(LlmError::Protocol(_))));
+    }
+
+    #[test]
+    fn record_limit_resets_across_chunks_for_all_sse_delimiters() {
+        for sep in ["\n\n", "\r\r", "\r\n\r\n"] {
+            let mut limit = FrameLimit {
+                bytes: FrameLimit::MAX - 4,
+                ..Default::default()
+            };
+            for byte in sep.bytes() {
+                limit.check(&[byte]).unwrap();
+            }
+            limit.check(b"data: next").unwrap();
+        }
+    }
+}
