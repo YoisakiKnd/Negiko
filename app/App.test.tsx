@@ -441,7 +441,7 @@ test('Production App seeds a sandboxed Bot and switches Obsidian, Light and Syst
   const data = JSON.parse(app.storage()['negiko.local.bots']);
   expect(data[0].name).toBe('Negiko');
   expect(data[0].workspace_dir).toContain('workspaces');
-  expect(app.viewStyle('app-shell')!.backgroundColor).toBe('#11151cff');
+  expect(app.viewStyle('app-shell')!.backgroundColor).toBe('#16161bff');
   await app.press('Settings');
   await app.press('Light');
   await app.waitUntil(() => app.storage()['negiko.theme'] === 'light');

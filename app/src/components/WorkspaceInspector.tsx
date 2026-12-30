@@ -3,6 +3,7 @@ import { Editor, Input } from 'nsh/base';
 import { colors } from '../theme';
 import { joinPath, type Pane, type Studio } from '../studio';
 import { leaf } from '../sessions';
+import { useTitleBar } from './Chrome';
 import { Action, Segments, card, label, row, wrap } from './kit';
 import { Patch } from './StreamMessage';
 import type { FileEntry, WorktreeInfo } from '../types';
@@ -20,6 +21,7 @@ async function sha256Hex(text: string): Promise<string | null> {
 
 export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: () => void }) {
   const { studio: s, pane: p, close } = props;
+  const tb = useTitleBar();
   const tab = signal<'Files' | 'Git & Worktrees' | 'Recipes'>('Files');
 
   // Files tab state
@@ -340,6 +342,20 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
   const unstagedChanges = () =>
     (p.git()?.changes ?? []).filter((c) => c.worktree_status !== ' ' || c.index_status === '?');
 
+  const compactInputStyle = () => ({
+    flex: 1,
+    height: 28,
+    fontSize: 12,
+    paddingHorizontal: 8,
+    borderRadius: 7,
+    borderCurve: 'continuous' as const,
+    borderWidth: 1,
+    borderColor: colors().lineStrong,
+    color: colors().ink,
+    placeholderColor: colors().muted,
+    backgroundColor: colors().subtle,
+  });
+
   return (
     <View
       testID="workspace-inspector"
@@ -348,372 +364,418 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
         minHeight: 0,
         minWidth: 0,
         backgroundColor: colors().sidebar,
-        padding: 10,
-        gap: 8,
+        borderLeftWidth: 1,
+        borderColor: colors().line,
       }}
     >
-      <View style={{ ...card, padding: 10, gap: 6 }}>
-        <View style={row}>
-          <Text style={{ color: colors().ink, fontWeight: 700, fontSize: 14, flex: 1 }}>
-            {'Workspace · ' + leaf(p.cwd)}
-          </Text>
-          <Action compact icon="close" text="Close inspector" on={close} />
-        </View>
-        <Text style={{ ...label, numberOfLines: 1 }}>{s.machine(p.node) + ' · ' + p.cwd}</Text>
-        <View style={wrap}>
-          <Action
-            id="git-status"
-            icon="gitBranch"
-            text={gitSummary()}
-            active={tab() === 'Git & Worktrees'}
-            on={() => {
-              tab.set('Git & Worktrees');
-              refreshBranches();
-            }}
-          />
-        </View>
+      <View
+        desktop={{ windowDrag: true }}
+        style={{
+          ...row,
+          height: 42,
+          paddingLeft: 12,
+          paddingRight: Math.max(10, (tb().right ?? 0) + 10),
+          borderBottomWidth: 1,
+          borderColor: colors().line,
+          gap: 6,
+        }}
+      >
+        <Text
+          style={{
+            color: colors().ink,
+            fontWeight: 600,
+            fontSize: 13,
+            flex: 1,
+            numberOfLines: 1,
+            fontSmoothing: 'antialiased',
+          }}
+        >
+          {'Workspace · ' + leaf(p.cwd)}
+        </Text>
+        <Action size="xs" compact icon="close" text="Close inspector" on={close} />
       </View>
-      <Segments
-        items={['Files', 'Git & Worktrees', 'Recipes']}
-        value={tab()}
-        set={(v) => tab.set(v as 'Files' | 'Git & Worktrees' | 'Recipes')}
-      />
 
-      <If when={tab() === 'Files'}>
-        <View style={{ flex: 1, minHeight: 0, gap: 6 }}>
-          <View style={wrap}>
-            <Text style={{ ...label, flex: 1, numberOfLines: 1 }}>{dir()}</Text>
-            <If when={dir() !== p.cwd}>
-              <Action text="Up" on={() => loadDir(parentDir())} />
-            </If>
-            <Action compact icon="refresh" text="Refresh files" on={() => loadDir(dir())} />
-          </View>
-          <View style={row}>
-            <Input
-              testID="inspector-new-name"
-              placeholder="New file or folder…"
-              value={newName()}
-              onChange={(e) => newName.set(e.value)}
-              style={{
-                flex: 1,
-                fontSize: 12,
-                padding: 7,
-                borderRadius: 7,
-                borderWidth: 1,
-                borderColor: colors().line,
-                color: colors().ink,
-                backgroundColor: colors().canvas,
+      <View style={{ flex: 1, minHeight: 0, padding: 10, gap: 8 }}>
+        <View style={{ gap: 6, paddingBottom: 8, borderBottomWidth: 1, borderColor: colors().line }}>
+          <Text style={{ fontSize: 11, color: colors().muted, numberOfLines: 1 }}>
+            {s.machine(p.node) + ' · ' + p.cwd}
+          </Text>
+          <View style={{ ...wrap, gap: 4 }}>
+            <Action
+              size="xs"
+              variant="subtle"
+              id="git-status"
+              icon="gitBranch"
+              text={gitSummary()}
+              active={tab() === 'Git & Worktrees'}
+              on={() => {
+                tab.set('Git & Worktrees');
+                refreshBranches();
               }}
             />
-            <Action text="+ File" on={createFile} />
-            <Action text="+ Folder" on={createFolder} />
           </View>
-          <Scroll style={{ maxHeight: selectedPath() ? 150 : undefined, flex: selectedPath() ? 0 : 1 }}>
-            <View style={{ gap: 2 }}>
-              <Each of={entries()} key={(e) => e.name}>
-                {(entry) => (
-                  <View style={row}>
-                    <View style={{ flex: 1 }}>
+          <View style={{ ...wrap, gap: 4 }}>
+            <Each of={Object.entries(editors)}>
+              {(item) => (
+                <Action
+                  size="xs"
+                  variant="subtle"
+                  icon="externalLink"
+                  text={item()[1]}
+                  on={() => s.openApp(p, item()[0])}
+                />
+              )}
+            </Each>
+          </View>
+        </View>
+
+        <Segments
+          size="xs"
+          items={['Files', 'Git & Worktrees', 'Recipes']}
+          value={tab()}
+          set={(v) => tab.set(v as 'Files' | 'Git & Worktrees' | 'Recipes')}
+        />
+
+        <If when={tab() === 'Files'}>
+          <View style={{ flex: 1, minHeight: 0, gap: 6 }}>
+            <View style={{ ...row, gap: 4 }}>
+              <Text style={{ fontSize: 11, color: colors().muted, flex: 1, numberOfLines: 1 }}>
+                {dir()}
+              </Text>
+              <If when={dir() !== p.cwd}>
+                <Action size="xs" text="Up" on={() => loadDir(parentDir())} />
+              </If>
+              <Action
+                size="xs"
+                compact
+                icon="refresh"
+                text="Refresh files"
+                on={() => loadDir(dir())}
+              />
+            </View>
+            <View style={{ ...row, gap: 4 }}>
+              <Input
+                testID="inspector-new-name"
+                placeholder="New file or folder…"
+                value={newName()}
+                onChange={(e) => newName.set(e.value)}
+                style={compactInputStyle()}
+              />
+              <Action size="xs" variant="subtle" text="+ File" on={createFile} />
+              <Action size="xs" variant="subtle" text="+ Folder" on={createFolder} />
+            </View>
+            <Scroll
+              style={{ maxHeight: selectedPath() ? 150 : undefined, flex: selectedPath() ? 0 : 1 }}
+            >
+              <View style={{ gap: 1 }}>
+                <Each of={entries()} key={(e) => e.name}>
+                  {(entry) => (
+                    <View style={{ ...row, gap: 2, minHeight: 28 }}>
+                      <View style={{ flex: 1 }}>
+                        <Action
+                          size="xs"
+                          active={selectedPath() === joinPath(dir(), entry().name)}
+                          icon={entry().is_dir ? 'folder' : 'fileText'}
+                          text={entry().name}
+                          on={() => {
+                            const target = joinPath(dir(), entry().name);
+                            if (entry().is_dir) loadDir(target);
+                            else openFile(target);
+                          }}
+                        />
+                      </View>
                       <Action
-                        active={selectedPath() === joinPath(dir(), entry().name)}
-                        icon={entry().is_dir ? 'folder' : 'code'}
-                        text={entry().name}
-                        on={() => {
-                          const target = joinPath(dir(), entry().name);
-                          if (entry().is_dir) loadDir(target);
-                          else openFile(target);
-                        }}
+                        size="xs"
+                        compact
+                        danger
+                        icon="trash"
+                        text={'Delete ' + entry().name}
+                        on={() => doDelete(joinPath(dir(), entry().name))}
                       />
                     </View>
-                    <Action
-                      compact
-                      danger
-                      icon="trash"
-                      text={'Delete ' + entry().name}
-                      on={() => doDelete(joinPath(dir(), entry().name))}
+                  )}
+                </Each>
+              </View>
+            </Scroll>
+            <If when={selectedPath()}>
+              <View style={{ flex: 1, minHeight: 160, gap: 6 }}>
+                <View style={{ ...wrap, gap: 4 }}>
+                  <Text style={{ fontSize: 11.5, color: colors().secondary, flex: 1, numberOfLines: 1 }}>
+                    {leaf(selectedPath()) +
+                      (dirty() ? ' •' : '') +
+                      (statusMsg() ? ' · ' + statusMsg() : '')}
+                  </Text>
+                  <Action
+                    size="xs"
+                    primary
+                    text={saving() ? 'Saving…' : 'Save file'}
+                    disabled={saving()}
+                    on={saveFile}
+                  />
+                  <Action
+                    size="xs"
+                    variant="subtle"
+                    text="Rename file"
+                    on={() => {
+                      renameTo.set(leaf(selectedPath()));
+                      renaming.set(!renaming());
+                    }}
+                  />
+                </View>
+                <If when={renaming()}>
+                  <View style={{ ...row, gap: 4 }}>
+                    <Input
+                      testID="inspector-rename-input"
+                      value={renameTo()}
+                      onChange={(e) => renameTo.set(e.value)}
+                      onSubmit={doRename}
+                      style={compactInputStyle()}
                     />
+                    <Action size="xs" primary text="Apply rename" on={doRename} />
+                  </View>
+                </If>
+                <Editor
+                  testID="inspector-editor"
+                  value={editorText()}
+                  language={selectedPath().split('.').at(-1) ?? 'txt'}
+                  lineNumbers
+                  highlighting
+                  softWrap
+                  onChange={(e) => {
+                    editorText.set(e.value);
+                    dirty.set(true);
+                    statusMsg.set('');
+                  }}
+                  style={{
+                    flex: 1,
+                    minHeight: 130,
+                    borderRadius: 9,
+                    borderWidth: 1,
+                    borderColor: colors().lineStrong,
+                    backgroundColor: colors().canvas,
+                  }}
+                />
+              </View>
+            </If>
+          </View>
+        </If>
+
+        <If when={tab() === 'Git & Worktrees'}>
+          <Scroll style={{ flex: 1 }} contentStyle={{ gap: 8, paddingBottom: 12 }}>
+            <View style={{ ...card, padding: 10, gap: 7 }}>
+              <View style={row}>
+                <Text style={{ fontSize: 11, fontWeight: 600, color: colors().muted, flex: 1 }}>
+                  {'BRANCH · ' + (currentBranch() || p.git()?.branch || 'Detached')}
+                </Text>
+                <Action
+                  size="xs"
+                  compact
+                  icon="refresh"
+                  text="Refresh Git"
+                  on={refreshBranches}
+                />
+              </View>
+              <View style={{ ...wrap, gap: 4 }}>
+                <Each of={branches()} key={(b) => b}>
+                  {(b) => (
+                    <Action
+                      size="xs"
+                      variant="subtle"
+                      text={b()}
+                      active={b() === (currentBranch() || p.git()?.branch)}
+                      on={() => checkout(b(), false)}
+                    />
+                  )}
+                </Each>
+              </View>
+              <View style={{ ...row, gap: 4 }}>
+                <Input
+                  testID="git-new-branch"
+                  placeholder="New branch name…"
+                  value={newBranch()}
+                  onChange={(e) => newBranch.set(e.value)}
+                  onSubmit={() => checkout(newBranch(), true)}
+                  style={compactInputStyle()}
+                />
+                <Action
+                  size="xs"
+                  variant="subtle"
+                  text="+ Branch"
+                  on={() => checkout(newBranch(), true)}
+                />
+              </View>
+            </View>
+
+            <View style={{ ...card, padding: 10, gap: 6 }}>
+              <View style={row}>
+                <Text style={{ fontSize: 11, fontWeight: 600, color: colors().muted, flex: 1 }}>
+                  {'STAGED (' + stagedChanges().length + ')'}
+                </Text>
+                <If when={unstagedChanges().length > 0}>
+                  <Action
+                    size="xs"
+                    text="Stage All"
+                    on={() => stageFiles(unstagedChanges().map((c) => c.path), true)}
+                  />
+                </If>
+              </View>
+              <Each of={stagedChanges()} key={(c) => 's:' + c.path}>
+                {(c) => (
+                  <View style={{ ...row, gap: 2, minHeight: 28 }}>
+                    <View style={{ flex: 1 }}>
+                      <Action
+                        size="xs"
+                        text={c().index_status + ' ' + c().path}
+                        on={() => inspectDiff(c().path, true)}
+                      />
+                    </View>
+                    <Action size="xs" text="Unstage" on={() => stageFiles([c().path], false)} />
+                  </View>
+                )}
+              </Each>
+              <Text style={{ fontSize: 11, fontWeight: 600, color: colors().muted, paddingTop: 2 }}>
+                {'UNSTAGED / UNTRACKED (' + unstagedChanges().length + ')'}
+              </Text>
+              <Each of={unstagedChanges()} key={(c) => 'u:' + c.path}>
+                {(c) => (
+                  <View style={{ ...row, gap: 2, minHeight: 28 }}>
+                    <View style={{ flex: 1 }}>
+                      <Action
+                        size="xs"
+                        text={
+                          (c().index_status === '?' ? '??' : c().worktree_status) + ' ' + c().path
+                        }
+                        on={() => inspectDiff(c().path, false)}
+                      />
+                    </View>
+                    <Action size="xs" text="Stage" on={() => stageFiles([c().path], true)} />
+                  </View>
+                )}
+              </Each>
+              <View style={{ ...row, gap: 4, paddingTop: 2 }}>
+                <Input
+                  testID="git-commit-msg"
+                  placeholder="Commit message…"
+                  value={commitMsg()}
+                  onChange={(e) => commitMsg.set(e.value)}
+                  onSubmit={commit}
+                  style={compactInputStyle()}
+                />
+                <Action
+                  size="xs"
+                  primary
+                  text="Commit"
+                  disabled={busy() || !commitMsg().trim()}
+                  on={commit}
+                />
+              </View>
+            </View>
+
+            <If when={diffPatch()}>
+              <View style={{ ...card, padding: 10, gap: 6 }}>
+                <Text style={{ fontSize: 11, fontWeight: 600, color: colors().muted }}>
+                  {'DIFF · ' + diffPath() + (diffTruncated() ? ' (truncated)' : '')}
+                </Text>
+                <Patch patch={diffPatch()} path={diffPath()} />
+              </View>
+            </If>
+
+            <View style={{ ...card, padding: 10, gap: 6 }}>
+              <Text style={{ fontSize: 11, fontWeight: 600, color: colors().muted }}>
+                {'WORKTREES (' + worktrees().length + ')'}
+              </Text>
+              <View style={{ ...row, gap: 4 }}>
+                <Input
+                  testID="worktree-name"
+                  placeholder="New worktree name…"
+                  value={wtName()}
+                  onChange={(e) => wtName.set(e.value)}
+                  onSubmit={addWorktree}
+                  style={compactInputStyle()}
+                />
+                <Action size="xs" variant="subtle" text="+ Worktree" on={addWorktree} />
+              </View>
+              <Each of={worktrees()} key={(w) => w.path}>
+                {(wt) => (
+                  <View
+                    style={{
+                      gap: 4,
+                      paddingVertical: 5,
+                      borderTopWidth: 1,
+                      borderColor: colors().line,
+                    }}
+                  >
+                    <Text style={{ fontSize: 12, fontWeight: 600, color: colors().ink }}>
+                      {(wt().branch || 'detached') + (wt().is_main ? ' (main)' : '')}
+                    </Text>
+                    <Text style={{ fontSize: 11, color: colors().muted, numberOfLines: 1 }}>
+                      {wt().path}
+                    </Text>
+                    <If when={!wt().is_main}>
+                      <View style={{ ...wrap, gap: 4 }}>
+                        <Action
+                          size="xs"
+                          variant="subtle"
+                          text="Diff vs Base"
+                          on={() =>
+                            inspectDiff(
+                              null,
+                              false,
+                              worktrees().find((w) => w.is_main)?.branch || currentBranch() || 'main',
+                              wt().path,
+                            )
+                          }
+                        />
+                        <Action
+                          size="xs"
+                          active
+                          text="Merge & Remove"
+                          disabled={busy()}
+                          on={() => mergeWorktree(wt())}
+                        />
+                        <Action
+                          size="xs"
+                          danger
+                          text="Remove worktree"
+                          disabled={busy()}
+                          on={() => removeWorktree(wt())}
+                        />
+                      </View>
+                    </If>
                   </View>
                 )}
               </Each>
             </View>
           </Scroll>
-          <If when={selectedPath()}>
-            <View style={{ flex: 1, minHeight: 160, gap: 6 }}>
-              <View style={wrap}>
-                <Text style={{ ...label, flex: 1, numberOfLines: 1 }}>
-                  {leaf(selectedPath()) + (dirty() ? ' •' : '') + (statusMsg() ? ' · ' + statusMsg() : '')}
-                </Text>
-                <Action
-                  primary
-                  text={saving() ? 'Saving…' : 'Save file'}
-                  disabled={saving()}
-                  on={saveFile}
-                />
-                <Action
-                  text="Rename file"
-                  on={() => {
-                    renameTo.set(leaf(selectedPath()));
-                    renaming.set(!renaming());
-                  }}
-                />
-              </View>
-              <If when={renaming()}>
-                <View style={row}>
-                  <Input
-                    testID="inspector-rename-input"
-                    value={renameTo()}
-                    onChange={(e) => renameTo.set(e.value)}
-                    onSubmit={doRename}
-                    style={{
-                      flex: 1,
-                      fontSize: 12,
-                      padding: 6,
-                      borderRadius: 6,
-                      borderWidth: 1,
-                      borderColor: colors().line,
-                      color: colors().ink,
-                      backgroundColor: colors().canvas,
-                    }}
-                  />
-                  <Action primary text="Apply rename" on={doRename} />
-                </View>
-              </If>
-              <Editor
-                testID="inspector-editor"
-                value={editorText()}
-                language={selectedPath().split('.').at(-1) ?? 'txt'}
-                lineNumbers
-                highlighting
-                softWrap
-                onChange={(e) => {
-                  editorText.set(e.value);
-                  dirty.set(true);
-                  statusMsg.set('');
-                }}
-                style={{
-                  flex: 1,
-                  minHeight: 130,
-                  borderRadius: 8,
-                  borderWidth: 1,
-                  borderColor: colors().line,
-                  backgroundColor: colors().canvas,
-                }}
-              />
-            </View>
-          </If>
-        </View>
-      </If>
+        </If>
 
-      <If when={tab() === 'Git & Worktrees'}>
-        <Scroll style={{ flex: 1 }} contentStyle={{ gap: 10, paddingBottom: 12 }}>
-          <View style={{ ...card, padding: 10, gap: 8 }}>
-            <View style={row}>
-              <Text style={{ ...label, flex: 1 }}>
-                {'BRANCH · ' + (currentBranch() || p.git()?.branch || 'Detached')}
-              </Text>
-              <Action compact icon="refresh" text="Refresh Git" on={refreshBranches} />
-            </View>
-            <View style={wrap}>
-              <Each of={branches()} key={(b) => b}>
-                {(b) => (
+        <If when={tab() === 'Recipes'}>
+          <Scroll style={{ flex: 1 }} contentStyle={{ gap: 8 }}>
+            <Text style={{ fontSize: 11, fontWeight: 600, color: colors().muted }}>
+              WORKSPACE RECIPES
+            </Text>
+            <View style={{ ...wrap, gap: 4 }}>
+              <Each of={machine()?.recipes}>
+                {(recipe) => (
                   <Action
-                    text={b()}
-                    active={b() === (currentBranch() || p.git()?.branch)}
-                    on={() => checkout(b(), false)}
+                    size="xs"
+                    variant="subtle"
+                    icon="play"
+                    text={'Run ' + recipe()}
+                    on={() => s.recipe(p, recipe())}
                   />
                 )}
               </Each>
             </View>
-            <View style={row}>
-              <Input
-                testID="git-new-branch"
-                placeholder="New branch name…"
-                value={newBranch()}
-                onChange={(e) => newBranch.set(e.value)}
-                onSubmit={() => checkout(newBranch(), true)}
-                style={{
-                  flex: 1,
-                  fontSize: 12,
-                  padding: 7,
-                  borderRadius: 7,
-                  borderWidth: 1,
-                  borderColor: colors().line,
-                  color: colors().ink,
-                  backgroundColor: colors().canvas,
-                }}
-              />
-              <Action text="+ Branch" on={() => checkout(newBranch(), true)} />
-            </View>
-          </View>
-
-          <View style={{ ...card, padding: 10, gap: 6 }}>
-            <View style={row}>
-              <Text style={{ ...label, flex: 1 }}>
-                {'STAGED (' + stagedChanges().length + ')'}
-              </Text>
-              <If when={unstagedChanges().length > 0}>
-                <Action
-                  text="Stage All"
-                  on={() => stageFiles(unstagedChanges().map((c) => c.path), true)}
-                />
-              </If>
-            </View>
-            <Each of={stagedChanges()} key={(c) => 's:' + c.path}>
-              {(c) => (
-                <View style={row}>
-                  <View style={{ flex: 1 }}>
-                    <Action
-                      text={c().index_status + ' ' + c().path}
-                      on={() => inspectDiff(c().path, true)}
-                    />
-                  </View>
-                  <Action text="Unstage" on={() => stageFiles([c().path], false)} />
-                </View>
-              )}
-            </Each>
-            <Text style={label}>{'UNSTAGED / UNTRACKED (' + unstagedChanges().length + ')'}</Text>
-            <Each of={unstagedChanges()} key={(c) => 'u:' + c.path}>
-              {(c) => (
-                <View style={row}>
-                  <View style={{ flex: 1 }}>
-                    <Action
-                      text={(c().index_status === '?' ? '??' : c().worktree_status) + ' ' + c().path}
-                      on={() => inspectDiff(c().path, false)}
-                    />
-                  </View>
-                  <Action text="Stage" on={() => stageFiles([c().path], true)} />
-                </View>
-              )}
-            </Each>
-            <View style={row}>
-              <Input
-                testID="git-commit-msg"
-                placeholder="Commit message…"
-                value={commitMsg()}
-                onChange={(e) => commitMsg.set(e.value)}
-                onSubmit={commit}
-                style={{
-                  flex: 1,
-                  fontSize: 12,
-                  padding: 7,
-                  borderRadius: 7,
-                  borderWidth: 1,
-                  borderColor: colors().line,
-                  color: colors().ink,
-                  backgroundColor: colors().canvas,
-                }}
-              />
-              <Action
-                primary
-                text="Commit"
-                disabled={busy() || !commitMsg().trim()}
-                on={commit}
-              />
-            </View>
-          </View>
-
-          <If when={diffPatch()}>
-            <View style={{ ...card, padding: 10, gap: 6 }}>
-              <Text style={label}>
-                {'DIFF · ' + diffPath() + (diffTruncated() ? ' (truncated)' : '')}
-              </Text>
-              <Patch patch={diffPatch()} path={diffPath()} />
-            </View>
-          </If>
-
-          <View style={{ ...card, padding: 10, gap: 6 }}>
-            <Text style={label}>{'WORKTREES (' + worktrees().length + ')'}</Text>
-            <View style={row}>
-              <Input
-                testID="worktree-name"
-                placeholder="New worktree name…"
-                value={wtName()}
-                onChange={(e) => wtName.set(e.value)}
-                onSubmit={addWorktree}
-                style={{
-                  flex: 1,
-                  fontSize: 12,
-                  padding: 7,
-                  borderRadius: 7,
-                  borderWidth: 1,
-                  borderColor: colors().line,
-                  color: colors().ink,
-                  backgroundColor: colors().canvas,
-                }}
-              />
-              <Action text="+ Worktree" on={addWorktree} />
-            </View>
-            <Each of={worktrees()} key={(w) => w.path}>
-              {(wt) => (
-                <View style={{ gap: 4, paddingVertical: 4 }}>
-                  <Text style={{ fontSize: 12, fontWeight: 600, color: colors().ink }}>
-                    {(wt().branch || 'detached') + (wt().is_main ? ' (main)' : '')}
-                  </Text>
-                  <Text style={{ ...label, fontSize: 11, numberOfLines: 1 }}>{wt().path}</Text>
-                  <If when={!wt().is_main}>
-                    <View style={wrap}>
-                      <Action
-                        text="Diff vs Base"
-                        on={() =>
-                          inspectDiff(
-                            null,
-                            false,
-                            worktrees().find((w) => w.is_main)?.branch || currentBranch() || 'main',
-                            wt().path,
-                          )
-                        }
-                      />
-                      <Action
-                        active
-                        text="Merge & Remove"
-                        disabled={busy()}
-                        on={() => mergeWorktree(wt())}
-                      />
-                      <Action
-                        danger
-                        text="Remove worktree"
-                        disabled={busy()}
-                        on={() => removeWorktree(wt())}
-                      />
-                    </View>
-                  </If>
-                </View>
-              )}
-            </Each>
-          </View>
-        </Scroll>
-      </If>
-
-      <If when={tab() === 'Recipes'}>
-        <Scroll style={{ flex: 1 }} contentStyle={{ gap: 8 }}>
-          <Text style={label}>WORKSPACE RECIPES</Text>
-          <View style={wrap}>
-            <Each of={machine()?.recipes}>
-              {(recipe) => <Action text={'Run ' + recipe()} on={() => s.recipe(p, recipe())} />}
-            </Each>
-          </View>
-          <If when={p.recipe()}>
-            <View selectable style={{ ...card, padding: 10 }}>
-              <Text style={{ fontFamily: 'monospace', fontSize: 12, color: colors().ink }}>
-                {p.recipe()}
-              </Text>
-            </View>
-          </If>
-        </Scroll>
-      </If>
-
-      <View
-        style={{
-          ...wrap,
-          gap: 4,
-          paddingTop: 8,
-          borderTopWidth: 1,
-          borderColor: colors().line,
-        }}
-      >
-        <Each of={Object.entries(editors)}>
-          {(item) => <Action text={item()[1]} on={() => s.openApp(p, item()[0])} />}
-        </Each>
+            <If when={p.recipe()}>
+              <View selectable style={{ ...card, padding: 10 }}>
+                <Text style={{ fontFamily: 'monospace', fontSize: 12, color: colors().ink }}>
+                  {p.recipe()}
+                </Text>
+              </View>
+            </If>
+          </Scroll>
+        </If>
       </View>
     </View>
   );

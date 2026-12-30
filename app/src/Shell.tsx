@@ -3,7 +3,7 @@ import { ToastStack } from 'nsh/base';
 import { StudioView } from './views/StudioView';
 import { BotView } from './views/BotView';
 import { SettingsModal } from './components/SettingsModal';
-import { Action, label, row } from './components/kit';
+import { Action, row } from './components/kit';
 import { colors, initTheme } from './theme';
 import type { Workspace } from './workspace';
 
@@ -14,126 +14,32 @@ export function Shell(props: { w: Workspace }) {
     void initTheme().catch((e) => w.fail(e));
     void w.run(() => w.init());
   });
-  const quotaLabel = () => {
-    const u = w.usage();
-    if (!u) return '';
-    if (u.remaining_percent != null) return Math.round(u.remaining_percent) + '%';
-    return '∞';
-  };
   return (
     <View
       testID="app-shell"
       style={{
         flex: 1,
-        flexDirection: 'row',
         backgroundColor: colors().canvas,
         paddingTop: 'env(safe-area-inset-top)',
         paddingBottom: 'env(safe-area-inset-bottom)',
       }}
     >
-      <View
-        style={{
-          width: 60,
-          paddingVertical: 16,
-          gap: 12,
-          alignItems: 'center',
-          backgroundColor: colors().rail,
-          borderRightWidth: 1,
-          borderColor: colors().line,
-        }}
-      >
+      <If when={w.notice() && !w.settings()}>
         <View
           style={{
-            width: 33,
-            height: 33,
-            borderRadius: 10,
-            backgroundColor: colors().accent,
-            alignItems: 'center',
-            justifyContent: 'center',
-            marginBottom: 11,
+            ...row,
+            paddingHorizontal: 14,
+            paddingVertical: 8,
+            backgroundColor: colors().dangerSoft,
+            borderBottomWidth: 1,
+            borderColor: colors().danger,
           }}
         >
-          <Text style={{ color: '#ffffff', fontSize: 20, fontWeight: 800 }}>N</Text>
+          <Text style={{ flex: 1, fontSize: 12.5, color: colors().danger }}>{w.notice()}</Text>
+          <Action size="xs" text="Dismiss" on={() => w.notice.set('')} />
         </View>
-        <Action compact icon="bot" text="Bot" active={w.view() === 'Bot'} on={() => w.view.set('Bot')} />
-        <Action
-          compact
-          icon="studio"
-          text="Studio"
-          active={w.view() === 'Studio'}
-          on={() => w.view.set('Studio')}
-        />
-        <View style={{ flex: 1 }} />
-        <If when={w.host}>
-          <Action
-            compact
-            text="Local"
-            icon="cpu"
-            active={w.mode() === 'Local'}
-            on={() => {
-              if (w.mode() !== 'Local') void w.run(() => w.switchMode('Local'));
-            }}
-          />
-        </If>
-        <Action
-          compact
-          text="Cloud"
-          icon="globe"
-          active={w.mode() === 'Cloud'}
-          on={() => {
-            if (!w.account()) w.settings.set('Account');
-            else if (w.mode() !== 'Cloud') void w.run(() => w.switchMode('Cloud'));
-          }}
-        />
-        <If when={w.info()?.paired_id && w.info()?.node.security_mode !== 'local_only'}>
-          <Action
-            danger
-            compact
-            icon="shield"
-            text="Disconnect remote"
-            on={() => void w.policy('local_only').catch((e) => w.fail(e))}
-          />
-        </If>
-        <Action
-          compact
-          icon="settings"
-          text="Settings"
-          on={() => w.settings.set(w.host && !w.account() ? 'Providers' : 'Account')}
-        />
-        <If when={w.mode() === 'Cloud' && w.usage()}>
-          <View testID="account-quota-pill" style={{ alignItems: 'center', gap: 1 }}>
-            <Text
-              style={{
-                fontSize: 10,
-                fontWeight: 700,
-                color:
-                  (w.usage()?.remaining_percent ?? 100) < 15 ? colors().amber : colors().jade,
-              }}
-            >
-              {quotaLabel()}
-            </Text>
-            <Text style={{ fontSize: 9, color: colors().secondary }}>
-              {(w.usage()?.online_nodes ?? 0) + 'N'}
-            </Text>
-          </View>
-        </If>
-        <Text
-          style={{
-            ...label,
-            fontSize: 10,
-            color: w.link.status() === 'Online' ? colors().jade : colors().secondary,
-          }}
-        >
-          {w.link.status()}
-        </Text>
-      </View>
-      <View style={{ flex: 1, minWidth: 0 }}>
-        <If when={w.notice() && !w.settings()}>
-          <View style={{ ...row, padding: 8 }}>
-            <Text style={{ flex: 1, color: colors().danger }}>{w.notice()}</Text>
-            <Action text="Dismiss" on={() => w.notice.set('')} />
-          </View>
-        </If>
+      </If>
+      <View style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
         <If when={w.view() === 'Bot'} else={<StudioView w={w} />}>
           <BotView w={w} />
         </If>
@@ -142,8 +48,8 @@ export function Shell(props: { w: Workspace }) {
         <View
           style={{
             position: 'absolute',
-            top: 12,
-            right: 12,
+            top: 48,
+            right: 14,
             width: 310,
           }}
         >
@@ -159,24 +65,35 @@ export function Shell(props: { w: Workspace }) {
                 <View
                   testID={'toast-' + t().id}
                   style={{
-                    padding: 10,
-                    gap: 4,
-                    borderRadius: 10,
+                    padding: 11,
+                    gap: 5,
+                    borderRadius: 11,
+                    borderCurve: 'continuous',
                     borderWidth: 1,
                     borderColor:
                       t().tone === 'warning'
                         ? colors().amber
                         : t().tone === 'success'
-                          ? colors().jade
-                          : colors().line,
+                          ? colors().focusRing
+                          : colors().lineStrong,
                     backgroundColor: colors().card,
+                    boxShadow: colors().shadowMd,
                   }}
                 >
                   <View style={row}>
-                    <Text style={{ flex: 1, fontSize: 12, fontWeight: 700, color: colors().ink }}>
+                    <Text
+                      style={{
+                        flex: 1,
+                        fontSize: 12.5,
+                        fontWeight: 600,
+                        color: colors().ink,
+                        fontSmoothing: 'antialiased',
+                      }}
+                    >
                       {t().title}
                     </Text>
                     <Action
+                      size="xs"
                       compact
                       icon="close"
                       text="Dismiss toast"
@@ -184,12 +101,13 @@ export function Shell(props: { w: Workspace }) {
                     />
                   </View>
                   <If when={t().detail}>
-                    <Text style={{ fontSize: 11, color: colors().secondary, numberOfLines: 2 }}>
+                    <Text style={{ fontSize: 11.5, color: colors().secondary, numberOfLines: 2 }}>
                       {t().detail}
                     </Text>
                   </If>
                   <If when={t().actionLabel && t().onAction}>
                     <Action
+                      size="xs"
                       text={t().actionLabel!}
                       active
                       on={() => {

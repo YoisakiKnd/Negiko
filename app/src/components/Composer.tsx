@@ -7,8 +7,10 @@ import { joinPath, type Pane, type Studio } from '../studio';
 import { Tune } from './BotEditor';
 import type { Resident } from '../resident';
 import type { Block, FileEntry } from '../types';
+
 export const source = (b: Block) =>
   b.type === 'image' ? 'data:' + b.mime_type + ';base64,' + b.data_base64 : '';
+
 export async function imageBlock(blob: Blob): Promise<Block> {
   if (blob.size > 4 * 1024 * 1024) throw Error('Image exceeds 4 MiB');
   const bytes = new Uint8Array(await blob.arrayBuffer());
@@ -17,9 +19,12 @@ export async function imageBlock(blob: Blob): Promise<Block> {
     raw += String.fromCharCode(...bytes.subarray(i, i + 8192));
   return { type: 'image', mime_type: blob.type || 'image/png', data_base64: btoa(raw) };
 }
+
 type BrowserProps = (
-  { bot: Resident; mention: boolean } | { studio: Studio; pane: Pane; mention: true }
+  | { bot: Resident; mention: boolean }
+  | { studio: Studio; pane: Pane; mention: true }
 ) & { close: () => void };
+
 export function Browser(props: BrowserProps) {
   const { mention, close } = props;
   const bot = 'bot' in props ? props.bot : null;
@@ -70,10 +75,12 @@ export function Browser(props: BrowserProps) {
   };
   return (
     <View testID="mention-browser" style={{ gap: 8 }}>
-      <Text style={{ ...label, color: colors().ink }}>{workspace + '/' + dir()}</Text>
+      <Text style={{ ...label, color: colors().ink, numberOfLines: 1 }}>{workspace + '/' + dir()}</Text>
       <If when={!mention}>
         <View style={wrap}>
           <Action
+            size="xs"
+            variant="subtle"
             text="Git status"
             icon="gitBranch"
             on={() =>
@@ -86,6 +93,8 @@ export function Browser(props: BrowserProps) {
           <Each of={['Cursor', 'VS Code', 'Zed', 'Finder']}>
             {(editor) => (
               <Action
+                size="xs"
+                variant="subtle"
                 text={editor()}
                 on={() =>
                   w.run(async () => {
@@ -106,14 +115,31 @@ export function Browser(props: BrowserProps) {
         value={query()}
         onChange={(e) => query.set(e.value)}
         placeholder="Filter files…"
-        style={{ color: colors().ink, padding: 9 }}
+        style={{
+          height: 30,
+          fontSize: 12.5,
+          color: colors().ink,
+          placeholderColor: colors().muted,
+          backgroundColor: colors().subtle,
+          borderWidth: 1,
+          borderColor: colors().lineStrong,
+          borderRadius: 7,
+          paddingHorizontal: 9,
+        }}
       />
       <Scroll style={{ maxHeight: 230 }}>
         <If when={dir()}>
-          <Action text=".." on={() => open(dir().split('/').slice(0, -1).join('/'))} />
+          <Action size="xs" text=".." on={() => open(dir().split('/').slice(0, -1).join('/'))} />
         </If>
         <Each of={entries().filter((e) => e.name.toLowerCase().includes(query().toLowerCase()))}>
-          {(e) => <Action icon={e().is_dir ? 'folder' : 'code'} text={e().name} on={() => file(e())} />}
+          {(e) => (
+            <Action
+              size="xs"
+              icon={e().is_dir ? 'folder' : 'fileText'}
+              text={e().name}
+              on={() => file(e())}
+            />
+          )}
         </Each>
       </Scroll>
       <If when={preview()}>
@@ -124,6 +150,7 @@ export function Browser(props: BrowserProps) {
     </View>
   );
 }
+
 function Pop(props: { bot: Resident; kind: Glyph; title: string }) {
   const { bot, kind, title } = props;
   const opened = signal(false);
@@ -137,11 +164,23 @@ function Pop(props: { bot: Resident; kind: Glyph; title: string }) {
         opened.set(e.open);
       }}
       trigger={
-        <View role="button" testID={title} accessibilityLabel={title} style={{ padding: 8 }}>
-          <Icon name={kind} />
+        <View
+          role="button"
+          testID={title}
+          accessibilityLabel={title}
+          hoverStyle={{ backgroundColor: colors().hover }}
+          style={{ paddingHorizontal: 5, paddingVertical: 4, borderRadius: 6, cursor: 'pointer' }}
+        >
+          <Icon name={kind} size={14} color={colors().secondary} />
         </View>
       }
-      popupStyle={{ ...card, width: 326, maxHeight: 465 }}
+      popupStyle={{
+        ...card,
+        width: 326,
+        maxHeight: 465,
+        borderColor: colors().lineStrong,
+        boxShadow: colors().shadowMd,
+      }}
     >
       <If when={opened()}>
         <If
@@ -168,9 +207,11 @@ function Pop(props: { bot: Resident; kind: Glyph; title: string }) {
     </Popover>
   );
 }
+
 export function Composer(props: { bot: Resident }) {
   const { bot } = props;
-  const add = (name: string, block: Block) => bot.attachments.update((l) => [...l, { name, block }]);
+  const add = (name: string, block: Block) =>
+    bot.attachments.update((l) => [...l, { name, block }]);
   const addFile = async (file: File, name = file.name) => {
     if (file.type.startsWith('image/')) return add(name, await imageBlock(file));
     if (file.size > 131072) throw Error(name + ' exceeds 128 KiB');
@@ -201,16 +242,37 @@ export function Composer(props: { bot: Resident }) {
       }
     });
   return (
-    <View style={{ ...card, padding: 12, gap: 6, width: '100%', maxWidth: 820, alignSelf: 'center' }}>
+    <View
+      focusWithinStyle={{ borderColor: colors().focusRing }}
+      style={{
+        backgroundColor: colors().card,
+        borderRadius: 14,
+        borderCurve: 'continuous',
+        borderWidth: 1,
+        borderColor: colors().lineStrong,
+        boxShadow: colors().shadowMd,
+        paddingHorizontal: 12,
+        paddingTop: 10,
+        paddingBottom: 8,
+        gap: 6,
+        width: '100%',
+        maxWidth: 820,
+        alignSelf: 'center',
+        transitionProperty: 'colors',
+        transitionDuration: 120,
+      }}
+    >
       <If when={bot.attachments().length}>
-        <View style={wrap}>
+        <View style={{ ...wrap, gap: 4 }}>
           <Each of={bot.attachments()}>
             {(f, i) => (
               <View style={row}>
                 <If when={f().block.type === 'image'}>
-                  <Image src={source(f().block)} style={{ width: 42, height: 42, borderRadius: 7 }} />
+                  <Image src={source(f().block)} style={{ width: 34, height: 34, borderRadius: 6 }} />
                 </If>
                 <Action
+                  size="xs"
+                  variant="subtle"
                   text={f().name}
                   icon="close"
                   on={() => bot.attachments.update((l) => l.filter((_, k) => k !== i()))}
@@ -237,19 +299,21 @@ export function Composer(props: { bot: Resident }) {
         onSubmit={() => bot.send()}
         onChange={(e) => bot.prompt.set(e.value)}
         style={{
-          height: 58,
-          padding: 6,
-          fontSize: 16,
+          height: 52,
+          paddingHorizontal: 4,
+          paddingVertical: 4,
+          fontSize: 14.5,
           color: colors().ink,
-          placeholderColor: colors().secondary,
+          placeholderColor: colors().muted,
+          fontSmoothing: 'antialiased',
         }}
       />
-      <View style={{ ...wrap, gap: 2 }}>
-        <Action compact icon="paperclip" text="Attach File" on={() => attach('file')} />
-        <Action compact icon="image" text="Attach Image" on={() => attach('image')} />
-        <Action compact icon="copy" text="Paste Image" on={() => attach('paste')} />
+      <View style={{ ...wrap, gap: 3, alignItems: 'center' }}>
+        <Action size="xs" compact icon="paperclip" text="Attach File" on={() => attach('file')} />
+        <Action size="xs" compact icon="image" text="Attach Image" on={() => attach('image')} />
+        <Action size="xs" compact icon="copy" text="Paste Image" on={() => attach('paste')} />
         <If when={platform.os !== 'ios' && platform.os !== 'android'}>
-          <Action compact icon="folderOpen" text="Attach Folder" on={() => attach('folder')} />
+          <Action size="xs" compact icon="folderOpen" text="Attach Folder" on={() => attach('folder')} />
         </If>
         <Pop bot={bot} kind="atSign" title="Mention file" />
         <If when={!bot.running()}>
@@ -259,10 +323,17 @@ export function Composer(props: { bot: Resident }) {
         <If
           when={bot.running()}
           else={
-            <Action primary icon="send" text="Send" disabled={bot.loading()} on={() => bot.send()} />
+            <Action
+              size="xs"
+              primary
+              icon="arrowUp"
+              text="Send"
+              disabled={bot.loading()}
+              on={() => bot.send()}
+            />
           }
         >
-          <Action danger icon="stop" text="Stop" on={() => bot.stop()} />
+          <Action size="xs" danger icon="stop" text="Stop" on={() => bot.stop()} />
         </If>
       </View>
     </View>

@@ -6,6 +6,7 @@ import { DiffView, TextView } from 'nsh/base';
 import type { Message } from '../types';
 import type { Detail, Draft } from '../workspace';
 import { Action, row, wrap, label } from './kit';
+
 export function Patch(p: { patch: string; path?: string }) {
   return (
     <DiffView
@@ -20,21 +21,45 @@ export function Patch(p: { patch: string; path?: string }) {
     />
   );
 }
+
 function ToolCard(p: { tool: Tool }) {
   const open = signal(false);
   return (
-    <View style={{ backgroundColor: colors().card, borderRadius: 9, padding: 6, gap: 5 }}>
-      <View style={row}>
+    <View
+      style={{
+        backgroundColor: colors().subtle,
+        borderWidth: 1,
+        borderColor: colors().line,
+        borderRadius: 8,
+        borderCurve: 'continuous',
+        paddingHorizontal: 8,
+        paddingVertical: 5,
+        gap: 6,
+      }}
+    >
+      <View style={{ ...row, gap: 6, minHeight: 20 }}>
         <Action
+          size="xs"
           icon={open() ? 'chevronDown' : 'chevronRight'}
           text={p.tool.name + ' · ' + p.tool.status}
           on={() => open.set(!open())}
         />
-        <Text style={label}>{p.tool.path}</Text>
+        <Text style={{ fontSize: 11.5, color: colors().muted, numberOfLines: 1, flexShrink: 1 }}>
+          {p.tool.path}
+        </Text>
       </View>
       <If when={open() && p.tool.preview}>
-        <View selectable>
-          <Text style={{ fontFamily: 'monospace', fontSize: 12, color: colors().secondary }}>
+        <View
+          selectable
+          style={{
+            padding: 8,
+            borderRadius: 6,
+            backgroundColor: colors().canvas,
+            borderWidth: 1,
+            borderColor: colors().line,
+          }}
+        >
+          <Text style={{ fontFamily: 'monospace', fontSize: 11.5, color: colors().secondary }}>
             {p.tool.preview}
           </Text>
         </View>
@@ -96,39 +121,77 @@ export function StreamMessage(p: {
   const elapsed = () =>
     detail()?.elapsed ?? (p.draft?.since ? Math.max(0, clock() - p.draft.since) : null);
   const open = () => expanded() ?? thinking();
+
   return (
     <View
       style={{
-        gap: 10,
+        gap: 8,
         alignSelf: user() ? 'flex-end' : 'stretch',
-        maxWidth: user() ? '88%' : '100%',
-        backgroundColor: user() ? colors().hover : 'transparent',
-        padding: user() ? 15 : 2,
-        borderRadius: 17,
+        maxWidth: user() ? '84%' : '100%',
+        backgroundColor: user() ? colors().userBubble : 'transparent',
+        borderWidth: user() ? 1 : 0,
+        borderColor: user() ? colors().line : 'transparent',
+        paddingHorizontal: user() ? 14 : 2,
+        paddingVertical: user() ? 10 : 2,
+        borderRadius: 14,
+        borderBottomRightRadius: user() ? 4 : 14,
+        borderCurve: 'continuous',
       }}
     >
       <If
         when={user()}
         else={
           <View style={{ gap: 10 }}>
-            <Text style={{ ...label, color: colors().jade }}>
-              {p.draft?.model || p.message?.model_tag || 'Assistant'}
-            </Text>
+            <View style={{ ...row, gap: 6 }}>
+              <View
+                style={{
+                  width: 5,
+                  height: 5,
+                  borderRadius: 3,
+                  backgroundColor: colors().jade,
+                }}
+              />
+              <Text
+                style={{
+                  fontSize: 11.5,
+                  fontWeight: 600,
+                  color: colors().secondary,
+                  fontSmoothing: 'antialiased',
+                }}
+              >
+                {p.draft?.model || p.message?.model_tag || 'Assistant'}
+              </Text>
+            </View>
             <If when={reason()}>
-              <View style={{ gap: 7, borderLeftWidth: 2, borderColor: colors().line, paddingLeft: 10 }}>
-                <View style={row}>
+              <View
+                style={{
+                  gap: 6,
+                  borderLeftWidth: 2,
+                  borderColor: colors().lineStrong,
+                  paddingLeft: 10,
+                }}
+              >
+                <View style={{ ...row, gap: 6 }}>
                   <Action
+                    size="xs"
                     id="reasoning"
                     text={(open() ? '▾ ' : '▸ ') + (thinking() ? 'Thinking' : 'Reasoning')}
                     on={() => expanded.set(!open())}
                   />
-                  <Text style={label}>
+                  <Text style={{ fontSize: 11, color: colors().muted, fontVariant: ['tabular-nums'] }}>
                     {elapsed() === null ? '' : (elapsed()! / 1000).toFixed(1) + ' s'}
                   </Text>
                 </View>
                 <If when={open()}>
                   <View selectable>
-                    <Text style={{ fontSize: 14, color: colors().secondary, lineHeight: 21 }}>
+                    <Text
+                      style={{
+                        fontSize: 13.5,
+                        color: colors().secondary,
+                        lineHeight: 20,
+                        fontSmoothing: 'antialiased',
+                      }}
+                    >
                       {reason()}
                     </Text>
                   </View>
@@ -142,7 +205,7 @@ export function StreamMessage(p: {
               when={answer()}
               else={
                 <If when={p.draft && !p.completed && !reason()}>
-                  <Text style={{ color: colors().secondary }}>Waiting for a reply…</Text>
+                  <Text style={{ fontSize: 13, color: colors().muted }}>Waiting for a reply…</Text>
                 </If>
               }
             >
@@ -161,73 +224,103 @@ export function StreamMessage(p: {
               when={source(b())}
               else={
                 <If when={b().type === 'text' && (b() as { text: string }).text.startsWith('@file:')}>
-                  <Text style={{ ...label, color: colors().jade }}>
+                  <Text style={{ ...label, fontSize: 11.5, color: colors().jade }}>
                     {'@' + (b() as { text: string }).text.slice(6).split('\n')[0]}
                   </Text>
                 </If>
               }
             >
-              {(src) => <Image src={src()} style={{ width: 192, height: 140, borderRadius: 10 }} />}
+              {(src) => <Image src={src()} style={{ width: 192, height: 140, borderRadius: 9 }} />}
             </If>
           )}
         </Each>
         <View selectable>
-          <Text style={{ color: colors().ink, fontSize: 16, lineHeight: 23 }}>{answer()}</Text>
+          <Text
+            style={{
+              color: colors().ink,
+              fontSize: 14.5,
+              lineHeight: 22,
+              fontSmoothing: 'antialiased',
+            }}
+          >
+            {answer()}
+          </Text>
         </View>
       </If>
       <If when={p.message}>
-        <View style={{ ...wrap, gap: 3 }}>
+        <View style={{ ...wrap, gap: 3, alignItems: 'center' }}>
           <If when={p.branch && p.branch.total > 1}>
             <View
               testID="branch-switcher"
               style={{
                 ...row,
                 gap: 2,
-                paddingHorizontal: 6,
-                paddingVertical: 2,
-                borderRadius: 7,
-                backgroundColor: colors().card,
+                paddingHorizontal: 5,
+                paddingVertical: 1,
+                borderRadius: 6,
+                backgroundColor: colors().subtle,
                 borderWidth: 1,
                 borderColor: colors().line,
               }}
             >
-              <Action text="◀" id="branch-prev" on={() => p.branch?.prev()} />
-              <Text style={{ fontSize: 11, fontWeight: 600, color: colors().ink }}>
+              <Action size="xs" text="◀" id="branch-prev" on={() => p.branch?.prev()} />
+              <Text
+                style={{
+                  fontSize: 11,
+                  fontWeight: 600,
+                  fontVariant: ['tabular-nums'],
+                  color: colors().ink,
+                }}
+              >
                 {p.branch!.current + ' / ' + p.branch!.total}
               </Text>
-              <Action text="▶" id="branch-next" on={() => p.branch?.next()} />
+              <Action size="xs" text="▶" id="branch-next" on={() => p.branch?.next()} />
             </View>
           </If>
-          <Action text="Copy" icon="copy" compact on={() => void Clipboard.writeText(answer())} />
+          <Action
+            size="xs"
+            text="Copy"
+            icon="copy"
+            compact
+            on={() => void Clipboard.writeText(answer())}
+          />
           <If when={p.edit}>
-            <Action icon="edit" text="Edit & Resend" on={() => p.edit?.()} />
+            <Action size="xs" icon="edit" text="Edit & Resend" on={() => p.edit?.()} />
           </If>
           <If when={p.regenerate}>
-            <Action icon="refresh" text="Regenerate" on={() => p.regenerate?.()} />
+            <Action size="xs" icon="refresh" text="Regenerate" on={() => p.regenerate?.()} />
           </If>
           <If when={p.dispatch}>
             <Action
+              size="xs"
               id={'dispatch-' + p.message?.id}
               text="Send to Studio"
               icon="studio"
               on={() => p.dispatch?.()}
             />
           </If>
+          <If when={detail()?.duration !== undefined}>
+            <Text
+              style={{
+                fontSize: 11,
+                color: colors().muted,
+                fontVariant: ['tabular-nums'],
+                marginLeft: 4,
+              }}
+            >
+              {(detail()?.usage
+                ? detail()!.usage!.input_tokens +
+                  ' input / ' +
+                  detail()!.usage!.output_tokens +
+                  ' output / ' +
+                  detail()!.usage!.reasoning_tokens +
+                  ' reasoning tokens · '
+                : '') +
+                ((detail()?.duration ?? 0) / 1000).toFixed(1) +
+                ' s'}
+            </Text>
+          </If>
         </View>
-        <If when={detail()?.duration !== undefined}>
-          <Text style={label}>
-            {(detail()?.usage
-              ? detail()!.usage!.input_tokens +
-                ' input / ' +
-                detail()!.usage!.output_tokens +
-                ' output / ' +
-                detail()!.usage!.reasoning_tokens +
-                ' reasoning tokens · '
-              : '') +
-              ((detail()?.duration ?? 0) / 1000).toFixed(1) +
-              ' s'}
-          </Text>
-        </If>
       </If>
     </View>
   );

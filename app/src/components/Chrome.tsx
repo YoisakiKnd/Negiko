@@ -1,0 +1,356 @@
+import { Text, View } from 'nsh';
+import { currentWindow } from 'nsh/desktop';
+import { colors } from '../theme';
+import type { Workspace } from '../workspace';
+import { Action, row } from './kit';
+import { Icon } from './icons';
+
+export function useTitleBar() {
+  let win: ReturnType<typeof currentWindow> | null = null;
+  try {
+    win = currentWindow();
+  } catch {
+    win = null;
+  }
+  return () => {
+    try {
+      return win?.titleBar() ?? { height: 0, left: 0, right: 0 };
+    } catch {
+      return { height: 0, left: 0, right: 0 };
+    }
+  };
+}
+
+export function BrandMark() {
+  return (
+    <View
+      style={{
+        width: 24,
+        height: 24,
+        borderRadius: 7,
+        borderCurve: 'continuous',
+        backgroundColor: colors().soft,
+        borderWidth: 1,
+        borderColor: colors().focusRing,
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}
+    >
+      <Icon name="negiko" size={16} color={colors().jade} strokeWidth={1.85} />
+    </View>
+  );
+}
+
+export function ModeSwitch(props: { w: Workspace }) {
+  const { w } = props;
+  const active = (mode: 'Bot' | 'Studio') => w.view() === mode;
+  return (
+    <View
+      style={{
+        ...row,
+        gap: 2,
+        height: 28,
+        padding: 2,
+        borderRadius: 8,
+        borderCurve: 'continuous',
+        backgroundColor: colors().subtle,
+        borderWidth: 1,
+        borderColor: colors().line,
+      }}
+    >
+      <Each of={['Bot', 'Studio'] as const}>
+        {(mode) => (
+          <View
+            role="button"
+            testID={mode()}
+            accessibilityLabel={mode()}
+            onPress={() => w.view.set(mode())}
+            hoverStyle={active(mode()) ? undefined : { backgroundColor: colors().hover }}
+            style={{
+              height: 22,
+              paddingHorizontal: 9,
+              borderRadius: 6,
+              borderCurve: 'continuous',
+              alignItems: 'center',
+              justifyContent: 'center',
+              backgroundColor: active(mode()) ? colors().activeRow : 'transparent',
+              boxShadow: active(mode()) ? colors().shadowSm : undefined,
+              cursor: 'pointer',
+              transitionProperty: 'colors',
+              transitionDuration: 120,
+            }}
+          >
+            <Text
+              style={{
+                fontSize: 12,
+                fontWeight: active(mode()) ? 600 : 500,
+                color: active(mode()) ? colors().ink : colors().secondary,
+                fontSmoothing: 'antialiased',
+              }}
+            >
+              {mode()}
+            </Text>
+          </View>
+        )}
+      </Each>
+    </View>
+  );
+}
+
+export function SidebarHeader(props: { w: Workspace }) {
+  const tb = useTitleBar();
+  return (
+    <View
+      desktop={{ windowDrag: true }}
+      style={{
+        ...row,
+        height: 42,
+        paddingLeft: Math.max(12, (tb().left ?? 0) + 10),
+        paddingRight: 10,
+        borderBottomWidth: 1,
+        borderColor: colors().line,
+        gap: 8,
+      }}
+    >
+      <BrandMark />
+      <View style={{ flex: 1 }} />
+      <ModeSwitch w={props.w} />
+    </View>
+  );
+}
+
+export function CompactNavPrefix(props: { w: Workspace }) {
+  const { w } = props;
+  const tb = useTitleBar();
+  return (
+    <View
+      style={{
+        ...row,
+        gap: 6,
+        paddingLeft: Math.max(0, (tb().left ?? 0) + 4),
+      }}
+    >
+      <BrandMark />
+      <ModeSwitch w={w} />
+      <Action
+        size="xs"
+        compact
+        icon="settings"
+        text="Settings"
+        on={() => w.settings.set(w.host && !w.account() ? 'Providers' : 'Account')}
+      />
+      <View style={{ ...row, gap: 4 }}>
+        <View
+          style={{
+            width: 6,
+            height: 6,
+            borderRadius: 3,
+            backgroundColor: w.link.status() === 'Online' ? colors().jade : colors().muted,
+          }}
+        />
+        <Text
+          style={{
+            fontSize: 11,
+            color: w.link.status() === 'Online' ? colors().secondary : colors().muted,
+            fontSmoothing: 'antialiased',
+          }}
+        >
+          {w.link.status()}
+        </Text>
+      </View>
+    </View>
+  );
+}
+
+export function SidebarFooter(props: {
+  w: Workspace;
+  machineSummary?: string;
+  onMachines?: () => void;
+}) {
+  const { w } = props;
+  const quotaLabel = () => {
+    const u = w.usage();
+    if (!u) return '';
+    if (u.remaining_percent != null) return Math.round(u.remaining_percent) + '%';
+    return '∞';
+  };
+
+  return (
+    <View
+      style={{
+        minHeight: 44,
+        paddingHorizontal: 10,
+        paddingVertical: 7,
+        borderTopWidth: 1,
+        borderColor: colors().line,
+        gap: 5,
+      }}
+    >
+      <View style={{ ...row, gap: 5 }}>
+        <Action
+          size="xs"
+          compact
+          icon="settings"
+          text="Settings"
+          on={() => w.settings.set(w.host && !w.account() ? 'Providers' : 'Account')}
+        />
+        <View
+          style={{
+            ...row,
+            gap: 1,
+            padding: 2,
+            borderRadius: 7,
+            borderCurve: 'continuous',
+            backgroundColor: colors().subtle,
+            borderWidth: 1,
+            borderColor: colors().line,
+          }}
+        >
+          <If when={w.host}>
+            <View
+              role="button"
+              testID="Local"
+              accessibilityLabel="Local"
+              onPress={() => {
+                if (w.mode() !== 'Local') void w.run(() => w.switchMode('Local'));
+              }}
+              style={{
+                paddingHorizontal: 6,
+                paddingVertical: 3,
+                borderRadius: 5,
+                backgroundColor: w.mode() === 'Local' ? colors().activeRow : 'transparent',
+                cursor: 'pointer',
+              }}
+            >
+              <Text
+                style={{
+                  fontSize: 10.5,
+                  fontWeight: w.mode() === 'Local' ? 600 : 500,
+                  color: w.mode() === 'Local' ? colors().ink : colors().secondary,
+                }}
+              >
+                Local
+              </Text>
+            </View>
+          </If>
+          <View
+            role="button"
+            testID="Cloud"
+            accessibilityLabel="Cloud"
+            onPress={() => {
+              if (!w.account()) w.settings.set('Account');
+              else if (w.mode() !== 'Cloud') void w.run(() => w.switchMode('Cloud'));
+            }}
+            style={{
+              paddingHorizontal: 6,
+              paddingVertical: 3,
+              borderRadius: 5,
+              backgroundColor: w.mode() === 'Cloud' ? colors().activeRow : 'transparent',
+              cursor: 'pointer',
+            }}
+          >
+            <Text
+              style={{
+                fontSize: 10.5,
+                fontWeight: w.mode() === 'Cloud' ? 600 : 500,
+                color: w.mode() === 'Cloud' ? colors().ink : colors().secondary,
+              }}
+            >
+              Cloud
+            </Text>
+          </View>
+        </View>
+        <If when={w.info()?.paired_id && w.info()?.node.security_mode !== 'local_only'}>
+          <Action
+            size="xs"
+            danger
+            compact
+            icon="shield"
+            text="Disconnect remote"
+            on={() => void w.policy('local_only').catch((e) => w.fail(e))}
+          />
+        </If>
+        <If when={w.mode() === 'Cloud' && w.usage()}>
+          <View
+            testID="account-quota-pill"
+            style={{
+              ...row,
+              gap: 3,
+              paddingHorizontal: 6,
+              paddingVertical: 2,
+              borderRadius: 6,
+              backgroundColor: colors().subtle,
+              borderWidth: 1,
+              borderColor: colors().line,
+            }}
+          >
+            <Text
+              style={{
+                fontSize: 10.5,
+                fontWeight: 600,
+                fontVariant: ['tabular-nums'],
+                color:
+                  (w.usage()?.remaining_percent ?? 100) < 15 ? colors().amber : colors().jade,
+              }}
+            >
+              {quotaLabel()}
+            </Text>
+            <Text style={{ fontSize: 10, color: colors().muted, fontVariant: ['tabular-nums'] }}>
+              {(w.usage()?.online_nodes ?? 0) + 'N'}
+            </Text>
+          </View>
+        </If>
+        <View style={{ flex: 1 }} />
+        <View style={{ ...row, gap: 4 }}>
+          <View
+            style={{
+              width: 6,
+              height: 6,
+              borderRadius: 3,
+              backgroundColor: w.link.status() === 'Online' ? colors().jade : colors().muted,
+            }}
+          />
+          <Text
+            style={{
+              fontSize: 11,
+              fontWeight: 500,
+              color: w.link.status() === 'Online' ? colors().secondary : colors().muted,
+              fontSmoothing: 'antialiased',
+            }}
+          >
+            {w.link.status()}
+          </Text>
+        </View>
+      </View>
+      <If when={props.machineSummary && props.onMachines}>
+        <View
+          role="button"
+          accessibilityLabel="Machines"
+          onPress={() => props.onMachines?.()}
+          hoverStyle={{ backgroundColor: colors().hover }}
+          style={{
+            ...row,
+            gap: 5,
+            paddingHorizontal: 6,
+            paddingVertical: 3,
+            borderRadius: 6,
+            cursor: 'pointer',
+          }}
+        >
+          <Icon name="cpu" size={12} color={colors().muted} />
+          <Text
+            style={{
+              flex: 1,
+              fontSize: 10.5,
+              color: colors().muted,
+              fontVariant: ['tabular-nums'],
+              numberOfLines: 1,
+            }}
+          >
+            {props.machineSummary}
+          </Text>
+        </View>
+      </If>
+    </View>
+  );
+}

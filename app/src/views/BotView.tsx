@@ -5,11 +5,13 @@ import { colors } from '../theme';
 import type { Resident } from '../resident';
 import { Action, Field, Sheet, card, label, row, wrap } from '../components/kit';
 import { Icon } from '../components/icons';
+import { CompactNavPrefix, SidebarFooter, SidebarHeader, useTitleBar } from '../components/Chrome';
 import { StreamMessage } from '../components/StreamMessage';
 import { WorkspacePicker } from '../components/WorkspacePicker';
 import { leaf } from '../sessions';
 import { BotEditor } from '../components/BotEditor';
 import { Composer, Browser } from '../components/Composer';
+
 function DispatchSheet(props: { w: Workspace; through: number; close: () => void }) {
   const { w, through, close } = props;
   const id = signal(w.selected()?.spec().node_id ?? w.nodes[0]?.node_id ?? ''),
@@ -68,7 +70,10 @@ function clock(ms: number) {
   const t = new Date(ms);
   return [t.getHours(), t.getMinutes()].map((n) => String(n).padStart(2, '0')).join(':');
 }
-function Avatar(p: { bot: Resident }) {
+
+function Avatar(p: { bot: Resident; size?: number }) {
+  const sz = p.size ?? 34;
+  const dot = sz <= 28 ? 9 : 11;
   const pulse = signal(false);
   effect(() => {
     if (!p.bot.running()) return;
@@ -78,15 +83,16 @@ function Avatar(p: { bot: Resident }) {
   return (
     <View
       style={{
-        width: 38,
-        height: 38,
-        borderRadius: 14,
+        width: sz,
+        height: sz,
+        borderRadius: Math.round(sz * 0.32),
+        borderCurve: 'continuous',
         backgroundColor: p.bot.spec().color,
         alignItems: 'center',
         justifyContent: 'center',
       }}
     >
-      <Text style={{ fontSize: 16, fontWeight: 700, color: '#fff' }}>
+      <Text style={{ fontSize: Math.round(sz * 0.42), fontWeight: 700, color: '#fff' }}>
         {p.bot.spec().badge || p.bot.spec().name.slice(0, 1).toUpperCase()}
       </Text>
       <View
@@ -94,15 +100,15 @@ function Avatar(p: { bot: Resident }) {
           position: 'absolute',
           bottom: -1,
           right: -1,
-          width: 12,
-          height: 12,
-          borderRadius: 6,
+          width: dot,
+          height: dot,
+          borderRadius: dot / 2,
           borderWidth: 2,
           borderColor: colors().sidebar,
           backgroundColor: p.bot.approval()
             ? colors().amber
             : p.bot.running()
-              ? colors().accent
+              ? colors().jade
               : colors().muted,
           opacity: p.bot.running() && !p.bot.approval() && pulse() ? 0.45 : 1,
         }}
@@ -110,111 +116,183 @@ function Avatar(p: { bot: Resident }) {
     </View>
   );
 }
+
 function Roster(props: { w: Workspace; create: () => void; hide: () => void }) {
   const { w, create, hide } = props;
   const query = signal('');
   return (
-    <View style={{ flex: 1, backgroundColor: colors().sidebar, gap: 12, padding: 12 }}>
-      <View style={row}>
-        <Text style={{ color: colors().ink, fontSize: 19, fontWeight: 700, flex: 1 }}>Bots</Text>
-        <Action text="+ New Bot" active on={create} />
-      </View>
-      <View style={{ ...row, backgroundColor: colors().card, paddingHorizontal: 10, borderRadius: 9 }}>
-        <Icon name="search" size={16} />
-        <Input
-          testID="search-bots"
-          placeholder="Search Bots"
-          value={query()}
-          onChange={(e) => query.set(e.value)}
-          style={{ flex: 1, height: 36, color: colors().ink, placeholderColor: colors().secondary }}
-        />
-      </View>
-      <Scroll style={{ flex: 1 }} contentStyle={{ gap: 4 }}>
-        <Each
-          of={w
-            .bots()
-            .filter((b) =>
-              (
-                b.spec().name +
-                ' ' +
-                b.spec().workspace_dir +
-                ' ' +
-                b.spec().model +
-                ' ' +
-                b.spec().agent
-              )
-                .toLowerCase()
-                .includes(query().toLowerCase()),
-            )}
-          key={(b) => b.spec().id}
+    <View style={{ flex: 1, backgroundColor: colors().sidebar }}>
+      <SidebarHeader w={w} />
+      <View style={{ flex: 1, minHeight: 0, paddingHorizontal: 10, paddingTop: 10, gap: 8 }}>
+        <View style={{ ...row, paddingHorizontal: 2 }}>
+          <Text
+            style={{
+              color: colors().muted,
+              fontSize: 11,
+              fontWeight: 600,
+              letterSpacing: 0.4,
+              flex: 1,
+            }}
+          >
+            BOTS
+          </Text>
+          <Action size="xs" variant="subtle" icon="plus" text="+ New Bot" on={create} />
+        </View>
+        <View
+          focusWithinStyle={{ borderColor: colors().focusRing }}
+          style={{
+            ...row,
+            height: 32,
+            backgroundColor: colors().subtle,
+            borderWidth: 1,
+            borderColor: colors().line,
+            paddingHorizontal: 9,
+            borderRadius: 8,
+            borderCurve: 'continuous',
+            gap: 6,
+          }}
         >
-          {(b) => (
-            <View
-              role="button"
-              accessibilityLabel={b().spec().name}
-              onPress={() => {
-                hide();
-                void w.run(() => w.select(b()));
-              }}
-              hoverStyle={{ backgroundColor: colors().hover }}
-              style={{
-                padding: 10,
-                borderRadius: 10,
-                flexDirection: 'row',
-                gap: 10,
-                backgroundColor: w.selected() === b() ? colors().hover : 'transparent',
-              }}
-            >
-              <Avatar bot={b()} />
-              <View style={{ flex: 1, gap: 5 }}>
-                <View style={row}>
-                  <Text style={{ flex: 1, fontWeight: 600, color: colors().ink, fontSize: 15 }}>
-                    {b().spec().name}
-                  </Text>
-                  <Text style={{ ...label, fontSize: 10 }}>
-                    {b().updated() ? clock(b().updated()) : ''}
-                  </Text>
-                </View>
-                <Text
+          <Icon name="search" size={14} color={colors().muted} />
+          <Input
+            testID="search-bots"
+            placeholder="Search Bots…"
+            value={query()}
+            onChange={(e) => query.set(e.value)}
+            style={{
+              flex: 1,
+              height: 30,
+              fontSize: 12.5,
+              color: colors().ink,
+              placeholderColor: colors().muted,
+            }}
+          />
+        </View>
+        <Scroll style={{ flex: 1 }} contentStyle={{ gap: 3, paddingBottom: 10 }}>
+          <Each
+            of={w
+              .bots()
+              .filter((b) =>
+                (
+                  b.spec().name +
+                  ' ' +
+                  b.spec().workspace_dir +
+                  ' ' +
+                  b.spec().model +
+                  ' ' +
+                  b.spec().agent
+                )
+                  .toLowerCase()
+                  .includes(query().toLowerCase()),
+              )}
+            key={(b) => b.spec().id}
+          >
+            {(b) => {
+              const selected = () => w.selected() === b();
+              return (
+                <View
+                  role="button"
+                  accessibilityLabel={b().spec().name}
+                  onPress={() => {
+                    hide();
+                    void w.run(() => w.select(b()));
+                  }}
+                  hoverStyle={{ backgroundColor: selected() ? colors().activeRow : colors().hover }}
                   style={{
-                    color: colors().jade,
-                    backgroundColor: colors().soft,
-                    fontSize: 11,
-                    fontWeight: 600,
-                    alignSelf: 'flex-start',
-                    paddingHorizontal: 5,
-                    paddingVertical: 2,
-                    borderRadius: 5,
+                    padding: 9,
+                    borderRadius: 10,
+                    borderCurve: 'continuous',
+                    flexDirection: 'row',
+                    gap: 9,
+                    backgroundColor: selected() ? colors().activeRow : 'transparent',
+                    cursor: 'pointer',
+                    transitionProperty: 'colors',
+                    transitionDuration: 120,
                   }}
                 >
-                  {b().spec().backend === 'api'
-                    ? 'API · ' + (b().spec().model || 'Choose model')
-                    : 'CLI · ' + b().spec().agent}
-                </Text>
-                <View style={{ ...row, gap: 4 }}>
-                  <Icon name="folder" size={13} />
-                  <Text style={label}>{leaf(b().spec().workspace_dir)}</Text>
+                  <Avatar bot={b()} size={34} />
+                  <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
+                    <View style={{ ...row, gap: 6 }}>
+                      <Text
+                        style={{
+                          flex: 1,
+                          fontWeight: 600,
+                          color: colors().ink,
+                          fontSize: 13.5,
+                          numberOfLines: 1,
+                          fontSmoothing: 'antialiased',
+                        }}
+                      >
+                        {b().spec().name}
+                      </Text>
+                      <Text
+                        style={{
+                          fontSize: 10.5,
+                          fontVariant: ['tabular-nums'],
+                          color: colors().muted,
+                        }}
+                      >
+                        {b().updated() ? clock(b().updated()) : ''}
+                      </Text>
+                    </View>
+                    <View style={{ ...row, gap: 5 }}>
+                      <Text
+                        style={{
+                          color: colors().secondary,
+                          backgroundColor: colors().subtle,
+                          borderWidth: 1,
+                          borderColor: colors().line,
+                          fontSize: 10.5,
+                          fontWeight: 500,
+                          paddingHorizontal: 5,
+                          paddingVertical: 1,
+                          borderRadius: 5,
+                          numberOfLines: 1,
+                          maxWidth: 135,
+                        }}
+                      >
+                        {b().spec().backend === 'api'
+                          ? 'API · ' + (b().spec().model || 'Choose model')
+                          : 'CLI · ' + b().spec().agent}
+                      </Text>
+                      <View style={{ ...row, gap: 3, flexShrink: 1 }}>
+                        <Icon name="folder" size={11} color={colors().muted} />
+                        <Text style={{ fontSize: 11, color: colors().muted, numberOfLines: 1 }}>
+                          {leaf(b().spec().workspace_dir)}
+                        </Text>
+                      </View>
+                    </View>
+                    <Text
+                      style={{
+                        color: b().approval()
+                          ? colors().amber
+                          : b().running()
+                            ? colors().jade
+                            : colors().muted,
+                        fontSize: 11.5,
+                        numberOfLines: 1,
+                      }}
+                    >
+                      {b().approval()
+                        ? 'Needs approval'
+                        : b().running()
+                          ? 'Working…'
+                          : b().snippet().replace(/\s+/g, ' ').slice(0, 40) || 'Ready'}
+                    </Text>
+                  </View>
                 </View>
-                <Text
-                  style={{ color: b().approval() ? colors().amber : colors().secondary, fontSize: 12 }}
-                >
-                  {b().approval()
-                    ? 'Needs approval'
-                    : b().running()
-                      ? 'Working…'
-                      : b().snippet().replace(/\s+/g, ' ').slice(0, 35) || 'Ready'}
-                </Text>
-              </View>
-            </View>
-          )}
-        </Each>
-      </Scroll>
-      <Text style={label}>{w.mode() + '  /  ' + (w.account()?.username ?? 'This machine')}</Text>
+              );
+            }}
+          </Each>
+        </Scroll>
+      </View>
+      <SidebarFooter w={w} />
     </View>
   );
 }
+
 function Stage(props: { w: Workspace; bot: Resident; models: () => void; edit: () => void }) {
   const { w, bot, models, edit } = props;
+  const tb = useTitleBar();
   const browse = signal(false),
     topicsOpen = signal(false),
     dispatch = signal(-1);
@@ -223,50 +301,88 @@ function Stage(props: { w: Workspace; bot: Resident; models: () => void; edit: (
     bot.topics().find((t) => t.id === bot.activeTopicId())?.title ||
     bot.thread().title ||
     'New thread';
+
   return (
-    <View style={{ flex: 1, minWidth: 0 }}>
+    <View style={{ flex: 1, minWidth: 0, backgroundColor: colors().canvas }}>
       <View
+        desktop={{ windowDrag: true }}
         style={{
-          ...wrap,
-          paddingHorizontal: 18,
-          paddingVertical: 13,
+          ...row,
+          height: 42,
+          paddingLeft: 16,
+          paddingRight: Math.max(14, (tb().right ?? 0) + 10),
           borderBottomWidth: 1,
           borderColor: colors().line,
+          gap: 8,
         }}
       >
-        <Avatar bot={bot} />
-        <View style={{ gap: 2 }}>
-          <Text style={{ color: colors().ink, fontSize: 16, fontWeight: 700 }}>{bot.spec().name}</Text>
-          <Text style={label}>{bot.node()?.display_name ?? 'Offline'}</Text>
+        <Avatar bot={bot} size={26} />
+        <View style={{ ...row, gap: 6, flexShrink: 1 }}>
+          <Text
+            style={{
+              color: colors().ink,
+              fontSize: 13.5,
+              fontWeight: 600,
+              numberOfLines: 1,
+              fontSmoothing: 'antialiased',
+            }}
+          >
+            {bot.spec().name}
+          </Text>
+          <Text style={{ fontSize: 11.5, color: colors().muted, numberOfLines: 1 }}>
+            {bot.node()?.display_name ?? 'Offline'}
+          </Text>
         </View>
         <Popover
           open={topicsOpen()}
           onOpenChange={(e) => topicsOpen.set(e.open)}
           placement="bottom"
-          popupStyle={{ ...card, width: 270, maxHeight: 340, padding: 10, gap: 6 }}
+          popupStyle={{
+            ...card,
+            width: 270,
+            maxHeight: 340,
+            padding: 8,
+            gap: 6,
+            borderColor: colors().lineStrong,
+            boxShadow: colors().shadowMd,
+          }}
           trigger={
             <View
               role="button"
               testID="topic-switcher"
               accessibilityLabel="Switch topic"
+              hoverStyle={{ backgroundColor: colors().hover }}
               style={{
                 ...row,
+                height: 26,
                 gap: 5,
-                paddingHorizontal: 9,
-                paddingVertical: 6,
-                borderRadius: 8,
-                backgroundColor: colors().hover,
+                paddingHorizontal: 8,
+                borderRadius: 7,
+                borderCurve: 'continuous',
+                backgroundColor: colors().subtle,
+                borderWidth: 1,
+                borderColor: colors().line,
+                cursor: 'pointer',
               }}
             >
-              <Text style={{ fontSize: 12, fontWeight: 600, color: colors().ink, maxWidth: 140, numberOfLines: 1 }}>
+              <Text
+                style={{
+                  fontSize: 11.5,
+                  fontWeight: 500,
+                  color: colors().ink,
+                  maxWidth: 130,
+                  numberOfLines: 1,
+                }}
+              >
                 {activeTopicTitle()}
               </Text>
-              <Icon name="chevronDown" size={13} />
+              <Icon name="chevronDown" size={12} color={colors().muted} />
             </View>
           }
         >
           <View style={{ gap: 6 }}>
             <Action
+              size="xs"
               primary
               icon="plus"
               text="+ New Topic"
@@ -282,6 +398,7 @@ function Stage(props: { w: Workspace; bot: Resident; models: () => void; edit: (
                   <View style={row}>
                     <View style={{ flex: 1 }}>
                       <Action
+                        size="xs"
                         active={topic().id === bot.activeTopicId()}
                         text={topic().title || 'New topic'}
                         on={() => {
@@ -292,6 +409,7 @@ function Stage(props: { w: Workspace; bot: Resident; models: () => void; edit: (
                     </View>
                     <If when={bot.topics().length > 1}>
                       <Action
+                        size="xs"
                         compact
                         danger
                         icon="trash"
@@ -309,12 +427,16 @@ function Stage(props: { w: Workspace; bot: Resident; models: () => void; edit: (
           </View>
         </Popover>
         <Action
+          size="xs"
+          variant="subtle"
           id="models"
           icon="chevronDown"
           text={bot.spec().backend === 'api' ? bot.spec().model || 'Choose model' : bot.spec().agent}
           on={models}
         />
         <Action
+          size="xs"
+          variant="subtle"
           icon="folderOpen"
           text={leaf(bot.spec().workspace_dir)}
           id="workspace-browser"
@@ -322,6 +444,7 @@ function Stage(props: { w: Workspace; bot: Resident; models: () => void; edit: (
         />
         <View style={{ flex: 1 }} />
         <Action
+          size="xs"
           compact
           icon="trash"
           text="Clear context"
@@ -333,8 +456,9 @@ function Stage(props: { w: Workspace; bot: Resident; models: () => void; edit: (
             })
           }
         />
-        <Action compact icon="edit" text="Edit Bot" disabled={bot.running()} on={edit} />
+        <Action size="xs" compact icon="edit" text="Edit Bot" disabled={bot.running()} on={edit} />
       </View>
+
       <Scroll
         ref={(r) => {
           scroller = r;
@@ -344,17 +468,42 @@ function Stage(props: { w: Workspace; bot: Resident; models: () => void; edit: (
       >
         <View
           onLayout={() => scroller?.scrollToEnd({ animated: false })}
-          style={{ gap: 20, width: '100%', maxWidth: 800, paddingVertical: 25 }}
+          style={{ gap: 18, width: '100%', maxWidth: 820, paddingVertical: 22 }}
         >
           <If when={!bot.thread().messages.length}>
-            <View style={{ alignItems: 'center', gap: 12, paddingTop: 80 }}>
-              <Icon name="bot" size={34} color={colors().jade} />
-              <Text style={{ fontWeight: 600, color: colors().ink, fontSize: 26 }}>
+            <View style={{ alignItems: 'center', gap: 12, paddingTop: 72 }}>
+              <View
+                style={{
+                  width: 48,
+                  height: 48,
+                  borderRadius: 14,
+                  borderCurve: 'continuous',
+                  backgroundColor: colors().soft,
+                  borderWidth: 1,
+                  borderColor: colors().focusRing,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  boxShadow: colors().shadowSm,
+                }}
+              >
+                <Icon name="sparkles" size={22} color={colors().jade} />
+              </View>
+              <Text
+                style={{
+                  fontWeight: 600,
+                  color: colors().ink,
+                  fontSize: 22,
+                  fontSmoothing: 'antialiased',
+                }}
+              >
                 What shall we build?
               </Text>
-              <Text style={label}>{bot.loading() ? 'Loading…' : bot.spec().workspace_dir}</Text>
+              <Text style={{ fontSize: 12.5, color: colors().muted }}>
+                {bot.loading() ? 'Loading…' : bot.spec().workspace_dir}
+              </Text>
               <If when={bot.spec().backend === 'api' && !bot.spec().model}>
                 <Action
+                  variant="subtle"
                   text="Configure Providers"
                   icon="settings"
                   on={() => w.settings.set('Providers')}
@@ -395,7 +544,8 @@ function Stage(props: { w: Workspace; bot: Resident; models: () => void; edit: (
           <If when={bot.draft()}>{(d) => <StreamMessage draft={d()} />}</If>
         </View>
       </Scroll>
-      <View style={{ padding: 15, gap: 10 }}>
+
+      <View style={{ paddingHorizontal: 16, paddingBottom: 14, paddingTop: 4, gap: 10 }}>
         <If when={bot.approval()}>
           {(p) => (
             <View
@@ -405,21 +555,30 @@ function Stage(props: { w: Workspace; bot: Resident; models: () => void; edit: (
                 maxWidth: 820,
                 borderWidth: 1,
                 borderColor: colors().amber,
+                backgroundColor: colors().card,
+                boxShadow: colors().shadowSm,
                 padding: 12,
-                gap: 6,
+                gap: 7,
                 borderRadius: 12,
+                borderCurve: 'continuous',
               }}
             >
-              <Text style={{ color: colors().amber, fontWeight: 600 }}>{p().title}</Text>
+              <Text style={{ color: colors().amber, fontWeight: 600, fontSize: 13 }}>
+                {p().title}
+              </Text>
               <View selectable>
-                <Text style={{ color: colors().ink }}>{p().detail}</Text>
+                <Text style={{ color: colors().ink, fontSize: 13, lineHeight: 19 }}>
+                  {p().detail}
+                </Text>
               </View>
               <View style={wrap}>
                 <Each of={p().options}>
                   {(opt) => (
                     <Action
-                      active={opt().label === 'Allow once'}
+                      size="xs"
+                      primary={opt().label === 'Allow once'}
                       danger={opt().label === 'Deny'}
+                      variant={opt().label !== 'Allow once' && opt().label !== 'Deny' ? 'subtle' : undefined}
                       text={opt().label}
                       on={() => p().answer(opt().id)}
                     />
@@ -431,6 +590,7 @@ function Stage(props: { w: Workspace; bot: Resident; models: () => void; edit: (
         </If>
         <Composer bot={bot} />
       </View>
+
       <If when={browse()}>
         <Sheet title="Workspace" close={() => browse.set(false)} notice={w.notice()}>
           <Browser bot={bot} mention={false} close={() => browse.set(false)} />
@@ -442,8 +602,10 @@ function Stage(props: { w: Workspace; bot: Resident; models: () => void; edit: (
     </View>
   );
 }
+
 export function BotView(props: { w: Workspace }) {
   const { w } = props;
+  const tb = useTitleBar();
   const editing = signal<Resident | 'new' | null>(null),
     palette = signal(false),
     compact = signal(false),
@@ -464,13 +626,18 @@ export function BotView(props: { w: Workspace }) {
           label: agent,
           group: 'Agents',
         }))
-      : w.choices.map((c, i) => ({ id: 'model:' + i, label: c.model, group: c.provider.display_name }))),
+      : w.choices.map((c, i) => ({
+          id: 'model:' + i,
+          label: c.model,
+          group: c.provider.display_name,
+        }))),
   ];
   const choose = (id: string) => {
     palette.set(false);
     void w.run(async () => {
       const b = w.selected();
-      if (id.startsWith('bot:')) return w.select(w.bots().find((x) => x.spec().id === id.slice(4))!);
+      if (id.startsWith('bot:'))
+        return w.select(w.bots().find((x) => x.spec().id === id.slice(4))!);
       if (!b || b.running()) return;
       if (id.startsWith('agent:')) {
         b.resetSession();
@@ -484,29 +651,79 @@ export function BotView(props: { w: Workspace }) {
       if (!w.settings()) palette.set(true);
     }),
   );
+
   return (
     <View style={{ flex: 1 }} onLayout={(e) => compact.set(e.bounds.size.width < 680)}>
-      <If when={compact()}>
-        <View style={row}>
-          <Action icon="bot" text="Bots" on={() => show.set(!show())} />
-          <Action text="+ New Bot" on={create} />
+      <If when={compact() && !show()}>
+        <View
+          desktop={{ windowDrag: true }}
+          style={{
+            ...row,
+            height: 42,
+            paddingHorizontal: 10,
+            paddingRight: Math.max(10, (tb().right ?? 0) + 10),
+            borderBottomWidth: 1,
+            borderColor: colors().line,
+            backgroundColor: colors().sidebar,
+            gap: 6,
+          }}
+        >
+          <CompactNavPrefix w={w} />
+          <View style={{ flex: 1 }} />
+          <Action size="xs" variant="subtle" icon="bot" text="Bots" on={() => show.set(true)} />
+          <Action size="xs" variant="subtle" icon="plus" text="+ New Bot" on={create} />
         </View>
       </If>
       <ResizablePanelGroup
         style={{ flex: 1 }}
         handleStyle={{ width: 1, backgroundColor: colors().line }}
       >
-        <ResizablePanel fixed size={270} minSize={210} maxSize={415} visible={!compact() || show()}>
-          <Roster w={w} create={create} hide={() => show.set(false)} />
+        <ResizablePanel fixed size={276} minSize={220} maxSize={420} visible={!compact() || show()}>
+          <If when={!compact() || show()}>
+            <Roster w={w} create={create} hide={() => show.set(false)} />
+          </If>
         </ResizablePanel>
         <ResizablePanel minSize={260} visible={!compact() || !show()}>
           <If when={!w.selected()}>
-            <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', gap: 16 }}>
-              <Icon name="bot" size={38} color={colors().jade} />
-              <Text style={{ fontSize: 28, color: colors().ink, fontWeight: 600 }}>
+            <View
+              style={{
+                flex: 1,
+                justifyContent: 'center',
+                alignItems: 'center',
+                gap: 14,
+                padding: 24,
+                backgroundColor: colors().canvas,
+              }}
+            >
+              <View
+                style={{
+                  width: 52,
+                  height: 52,
+                  borderRadius: 15,
+                  borderCurve: 'continuous',
+                  backgroundColor: colors().soft,
+                  borderWidth: 1,
+                  borderColor: colors().focusRing,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  boxShadow: colors().shadowSm,
+                }}
+              >
+                <Icon name="sparkles" size={24} color={colors().jade} />
+              </View>
+              <Text
+                style={{
+                  fontSize: 24,
+                  color: colors().ink,
+                  fontWeight: 600,
+                  fontSmoothing: 'antialiased',
+                }}
+              >
                 What shall we build?
               </Text>
-              <Text style={label}>Give each Bot a workspace and a model or CLI agent.</Text>
+              <Text style={{ fontSize: 13, color: colors().secondary }}>
+                Give each Bot a workspace and a model or CLI agent.
+              </Text>
               <Action
                 primary
                 icon="plus"
@@ -517,7 +734,12 @@ export function BotView(props: { w: Workspace }) {
           </If>
           <Each of={w.selected() ? [w.selected()!] : []} key={(b) => b.spec().id}>
             {(b) => (
-              <Stage w={w} bot={b()} models={() => palette.set(true)} edit={() => editing.set(b())} />
+              <Stage
+                w={w}
+                bot={b()}
+                models={() => palette.set(true)}
+                edit={() => editing.set(b())}
+              />
             )}
           </Each>
         </ResizablePanel>

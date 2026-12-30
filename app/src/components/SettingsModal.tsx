@@ -553,7 +553,7 @@ export function SettingsModal(props: { w: Workspace }) {
           set={(v) => appearance(v.toLowerCase() as Scheme)}
         />
       </View>
-      <Tabs>
+      <Tabs style={{ borderBottomWidth: 1, borderColor: colors().line }}>
         <Each
           of={[
             'Account',
@@ -572,9 +572,22 @@ export function SettingsModal(props: { w: Workspace }) {
                 tab.set(t());
                 w.notice.set('');
               }}
-              style={{ paddingHorizontal: 9, paddingVertical: 10 }}
+              style={{
+                paddingHorizontal: 10,
+                paddingVertical: 8,
+                borderBottomWidth: 2,
+                borderColor: tab() === t() ? colors().accent : 'transparent',
+                cursor: 'pointer',
+              }}
             >
-              <Text style={{ ...label, color: tab() === t() ? colors().jade : colors().secondary }}>
+              <Text
+                style={{
+                  fontSize: 12.5,
+                  fontWeight: tab() === t() ? 600 : 500,
+                  color: tab() === t() ? colors().ink : colors().secondary,
+                  fontSmoothing: 'antialiased',
+                }}
+              >
                 {t() === 'Nodes'
                   ? 'Nodes & Workspaces'
                   : t() === 'CLI & Recipes'

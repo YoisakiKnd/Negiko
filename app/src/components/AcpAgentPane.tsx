@@ -31,25 +31,48 @@ function ChoiceMenu(p: {
       open={open()}
       onOpenChange={(e) => open.set(e.open)}
       placement="top"
-      popupStyle={{ ...card, width: 260, maxHeight: 320, padding: 8, gap: 4 }}
+      popupStyle={{
+        ...card,
+        width: 264,
+        maxHeight: 320,
+        padding: 6,
+        gap: 2,
+        borderColor: colors().lineStrong,
+        boxShadow: colors().shadowMd,
+      }}
       trigger={
         <View
           role="button"
           testID={p.id}
           accessibilityLabel={p.title + ': ' + p.current}
+          hoverStyle={{ backgroundColor: colors().hover }}
           style={{
             ...row,
+            height: 24,
             gap: 4,
-            paddingHorizontal: 8,
-            paddingVertical: 4,
-            borderRadius: 7,
-            backgroundColor: colors().hover,
+            paddingHorizontal: 7,
+            borderRadius: 6,
+            borderCurve: 'continuous',
+            backgroundColor: colors().subtle,
+            borderWidth: 1,
+            borderColor: colors().line,
+            cursor: 'pointer',
+            transitionProperty: 'colors',
+            transitionDuration: 120,
           }}
         >
-          <Text style={{ fontSize: 11, fontWeight: 600, color: colors().ink, numberOfLines: 1 }}>
+          <Text
+            style={{
+              fontSize: 11,
+              fontWeight: 500,
+              color: colors().ink,
+              numberOfLines: 1,
+              fontSmoothing: 'antialiased',
+            }}
+          >
             {triggerText()}
           </Text>
-          <Icon name="chevronDown" size={12} />
+          <Icon name="chevronDown" size={11} color={colors().muted} />
         </View>
       }
     >
@@ -57,6 +80,7 @@ function ChoiceMenu(p: {
         <Each of={p.items} key={(item) => item.id}>
           {(item) => (
             <Action
+              size="xs"
               active={item().id === p.current}
               text={item().label + (item().detail ? ' · ' + item().detail : '')}
               on={() => {
@@ -177,56 +201,68 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
   };
 
   return (
-    <View style={{ flex: 1, minHeight: 0, gap: 7 }}>
+    <View style={{ flex: 1, minHeight: 0, backgroundColor: colors().canvas }}>
       <If when={p.plan().length > 0}>
         <View
           testID="cli-plan-drawer"
           style={{
-            padding: 8,
-            gap: 5,
-            borderRadius: 9,
-            backgroundColor: colors().canvas,
-            borderWidth: 1,
-            borderColor: colors().line,
+            maxWidth: 840,
+            width: '100%',
+            alignSelf: 'center',
+            marginTop: 10,
+            paddingHorizontal: 16,
           }}
         >
-          <View style={row}>
-            <Action
-              icon={planOpen() ? 'chevronDown' : 'chevronRight'}
-              text={
-                'Plan · ' +
-                p.plan().filter((e) => e.status === 'completed').length +
-                '/' +
-                p.plan().length
-              }
-              on={() => planOpen.set(!planOpen())}
-            />
-          </View>
-          <If when={planOpen()}>
-            <View style={{ gap: 3, paddingLeft: 10 }}>
-              <Each of={p.plan()} key="index">
-                {(item) => (
-                  <Text
-                    style={{
-                      fontSize: 12,
-                      color:
-                        item().status === 'completed'
-                          ? colors().jade
-                          : item().status === 'in_progress'
-                            ? colors().amber
-                            : colors().secondary,
-                    }}
-                  >
-                    {(item().status === 'completed'
-                      ? '✓ '
-                      : item().status === 'in_progress'
-                        ? '● '
-                        : '○ ') + item().content}
-                  </Text>
-                )}
-              </Each>
+          <View
+            style={{
+              padding: 8,
+              gap: 5,
+              borderRadius: 10,
+              borderCurve: 'continuous',
+              backgroundColor: colors().subtle,
+              borderWidth: 1,
+              borderColor: colors().line,
+            }}
+          >
+            <View style={row}>
+              <Action
+                size="xs"
+                icon={planOpen() ? 'chevronDown' : 'chevronRight'}
+                text={
+                  'Plan · ' +
+                  p.plan().filter((e) => e.status === 'completed').length +
+                  '/' +
+                  p.plan().length
+                }
+                on={() => planOpen.set(!planOpen())}
+              />
             </View>
-          </If>
+            <If when={planOpen()}>
+              <View style={{ gap: 3, paddingLeft: 10, paddingBottom: 2 }}>
+                <Each of={p.plan()} key="index">
+                  {(item) => (
+                    <Text
+                      style={{
+                        fontSize: 12,
+                        color:
+                          item().status === 'completed'
+                            ? colors().jade
+                            : item().status === 'in_progress'
+                              ? colors().amber
+                              : colors().secondary,
+                      }}
+                    >
+                      {(item().status === 'completed'
+                        ? '✓ '
+                        : item().status === 'in_progress'
+                          ? '● '
+                          : '○ ') + item().content}
+                    </Text>
+                  )}
+                </Each>
+              </View>
+            </If>
+          </View>
         </View>
       </If>
 
@@ -235,9 +271,17 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
           scroller = r;
         }}
         style={{ flex: 1 }}
+        contentStyle={{ alignItems: 'center' }}
       >
         <View
-          style={{ gap: 14, padding: 6 }}
+          style={{
+            maxWidth: 840,
+            width: '100%',
+            alignSelf: 'center',
+            paddingHorizontal: 20,
+            paddingVertical: 16,
+            gap: 16,
+          }}
           onLayout={() => scroller?.scrollToEnd({ animated: false })}
         >
           <If when={p.loadingTranscript()}>
@@ -245,26 +289,49 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
           </If>
           <Each of={p.turns()}>
             {(turn) => (
-              <View style={{ gap: 9 }}>
+              <View style={{ gap: 12 }}>
                 <View
                   selectable
-                  style={{ backgroundColor: colors().soft, borderRadius: 12, padding: 12 }}
+                  style={{
+                    alignSelf: 'flex-end',
+                    maxWidth: '84%',
+                    backgroundColor: colors().userBubble,
+                    borderRadius: 14,
+                    borderBottomRightRadius: 4,
+                    borderCurve: 'continuous',
+                    paddingHorizontal: 14,
+                    paddingVertical: 10,
+                    borderWidth: 1,
+                    borderColor: colors().line,
+                    gap: 6,
+                  }}
                 >
                   <Each of={turn().attachments}>
                     {(f) => (
                       <If when={source(f().block)} else={<Text style={label}>{f().name}</Text>}>
                         {(src) => (
-                          <Image src={src()} style={{ width: 110, height: 72, borderRadius: 6 }} />
+                          <Image src={src()} style={{ width: 110, height: 72, borderRadius: 7 }} />
                         )}
                       </If>
                     )}
                   </Each>
-                  <Text style={{ color: colors().ink }}>{turn().prompt}</Text>
+                  <Text
+                    style={{
+                      color: colors().ink,
+                      fontSize: 14.5,
+                      lineHeight: 22,
+                      fontSmoothing: 'antialiased',
+                    }}
+                  >
+                    {turn().prompt}
+                  </Text>
                 </View>
                 <StreamMessage draft={turn().data()} completed={turn().done()} />
-                <View style={wrap}>
-                  <If when={Object.keys(turn().locations()).length}>
+                <If when={Object.keys(turn().locations()).length}>
+                  <View style={{ ...wrap, gap: 4 }}>
                     <Action
+                      size="xs"
+                      variant="subtle"
                       text={'IDE: ' + editor()}
                       on={() =>
                         editor.set(
@@ -272,20 +339,23 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
                         )
                       }
                     />
-                  </If>
-                  <Each of={Object.values(turn().locations()).flat()}>
-                    {(location) => (
-                      <Action
-                        text={
-                          location().line
-                            ? leaf(location().path) + ':' + location().line
-                            : 'Open ' + leaf(location().path)
-                        }
-                        on={() => s.openApp(p, editor().toLowerCase().replace(' ', ''), location())}
-                      />
-                    )}
-                  </Each>
-                </View>
+                    <Each of={Object.values(turn().locations()).flat()}>
+                      {(location) => (
+                        <Action
+                          size="xs"
+                          variant="subtle"
+                          icon="fileText"
+                          text={
+                            location().line
+                              ? leaf(location().path) + ':' + location().line
+                              : 'Open ' + leaf(location().path)
+                          }
+                          on={() => s.openApp(p, editor().toLowerCase().replace(' ', ''), location())}
+                        />
+                      )}
+                    </Each>
+                  </View>
+                </If>
                 <Each of={turn().diffs()}>
                   {(diff) => (
                     <View
@@ -293,17 +363,29 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
                         borderWidth: 1,
                         borderColor: colors().line,
                         borderRadius: 10,
+                        borderCurve: 'continuous',
                         overflow: 'hidden',
+                        backgroundColor: colors().subtle,
                       }}
                     >
-                      <Text style={{ ...label, padding: 10 }}>{diff().path}</Text>
+                      <Text
+                        style={{
+                          ...label,
+                          paddingHorizontal: 10,
+                          paddingVertical: 7,
+                          borderBottomWidth: 1,
+                          borderColor: colors().line,
+                        }}
+                      >
+                        {diff().path}
+                      </Text>
                       <Patch patch={diff().unified_diff} path={diff().path} />
                     </View>
                   )}
                 </Each>
                 <Each of={turn().savedPermissions()}>
                   {(perm) => (
-                    <Text style={{ ...label, color: colors().jade }}>
+                    <Text style={{ fontSize: 11.5, color: colors().jade }}>
                       {perm().title + ' · ' + perm().chosen_option_id + ' · ' + perm().decided_by}
                     </Text>
                   )}
@@ -317,18 +399,21 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
                 testID={'subagent-report-' + report().child_session_id}
                 style={{
                   padding: 12,
-                  gap: 6,
-                  borderRadius: 10,
+                  gap: 7,
+                  borderRadius: 11,
+                  borderCurve: 'continuous',
                   borderWidth: 1,
-                  borderColor: colors().jade,
-                  backgroundColor: colors().canvas,
+                  borderColor: colors().focusRing,
+                  backgroundColor: colors().card,
                 }}
               >
                 <View style={row}>
-                  <Text style={{ fontWeight: 700, color: colors().jade, fontSize: 13, flex: 1 }}>
+                  <Text style={{ fontWeight: 600, color: colors().jade, fontSize: 13, flex: 1 }}>
                     {'Sub-agent Report · ' + report().agent + ' (' + report().status + ')'}
                   </Text>
-                  <Text style={label}>{(report().duration_ms / 1000).toFixed(1) + 's'}</Text>
+                  <Text style={{ ...label, fontVariant: ['tabular-nums'] }}>
+                    {(report().duration_ms / 1000).toFixed(1) + 's'}
+                  </Text>
                 </View>
                 <If when={report().branch}>
                   <Text style={label}>{'Branch: ' + report().branch}</Text>
@@ -338,12 +423,15 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
                 </If>
                 <If when={report().summary_text}>
                   <View selectable>
-                    <Text style={{ color: colors().ink, fontSize: 13 }}>{report().summary_text}</Text>
+                    <Text style={{ color: colors().ink, fontSize: 13, lineHeight: 20 }}>
+                      {report().summary_text}
+                    </Text>
                   </View>
                 </If>
                 <View style={wrap}>
                   <If when={!p.closed() && report().child_session_id !== p.sessionId}>
                     <Action
+                      size="xs"
                       text="Send report to parent agent"
                       active
                       on={() => forwardReport(report())}
@@ -351,6 +439,8 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
                   </If>
                   <If when={report().worktree_path}>
                     <Action
+                      size="xs"
+                      variant="subtle"
                       text={
                         merging() === report().child_session_id ? 'Merging…' : 'Merge worktree'
                       }
@@ -364,14 +454,19 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
           </Each>
           <Each of={p.permissions().filter((q) => q.resolved)}>
             {(q) => (
-              <Text style={{ ...label, color: colors().jade }}>{q().title + ' · ' + q().resolved}</Text>
+              <Text style={{ fontSize: 11.5, color: colors().jade }}>
+                {q().title + ' · ' + q().resolved}
+              </Text>
             )}
           </Each>
         </View>
       </Scroll>
 
       <If when={p.pending.length > 0}>
-        <Scroll style={{ maxHeight: '45%' }}>
+        <Scroll
+          style={{ maxHeight: '42%' }}
+          contentStyle={{ maxWidth: 840, width: '100%', alignSelf: 'center', paddingHorizontal: 16, paddingBottom: 8, gap: 8 }}
+        >
           <Each of={p.pending} key={(q) => q.request_id}>
             {(q) => (
               <View
@@ -379,21 +474,25 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
                   padding: 12,
                   gap: 8,
                   borderRadius: 12,
+                  borderCurve: 'continuous',
                   borderWidth: 1,
                   borderColor: colors().amber,
                   backgroundColor: colors().card,
+                  boxShadow: colors().shadowSm,
                 }}
               >
-                <Text style={{ fontWeight: 700, color: colors().amber }}>{q().title}</Text>
+                <Text style={{ fontWeight: 600, color: colors().amber, fontSize: 13 }}>{q().title}</Text>
                 <View selectable>
-                  <Text style={{ color: colors().ink, fontSize: 13 }}>{q().detail}</Text>
+                  <Text style={{ color: colors().ink, fontSize: 13, lineHeight: 19 }}>{q().detail}</Text>
                 </View>
                 <View style={wrap}>
                   <Each of={q().options}>
                     {(opt) => (
                       <Action
+                        size="xs"
                         primary={opt().kind === 'allow_once'}
                         danger={opt().kind === 'deny'}
+                        variant={opt().kind === 'allow_session' ? 'subtle' : undefined}
                         disabled={q().sending}
                         text={
                           { allow_once: 'Allow once', allow_session: 'Allow for session', deny: 'Deny' }[
@@ -412,286 +511,389 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
       </If>
 
       <If when={showSlash() && matchingCommands().length > 0}>
-        <Scroll
+        <View
           style={{
-            maxHeight: 140,
-            borderWidth: 1,
-            borderColor: colors().line,
-            borderRadius: 10,
-            backgroundColor: colors().canvas,
-            padding: 4,
+            maxWidth: 840,
+            width: '100%',
+            alignSelf: 'center',
+            paddingHorizontal: 16,
+            paddingBottom: 6,
           }}
         >
-          <Each of={matchingCommands()} key={(c) => c.name}>
-            {(cmd) => (
-              <Action
-                text={'/' + cmd().name + (cmd().description ? ' · ' + cmd().description : '')}
-                on={() => {
-                  p.input.set('/' + cmd().name.replace(/^\//, '') + ' ');
-                  slashOpen.set(false);
-                }}
-              />
-            )}
-          </Each>
-        </Scroll>
+          <Scroll
+            style={{
+              maxHeight: 140,
+              borderWidth: 1,
+              borderColor: colors().lineStrong,
+              borderRadius: 10,
+              borderCurve: 'continuous',
+              backgroundColor: colors().card,
+              boxShadow: colors().shadowMd,
+              padding: 4,
+            }}
+          >
+            <Each of={matchingCommands()} key={(c) => c.name}>
+              {(cmd) => (
+                <Action
+                  size="xs"
+                  text={'/' + cmd().name + (cmd().description ? ' · ' + cmd().description : '')}
+                  on={() => {
+                    p.input.set('/' + cmd().name.replace(/^\//, '') + ' ');
+                    slashOpen.set(false);
+                  }}
+                />
+              )}
+            </Each>
+          </Scroll>
+        </View>
       </If>
 
       <If when={!p.closed() || canResume()}>
         <View
           style={{
-            ...card,
-            padding: 10,
-            gap: 6,
-            borderRadius: 12,
-            backgroundColor: colors().canvas,
+            maxWidth: 840,
+            width: '100%',
+            alignSelf: 'center',
+            paddingHorizontal: 16,
+            paddingBottom: 12,
+            paddingTop: 4,
           }}
         >
-          <If when={p.attachments().length}>
-            <View style={wrap}>
-              <Each of={p.attachments()}>
-                {(f, i) => (
-                  <View style={row}>
-                    <If when={f().block.type === 'image'}>
-                      <Image
-                        src={source(f().block)}
-                        style={{ width: 34, height: 34, borderRadius: 6 }}
-                      />
-                    </If>
-                    <Action
-                      text={f().name}
-                      icon="close"
-                      on={() => p.attachments.update((list) => list.filter((_, k) => k !== i()))}
-                    />
-                  </View>
-                )}
-              </Each>
-            </View>
-          </If>
-
-          <Input
-            testID="acp-input"
-            multiline
-            submitBehavior="submit"
-            value={p.input()}
-            placeholder={
-              canResume()
-                ? 'Message to resume session…'
-                : p.running() && isPi()
-                  ? 'Steer or queue follow-up…'
-                  : 'Message agent…'
-            }
-            onChange={(e) => p.input.set(e.value)}
-            onSubmit={() => submit(p.running() && isPi() ? 'steer' : 'immediate')}
-            style={{
-              height: 48,
-              paddingHorizontal: 6,
-              paddingVertical: 4,
-              fontSize: 14,
-              color: colors().ink,
-              placeholderColor: colors().secondary,
-            }}
-          />
-
           <View
-            testID="cli-control-bar"
+            focusWithinStyle={{ borderColor: colors().focusRing }}
             style={{
-              ...wrap,
-              gap: 4,
-              alignItems: 'center',
+              backgroundColor: colors().card,
+              borderRadius: 14,
+              borderCurve: 'continuous',
+              borderWidth: 1,
+              borderColor: colors().lineStrong,
+              boxShadow: colors().shadowMd,
+              paddingHorizontal: 12,
+              paddingTop: 10,
+              paddingBottom: 8,
+              gap: 6,
+              transitionProperty: 'colors',
+              transitionDuration: 120,
             }}
           >
-            <If when={!p.closed()}>
-              <Action compact icon="image" text="Attach Image" on={() => void attach(true)} />
-              <Action compact icon="paperclip" text="Attach File" on={() => void attach(false)} />
-              <If when={(state()?.slash_commands.length ?? 0) > 0}>
-                <Action
-                  text="/"
-                  id="slash-commands-btn"
-                  active={slashOpen()}
-                  on={() => slashOpen.set(!slashOpen())}
-                />
-              </If>
-              <Popover
-                open={mention()}
-                onOpenChange={(e) => mention.set(e.open)}
-                placement="top"
-                popupStyle={{ ...card, width: 310, maxHeight: 420 }}
-                trigger={
-                  <View
-                    role="button"
-                    testID="Mention file"
-                    accessibilityLabel="Mention file"
-                    style={{ padding: 6 }}
-                  >
-                    <Icon name="atSign" size={15} />
-                  </View>
-                }
-              >
-                <If when={mention()}>
-                  <Browser studio={s} pane={p} mention close={() => mention.set(false)} />
-                </If>
-              </Popover>
-
-              <If when={state() || p.driver()}>
-                <Text
-                  style={{
-                    fontSize: 10,
-                    fontWeight: 700,
-                    color: isPi() ? '#E5A8FF' : colors().jade,
-                    backgroundColor: colors().soft,
-                    paddingHorizontal: 6,
-                    paddingVertical: 3,
-                    borderRadius: 5,
-                  }}
-                >
-                  {isPi() ? 'Pi' : 'ACP'}
-                </Text>
-                <If when={(state()?.available_models.length ?? 0) > 0}>
-                  <ChoiceMenu
-                    id="cli-model-picker"
-                    title="Model"
-                    current={state()?.current_model || state()?.available_models[0]?.id || 'Auto'}
-                    items={(state()?.available_models ?? []).map((m) => ({
-                      id: m.id,
-                      label: m.name || m.id,
-                      detail: m.provider,
-                      extra: m.provider,
-                    }))}
-                    onPick={(id, provider) => s.setModel(p, id, provider)}
-                  />
-                </If>
-                <If when={(state()?.available_thinking_levels.length ?? 0) > 0}>
-                  <ChoiceMenu
-                    id="cli-thinking-picker"
-                    title="Thinking"
-                    showTitle
-                    current={state()?.thinking_level || 'default'}
-                    items={(state()?.available_thinking_levels ?? []).map((lvl) => ({
-                      id: lvl,
-                      label: lvl,
-                    }))}
-                    onPick={(level) => s.setThinking(p, level)}
-                  />
-                </If>
-                <If
-                  when={hasNativeModes()}
-                  else={
-                    <If when={fallbackModeConfig()}>
-                      {(cfg) => (
-                        <ChoiceMenu
-                          id="cli-mode-picker"
-                          title="Mode"
-                          showTitle
-                          current={cfg().current_value}
-                          items={cfg().options.map((o) => ({
-                            id: o.id,
-                            label: o.name || o.id,
-                            detail: o.description,
-                          }))}
-                          onPick={(val) => s.setConfig(p, cfg().id, val)}
+            <If when={p.attachments().length}>
+              <View style={{ ...wrap, gap: 4 }}>
+                <Each of={p.attachments()}>
+                  {(f, i) => (
+                    <View style={row}>
+                      <If when={f().block.type === 'image'}>
+                        <Image
+                          src={source(f().block)}
+                          style={{ width: 32, height: 32, borderRadius: 6 }}
                         />
-                      )}
-                    </If>
-                  }
-                >
-                  <ChoiceMenu
-                    id="cli-mode-picker"
-                    title="Mode"
-                    showTitle
-                    current={state()?.current_mode || state()?.available_modes[0]?.id || 'default'}
-                    items={(state()?.available_modes ?? []).map((m) => ({
-                      id: m.id,
-                      label: m.name || m.id,
-                      detail: m.description,
-                    }))}
-                    onPick={(modeId) => s.setMode(p, modeId)}
-                  />
-                </If>
-                <Each of={extraConfigs()} key={(opt) => opt.id}>
-                  {(opt) => (
-                    <ChoiceMenu
-                      id={'cli-config-' + opt().id}
-                      title={opt().name}
-                      showTitle
-                      current={opt().current_value}
-                      items={opt().options.map((o) => ({
-                        id: o.id,
-                        label: o.name || o.id,
-                        detail: o.description,
-                      }))}
-                      onPick={(val) => s.setConfig(p, opt().id, val)}
-                    />
+                      </If>
+                      <Action
+                        size="xs"
+                        variant="subtle"
+                        text={f().name}
+                        icon="close"
+                        on={() => p.attachments.update((list) => list.filter((_, k) => k !== i()))}
+                      />
+                    </View>
                   )}
                 </Each>
-                <If when={canCompact()}>
-                  <Action text="Compact" disabled={p.running()} on={() => s.compact(p)} />
-                </If>
-              </If>
-            </If>
-
-            <View style={{ flex: 1 }} />
-
-            <If when={!p.closed() && (state()?.context_percent != null || state()?.cost_usd != null)}>
-              <View style={{ ...row, gap: 6, marginRight: 4 }}>
-                <If when={state()?.context_percent != null}>
-                  <View style={{ ...row, gap: 5 }}>
-                    <Progress
-                      value={Math.round(state()?.context_percent ?? 0)}
-                      accessibilityLabel="Context window usage"
-                      style={{ width: 42, height: 6 }}
-                      trackStyle={{
-                        height: 6,
-                        borderRadius: 3,
-                        backgroundColor: colors().hover,
-                        overflow: 'hidden',
-                      }}
-                      indicatorStyle={{
-                        height: 6,
-                        borderRadius: 3,
-                        backgroundColor:
-                          (state()?.context_percent ?? 0) > 80 ? colors().amber : colors().jade,
-                      }}
-                    />
-                    <Text style={{ fontSize: 11, fontWeight: 600, color: colors().secondary }}>
-                      {'Ctx ' + Math.round(state()?.context_percent ?? 0) + '%'}
-                    </Text>
-                  </View>
-                </If>
-                <If when={state()?.cost_usd != null}>
-                  <Text style={{ fontSize: 11, fontWeight: 600, color: colors().jade }}>
-                    {'$' + (state()?.cost_usd ?? 0).toFixed(2)}
-                  </Text>
-                </If>
               </View>
             </If>
 
-            <If
-              when={canResume()}
-              else={
-                <If
-                  when={p.running()}
-                  else={<Action icon="send" text="Prompt" primary on={() => submit('immediate')} />}
-                >
-                  <If when={isPi()}>
-                    <Action text="Steer" active on={() => submit('steer')} />
-                    <Action text="Queue" on={() => submit('follow_up')} />
-                  </If>
-                  <Action text="Cancel" danger on={() => s.cancel(p)} />
-                </If>
+            <Input
+              testID="acp-input"
+              multiline
+              submitBehavior="submit"
+              value={p.input()}
+              placeholder={
+                canResume()
+                  ? 'Message to resume session…'
+                  : p.running() && isPi()
+                    ? 'Steer or queue follow-up…'
+                    : 'Message agent…'
               }
+              onChange={(e) => p.input.set(e.value)}
+              onSubmit={() => submit(p.running() && isPi() ? 'steer' : 'immediate')}
+              style={{
+                height: 48,
+                paddingHorizontal: 4,
+                paddingVertical: 4,
+                fontSize: 14,
+                color: colors().ink,
+                placeholderColor: colors().muted,
+                fontSmoothing: 'antialiased',
+              }}
+            />
+
+            <View
+              testID="cli-control-bar"
+              style={{
+                ...wrap,
+                gap: 4,
+                alignItems: 'center',
+              }}
             >
-              <Action
-                id="acp-resume-submit"
-                icon="send"
-                text={s.launching() ? 'Resuming…' : 'Resume'}
-                primary
-                disabled={s.launching()}
-                on={() => {
-                  if (p.input().trim()) submit('immediate');
-                  else void s.resume(p).catch(s.fail);
-                }}
-              />
-            </If>
+              <If when={!p.closed()}>
+                <Action
+                  size="xs"
+                  compact
+                  icon="image"
+                  text="Attach Image"
+                  on={() => void attach(true)}
+                />
+                <Action
+                  size="xs"
+                  compact
+                  icon="paperclip"
+                  text="Attach File"
+                  on={() => void attach(false)}
+                />
+                <If when={(state()?.slash_commands.length ?? 0) > 0}>
+                  <Action
+                    size="xs"
+                    text="/"
+                    id="slash-commands-btn"
+                    active={slashOpen()}
+                    on={() => slashOpen.set(!slashOpen())}
+                  />
+                </If>
+                <Popover
+                  open={mention()}
+                  onOpenChange={(e) => mention.set(e.open)}
+                  placement="top"
+                  popupStyle={{
+                    ...card,
+                    width: 310,
+                    maxHeight: 420,
+                    borderColor: colors().lineStrong,
+                    boxShadow: colors().shadowMd,
+                  }}
+                  trigger={
+                    <View
+                      role="button"
+                      testID="Mention file"
+                      accessibilityLabel="Mention file"
+                      hoverStyle={{ backgroundColor: colors().hover }}
+                      style={{
+                        paddingHorizontal: 5,
+                        paddingVertical: 4,
+                        borderRadius: 6,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <Icon name="atSign" size={14} color={colors().secondary} />
+                    </View>
+                  }
+                >
+                  <If when={mention()}>
+                    <Browser studio={s} pane={p} mention close={() => mention.set(false)} />
+                  </If>
+                </Popover>
+
+                <If when={state() || p.driver()}>
+                  <View
+                    style={{
+                      width: 1,
+                      height: 14,
+                      backgroundColor: colors().line,
+                      marginHorizontal: 2,
+                    }}
+                  />
+                  <Text
+                    style={{
+                      fontSize: 10,
+                      fontWeight: 600,
+                      color: isPi() ? '#E5A8FF' : colors().jade,
+                      backgroundColor: colors().soft,
+                      paddingHorizontal: 6,
+                      paddingVertical: 3,
+                      borderRadius: 5,
+                    }}
+                  >
+                    {isPi() ? 'Pi' : 'ACP'}
+                  </Text>
+                  <If when={(state()?.available_models.length ?? 0) > 0}>
+                    <ChoiceMenu
+                      id="cli-model-picker"
+                      title="Model"
+                      current={state()?.current_model || state()?.available_models[0]?.id || 'Auto'}
+                      items={(state()?.available_models ?? []).map((m) => ({
+                        id: m.id,
+                        label: m.name || m.id,
+                        detail: m.provider,
+                        extra: m.provider,
+                      }))}
+                      onPick={(id, provider) => s.setModel(p, id, provider)}
+                    />
+                  </If>
+                  <If when={(state()?.available_thinking_levels.length ?? 0) > 0}>
+                    <ChoiceMenu
+                      id="cli-thinking-picker"
+                      title="Thinking"
+                      showTitle
+                      current={state()?.thinking_level || 'default'}
+                      items={(state()?.available_thinking_levels ?? []).map((lvl) => ({
+                        id: lvl,
+                        label: lvl,
+                      }))}
+                      onPick={(level) => s.setThinking(p, level)}
+                    />
+                  </If>
+                  <If
+                    when={hasNativeModes()}
+                    else={
+                      <If when={fallbackModeConfig()}>
+                        {(cfg) => (
+                          <ChoiceMenu
+                            id="cli-mode-picker"
+                            title="Mode"
+                            showTitle
+                            current={cfg().current_value}
+                            items={cfg().options.map((o) => ({
+                              id: o.id,
+                              label: o.name || o.id,
+                              detail: o.description,
+                            }))}
+                            onPick={(val) => s.setConfig(p, cfg().id, val)}
+                          />
+                        )}
+                      </If>
+                    }
+                  >
+                    <ChoiceMenu
+                      id="cli-mode-picker"
+                      title="Mode"
+                      showTitle
+                      current={state()?.current_mode || state()?.available_modes[0]?.id || 'default'}
+                      items={(state()?.available_modes ?? []).map((m) => ({
+                        id: m.id,
+                        label: m.name || m.id,
+                        detail: m.description,
+                      }))}
+                      onPick={(modeId) => s.setMode(p, modeId)}
+                    />
+                  </If>
+                  <Each of={extraConfigs()} key={(opt) => opt.id}>
+                    {(opt) => (
+                      <ChoiceMenu
+                        id={'cli-config-' + opt().id}
+                        title={opt().name}
+                        showTitle
+                        current={opt().current_value}
+                        items={opt().options.map((o) => ({
+                          id: o.id,
+                          label: o.name || o.id,
+                          detail: o.description,
+                        }))}
+                        onPick={(val) => s.setConfig(p, opt().id, val)}
+                      />
+                    )}
+                  </Each>
+                  <If when={canCompact()}>
+                    <Action
+                      size="xs"
+                      text="Compact"
+                      disabled={p.running()}
+                      on={() => s.compact(p)}
+                    />
+                  </If>
+                </If>
+              </If>
+
+              <View style={{ flex: 1 }} />
+
+              <If
+                when={!p.closed() && (state()?.context_percent != null || state()?.cost_usd != null)}
+              >
+                <View style={{ ...row, gap: 6, marginRight: 4 }}>
+                  <If when={state()?.context_percent != null}>
+                    <View style={{ ...row, gap: 5 }}>
+                      <Progress
+                        value={Math.round(state()?.context_percent ?? 0)}
+                        accessibilityLabel="Context window usage"
+                        style={{ width: 38, height: 5 }}
+                        trackStyle={{
+                          height: 5,
+                          borderRadius: 3,
+                          backgroundColor: colors().hover,
+                          overflow: 'hidden',
+                        }}
+                        indicatorStyle={{
+                          height: 5,
+                          borderRadius: 3,
+                          backgroundColor:
+                            (state()?.context_percent ?? 0) > 80 ? colors().amber : colors().jade,
+                        }}
+                      />
+                      <Text
+                        style={{
+                          fontSize: 11,
+                          fontWeight: 500,
+                          fontVariant: ['tabular-nums'],
+                          color: colors().secondary,
+                        }}
+                      >
+                        {'Ctx ' + Math.round(state()?.context_percent ?? 0) + '%'}
+                      </Text>
+                    </View>
+                  </If>
+                  <If when={state()?.cost_usd != null}>
+                    <Text
+                      style={{
+                        fontSize: 11,
+                        fontWeight: 600,
+                        fontVariant: ['tabular-nums'],
+                        color: colors().jade,
+                      }}
+                    >
+                      {'$' + (state()?.cost_usd ?? 0).toFixed(2)}
+                    </Text>
+                  </If>
+                </View>
+              </If>
+
+              <If
+                when={canResume()}
+                else={
+                  <If
+                    when={p.running()}
+                    else={
+                      <Action
+                        size="xs"
+                        icon="arrowUp"
+                        text="Prompt"
+                        primary
+                        on={() => submit('immediate')}
+                      />
+                    }
+                  >
+                    <If when={isPi()}>
+                      <Action size="xs" text="Steer" active on={() => submit('steer')} />
+                      <Action
+                        size="xs"
+                        variant="subtle"
+                        text="Queue"
+                        on={() => submit('follow_up')}
+                      />
+                    </If>
+                    <Action size="xs" text="Cancel" danger on={() => s.cancel(p)} />
+                  </If>
+                }
+              >
+                <Action
+                  size="xs"
+                  id="acp-resume-submit"
+                  icon="arrowUp"
+                  text={s.launching() ? 'Resuming…' : 'Resume'}
+                  primary
+                  disabled={s.launching()}
+                  on={() => {
+                    if (p.input().trim()) submit('immediate');
+                    else void s.resume(p).catch(s.fail);
+                  }}
+                />
+              </If>
+            </View>
           </View>
         </View>
       </If>

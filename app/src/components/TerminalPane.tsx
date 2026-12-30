@@ -13,7 +13,7 @@ import {
 import { Input } from 'nsh/base';
 import { GpuTerminal } from 'negiko-native';
 import type { Pane, Point, Studio } from '../studio';
-import { Action, Sheet, label, wrap } from './kit';
+import { Action, Sheet, label, row } from './kit';
 
 const keys: Record<string, string> = {
   enter: '\r',
@@ -39,6 +39,7 @@ const keys: Record<string, string> = {
   pageup: '\x1b[5~',
   pagedown: '\x1b[6~',
 };
+
 export function TerminalPane(props: { studio: Studio; pane: Pane }) {
   const { studio: s, pane: p } = props,
     grid = p.grid!;
@@ -129,27 +130,52 @@ export function TerminalPane(props: { studio: Studio; pane: Pane }) {
     p.revision();
     return grid.contents();
   }
+
   return (
-    <View style={{ flex: 1, minHeight: 0, gap: 5 }}>
+    <View style={{ flex: 1, minHeight: 0, gap: 0 }}>
       <Scroll
         horizontal
-        style={{ flexShrink: 0, maxHeight: 38 }}
-        contentStyle={{ ...wrap, flexWrap: 'nowrap', gap: 0 }}
+        style={{
+          flexShrink: 0,
+          height: 30,
+          backgroundColor: colors().sidebar,
+          borderBottomWidth: 1,
+          borderColor: colors().line,
+        }}
+        contentStyle={{
+          ...row,
+          minWidth: '100%',
+          height: 30,
+          paddingHorizontal: 10,
+          gap: 3,
+        }}
       >
-        <Action text="A-" on={() => zoom(-1)} />
-        <Action text={Math.round(100 * p.meta().zoom) + '%'} on={() => zoom(0)} />
-        <Action text="A+" on={() => zoom(1)} />
-        <Action
-          text="Clear"
-          on={() => {
-            grid.clear();
-            p.selection.set(null);
-            p.paint();
+        <Text
+          testID="terminal-size"
+          style={{
+            fontFamily: 'monospace',
+            fontSize: 11,
+            fontVariant: ['tabular-nums'],
+            color: colors().muted,
+            marginRight: 4,
           }}
-        />
-        <Action text="+ Tab" disabled={s.launching()} on={() => s.duplicate(p)} />
-        <Action text="Copy selection" on={() => void copy().catch(s.fail)} disabled={!p.selection()} />
+        >
+          {p.meta().size[1] + ' × ' + p.meta().size[0] + ' ' + p.meta().title}
+        </Text>
+        <Action size="xs" text="+ Tab" disabled={s.launching()} on={() => s.duplicate(p)} />
+        <View style={{ flex: 1 }} />
+        <Action size="xs" text="A-" on={() => zoom(-1)} />
+        <Action size="xs" text={Math.round(100 * p.meta().zoom) + '%'} on={() => zoom(0)} />
+        <Action size="xs" text="A+" on={() => zoom(1)} />
+        <View style={{ width: 1, height: 12, backgroundColor: colors().line, marginHorizontal: 2 }} />
         <Action
+          size="xs"
+          text="Copy selection"
+          on={() => void copy().catch(s.fail)}
+          disabled={!p.selection()}
+        />
+        <Action
+          size="xs"
           text="Paste"
           on={() =>
             void Clipboard.readText()
@@ -157,14 +183,20 @@ export function TerminalPane(props: { studio: Studio; pane: Pane }) {
               .catch(s.fail)
           }
         />
-        <Action text="Transcript" on={() => transcript.set(true)} />
-        <Text testID="terminal-size" style={label}>
-          {p.meta().size[1] + ' × ' + p.meta().size[0] + ' ' + p.meta().title}
-        </Text>
+        <Action
+          size="xs"
+          text="Clear"
+          on={() => {
+            grid.clear();
+            p.selection.set(null);
+            p.paint();
+          }}
+        />
+        <Action size="xs" text="Transcript" on={() => transcript.set(true)} />
       </Scroll>
       <View
         testID="terminal-grid"
-        style={{ flex: 1, minHeight: 0, backgroundColor: '#0F191D', overflow: 'hidden' }}
+        style={{ flex: 1, minHeight: 0, backgroundColor: '#101217', overflow: 'hidden' }}
         onLayout={(e) => layout(e.bounds.size.width, e.bounds.size.height)}
         onWheel={(e) => {
           remainder -= e.deltaMode === 'lines' ? e.delta.y * 3 : e.delta.y / p.meta().cell[1];
@@ -247,11 +279,19 @@ export function TerminalPane(props: { studio: Studio; pane: Pane }) {
               position: 'absolute',
               bottom: 10,
               right: 10,
-              backgroundColor: colors().hover,
+              backgroundColor: colors().card,
+              borderWidth: 1,
+              borderColor: colors().lineStrong,
               borderRadius: 16,
+              boxShadow: colors().shadowSm,
             }}
           >
-            <Action id="terminal-live" text={'↓ Live (' + p.meta().scrollback + ' lines)'} on={live} />
+            <Action
+              size="xs"
+              id="terminal-live"
+              text={'↓ Live (' + p.meta().scrollback + ' lines)'}
+              on={live}
+            />
           </View>
         </If>
       </View>
@@ -259,10 +299,12 @@ export function TerminalPane(props: { studio: Studio; pane: Pane }) {
         <Sheet title="Visible terminal" close={() => transcript.set(false)}>
           <Scroll horizontal>
             <View selectable>
-              <Text style={{ color: colors().ink, fontFamily: 'monospace' }}>{contents()}</Text>
+              <Text style={{ color: colors().ink, fontFamily: 'monospace', fontSize: 12.5 }}>
+                {contents()}
+              </Text>
             </View>
           </Scroll>
-          <Action text="Font licenses" on={() => license.update((v) => !v)} />
+          <Action size="xs" text="Font licenses" on={() => license.update((v) => !v)} />
           <If when={license()}>
             <Text style={label}>{grid.fontLicense()}</Text>
           </If>
