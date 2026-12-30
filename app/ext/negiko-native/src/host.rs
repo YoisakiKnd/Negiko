@@ -35,6 +35,8 @@ pub struct EmbeddedNode {
     paired: Option<String>,
     tunnel: Option<JoinHandle<()>>,
     pairing: bool,
+    // Keep isolated profiles alive across listener replacement.
+    temporary: Option<tempfile::TempDir>,
 }
 impl EmbeddedNode {
     fn prepare(paths: ConfigPaths, cfg: NodeConfig) -> anyhow::Result<Self> {
@@ -70,6 +72,7 @@ impl EmbeddedNode {
             paired: None,
             tunnel: None,
             pairing: false,
+            temporary: None,
         })
     }
     fn runtime(&self) -> &Runtime {
@@ -92,13 +95,24 @@ impl EmbeddedNode {
         }
     }
     fn start(path: Option<String>) -> anyhow::Result<Self> {
-        let paths = ConfigPaths::resolve(
-            path.map(PathBuf::from)
+        let temporary = (path.as_deref() == Some(":temporary:"))
+            .then(tempfile::tempdir)
+            .transpose()?;
+        let paths = ConfigPaths::resolve(match &temporary {
+            Some(dir) => Some(dir.path().join("config")),
+            None => path
+                .map(PathBuf::from)
                 .or_else(|| std::env::var_os("NEGIKO_CONFIG_DIR").map(PathBuf::from)),
-        )?;
-        let cfg = paths.load_or_init()?;
+        })?;
+        let mut cfg = paths.load_or_init()?;
+        if let Some(dir) = &temporary {
+            let work = dir.path().join("workspace");
+            fs::create_dir(&work)?;
+            cfg.allowed_roots = vec![work];
+        }
         let creds = paths.credentials()?;
         let mut host = Self::prepare(paths, cfg)?;
+        host.temporary = temporary;
         host.connect(creds);
         Ok(host)
     }
@@ -130,6 +144,7 @@ impl EmbeddedNode {
             value(roots.into_iter().collect::<Array>()),
         )?;
         next.connect(creds);
+        next.temporary = self.temporary.take();
         *self = next;
         Ok(())
     }
@@ -138,6 +153,7 @@ impl EmbeddedNode {
 #[class]
 impl EmbeddedNode {
     /// Load a config directory, NEGIKO_CONFIG_DIR or the standard Negiko path.
+    /// :temporary: creates a disposable profile with its own empty workspace.
     pub fn new(config_dir: Option<String>) -> Result<Self, String> {
         Self::start(config_dir).map_err(error)
     }

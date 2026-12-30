@@ -86,8 +86,16 @@ WASM build excludes the embedded server, credentials and Node dependencies.
     cargo check --manifest-path ext/negiko-native/Cargo.toml --target wasm32-unknown-unknown
     cargo clippy --manifest-path ext/negiko-native/Cargo.toml --all-targets -- -D warnings
 
-App.test.tsx opens tests/Scenario.tsx with NSH's HTTP fixtures and a deterministic
-socket peer. It uses the production UI, transport pump and native protocol
+App.test.tsx opens App.tsx beside the production nsh.json with live networking.
+The temporaryNode host parameter gives the real EmbeddedNode a disposable profile
+and empty workspace, so even a bare nsh test never needs your Node configuration.
+The test waits for Online and verifies shell output via Studio. A Rust test also
+checks the manifest against NSH's first-window, application, clipboard and
+HTTP/WebSocket access rules. For interactive stdin steps, use
+`NEGIKO_CONFIG_DIR=$(mktemp -d) nsh test App.tsx` to isolate the normal entry.
+
+Other tests open tests/Scenario.tsx with NSH's HTTP fixtures and a deterministic
+socket peer. They use the production UI, transport pump and native protocol
 bindings. Rust tests exercise the actual loopback listener, persistence,
 terminal and wire round trips. The root negiko-hub full_stack test covers
 real pairing, relay, PTY snapshots, file operations and disconnection.

@@ -4,6 +4,43 @@ use nsh_core::prelude::Instance;
 use serde_json::{Value, json};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
+// Check the production manifest against NSH's own access rules, even on a
+// test host that doesn't need an OS window or a system clipboard.
+#[test]
+fn desktop_manifest_grants_the_first_window_and_client_io() {
+    use nsh_core::{
+        access::{Access, Capabilities},
+        desktop::{WindowAttributes, WindowKind},
+    };
+    let manifest: Value = serde_json::from_str(include_str!("../../../nsh.json")).unwrap();
+    let mut access = Access::all();
+    access.declared = Capabilities::from_json(&manifest["capabilities"]).unwrap();
+    assert!(!access.is_unrestricted());
+    access
+        .check_window(WindowKind::Normal, &WindowAttributes::default(), 0)
+        .unwrap();
+    assert!(access.allows_application());
+    assert!(access.allows_clipboard());
+    for host in ["127.0.0.1", "localhost", "[::1]"] {
+        assert!(
+            access.allows_websocket(&format!("ws://{host}:49152/ws")),
+            "{host}"
+        );
+    }
+    for origin in [
+        "http://192.168.1.20:8787",
+        "http://[::1]:8787",
+        "https://hub.example",
+    ] {
+        for method in ["GET", "POST", "PATCH", "DELETE"] {
+            assert!(access.allows_http(method, &format!("{origin}/api/v1/threads")));
+        }
+        let ws = origin.replacen("http", "ws", 1);
+        assert!(access.allows_websocket(&format!("{ws}/api/v1/ws?token=test")));
+    }
+    assert!(!access.allows_http("GET", "https://hub.example/api/v10/private"));
+}
+
 #[test]
 fn terminal_and_wire_bytes_round_trip() {
     let mut grid = TerminalBuffer::new(10, 48).unwrap();

@@ -85,6 +85,40 @@ async function signedIn() {
   return app;
 }
 
+// Open the actual entry beside nsh.json, not the fixture entry. The host
+// supplies only profile isolation; no native modules or sockets are replaced.
+test('Production App mounts, connects the embedded Node and runs a local PTY', async () => {
+  const app = await open('./App.tsx', {
+    network: 'live',
+    host: { params: { temporaryNode: true } },
+    width: 1120,
+    height: 900,
+  });
+  await app.waitFor('Online');
+  await app.press('Settings');
+  await app.press('Nodes');
+  await app.waitFor('Allow workspace');
+  await app.press('Close');
+  await app.press('Studio');
+  await app.press('+ Terminal');
+  const windows = process.platform === 'windows';
+  await app.type('shell', windows ? 'cmd.exe' : '/bin/sh');
+  await app.press('Open terminal');
+  await app.waitFor('terminal-grid');
+  // The literal marker is absent from the command echoed by the PTY.
+  await app.paste('terminal-input', {
+    text: windows
+      ? 'set NEGIKO_RESULT=42\recho NEGIKO_PTY_%NEGIKO_RESULT%\r'
+      : "printf 'NEGIKO_PTY_%s\\n' 42\r",
+  });
+  await app.press('Transcript');
+  await app.waitUntil(() => app.texts().join('\n').includes('NEGIKO_PTY_42'));
+  await app.press('Close');
+  await app.press('Close PTY');
+  await app.waitFor('Remove');
+  expect(app.texts().join(' ')).not.toContain('ERR_ACCESS_DENIED');
+});
+
 test('Bot landing and Studio navigation', async () => {
   const app = await open('./tests/Scenario.tsx', { width: 1100, height: 820 });
   expect(app.texts()).toContain('What shall we build?');

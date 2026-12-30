@@ -2,9 +2,11 @@
   "name": "Negiko",
   "id": "dev.negiko.app",
   "capabilities": {
+    "windows": true,
+    "application": true,
     "clipboard": true,
     "network": {
-      "hosts": ["127.0.0.1", "localhost"],
+      "hosts": ["127.0.0.1", "localhost", "::1", "[::1]"],
       "http": [{"host": "*", "schemes": ["https", "wss", "http", "ws"], "pathPrefix": "/api/v1"}]
     }
   },

@@ -1,5 +1,5 @@
 import { Studio } from './studio';
-import { signal, Storage, UrlScheme, batch } from 'nsh';
+import { signal, Storage, UrlScheme, batch, host } from 'nsh';
 import * as Native from 'negiko-native';
 import { Hub, Transport, hubOrigin, type Dial } from './Transport';
 import {
@@ -80,7 +80,7 @@ export class Workspace {
     this.studio = new Studio(this);
     if (native) {
       try {
-        this.host = new Native.EmbeddedNode();
+        this.host = new Native.EmbeddedNode(host.params.temporaryNode === true ? ':temporary:' : undefined);
       } catch (e) {
         this.startupError = e;
       }
