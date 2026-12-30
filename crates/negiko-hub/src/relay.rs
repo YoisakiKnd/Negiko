@@ -276,7 +276,7 @@ impl Relay {
         }
     }
     // Returns true when the caller must publish a fresh presence snapshot.
-    pub fn route_node(&mut self, peer: &Peer, nid: &str, f: ControlFrame) -> bool {
+    pub fn route_node(&mut self, peer: &Peer, nid: &str, mut f: ControlFrame) -> bool {
         let uid = &peer.uid;
         if f.target_node_id.as_deref().is_some_and(|n| n != nid) {
             return false;
@@ -343,6 +343,8 @@ impl Relay {
                 },
             );
         }
+        // Attribute replies and unsolicited events to the authenticated socket.
+        f.target_node_id = Some(nid.to_owned());
         self.broadcast(
             uid,
             Message::Text(

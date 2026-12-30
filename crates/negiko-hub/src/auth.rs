@@ -15,6 +15,7 @@ pub fn routes() -> Router<App> {
         .route("/auth/login", post(login))
         .route("/auth/me", get(me))
         .route("/auth/logout", post(logout))
+        .route("/admin/users", get(users))
         .route("/admin/users/{id}/quota", patch(quota))
 }
 
@@ -77,6 +78,14 @@ impl FromRequestParts<App> for Admin {
         }
         Ok(Self)
     }
+}
+
+async fn users(_: Admin, State(app): State<App>) -> Result<Json<Vec<User>>> {
+    let users =
+        sqlx::query_as("SELECT id, username, role, daily_token_quota FROM users ORDER BY username")
+            .fetch_all(&app.db)
+            .await?;
+    Ok(Json(users))
 }
 
 #[derive(Deserialize)]

@@ -6,12 +6,12 @@ use crate::{
     relay::{Peer, frame},
     threads,
 };
-use axum::http::StatusCode;
+use axum::{extract::ws::Message, http::StatusCode};
 use futures_util::StreamExt;
-use negiko_llm::{LlmRequest, TurnStream};
+use negiko_llm::{LlmError, LlmRequest, TurnStream};
 use negiko_protocol::{
-    CanonicalMessage, ContentBlock, ControlFrame, ControlOp, ProviderScope, TurnAggregator,
-    UnifiedEvent,
+    CanonicalMessage, ContentBlock, ControlFrame, ControlOp, ProviderProfile, ProviderScope,
+    TurnAggregator, UnifiedEvent,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -65,7 +65,7 @@ struct Turn {
 }
 
 impl Turn {
-    fn event(&self, event: UnifiedEvent) -> axum::extract::ws::Message {
+    fn event(&self, event: UnifiedEvent) -> Message {
         frame(
             &self.id,
             ControlOp::BotEvent {
@@ -116,8 +116,8 @@ pub fn start(app: &App, peer: &Peer, f: ControlFrame) {
         .await;
         hub.turns.active.lock().unwrap().remove(&key);
         match result {
-            Ok(Some(event)) => {
-                let _ = turn.peer.tx.send(turn.event(event)).await;
+            Ok(Some(message)) => {
+                let _ = turn.peer.tx.send(message).await;
             }
             Ok(None) => {} // cancelled
             Err(e) => turn.peer.error(&turn.id, e.1),
@@ -127,6 +127,53 @@ pub fn start(app: &App, peer: &Peer, f: ControlFrame) {
 
 const UPSTREAM: Error = Error(StatusCode::BAD_GATEWAY, "upstream_error");
 
+fn http_error(
+    provider: &ProviderProfile,
+    status: StatusCode,
+    code: Option<String>,
+    detail: String,
+) -> ControlOp {
+    let mut diagnostic = String::new();
+    // Treat the code as untrusted too: only expose short identifiers, not
+    // another free-form response body disguised as a shared provider code.
+    if let Some(code) = code.filter(|c| {
+        (1..=96).contains(&c.len())
+            && c.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b))
+    }) {
+        diagnostic.push_str(&format!(" ({code})"));
+    }
+    if provider.scope == ProviderScope::UserPersonal && !detail.trim().is_empty() {
+        diagnostic.push_str(": ");
+        diagnostic.push_str(detail.trim());
+    }
+    // Scrub before truncation so the length limit cannot expose a key prefix.
+    // Use a one-byte marker that cannot occur in an HTTP header: subsequent
+    // replacements must not expand previously redacted strings.
+    for secret in provider
+        .api_key
+        .iter()
+        .chain(provider.extra_headers.values())
+    {
+        if !secret.is_empty() && diagnostic.contains(secret) {
+            diagnostic = diagnostic.replace(secret, "\0");
+        }
+    }
+    let message = format!(
+        "upstream HTTP {}{}",
+        status.as_u16(),
+        diagnostic.replace('\0', "[redacted]")
+    );
+    ControlOp::Error {
+        code: UPSTREAM.1.into(),
+        message: message
+            .replace(char::is_control, " ")
+            .chars()
+            .take(512)
+            .collect(),
+    }
+}
+
 async fn run(
     app: &App,
     turn: &Turn,
@@ -135,7 +182,7 @@ async fn run(
     messages: Vec<CanonicalMessage>,
     mut limit: Option<u32>,
     parse_think_tags: bool,
-) -> Result<Option<UnifiedEvent>> {
+) -> Result<Option<Message>> {
     let uid = &turn.peer.uid;
     let provider = providers::resolve(app, uid, provider_id).await?;
     if messages.is_empty()
@@ -171,7 +218,8 @@ async fn run(
     } else {
         None
     };
-    let mut thread = threads::load(app, uid, turn.thread, Some("New thread")).await?;
+    let title = threads::initial_title(&messages);
+    let mut thread = threads::load(app, uid, turn.thread, Some(&title)).await?;
     let from = thread.messages.len();
     // Accept either an incremental prompt or a client replaying the history.
     // Existing UUIDs always refer to the server's canonical copy.
@@ -189,7 +237,14 @@ async fn run(
     let stream = tokio::select! {
         biased;
         _ = turn.stop.cancelled() => return Ok(None),
-        response = app.llm.stream_turn(&provider, key, &request) => response.map_err(|_| UPSTREAM)?,
+        response = app.llm.stream_turn(&provider, key, &request) => match response {
+            Ok(stream) => stream,
+            Err(LlmError::Status { status, code, message }) => {
+                let error = http_error(&provider, status, code, message);
+                return Ok(Some(frame(&turn.id, error)));
+            }
+            Err(_) => return Err(UPSTREAM),
+        },
     };
     let mut estimate = estimate_tokens(&thread.messages);
     let result = stream_events(turn, stream, model, &mut estimate).await;
@@ -224,7 +279,7 @@ async fn run(
             return Err(MISSING);
         }
         // Completion is the client's read-after-write barrier.
-        return Ok(Some(event));
+        return Ok(Some(turn.event(event)));
     }
     tx.commit().await?;
     result.map(|_| None)

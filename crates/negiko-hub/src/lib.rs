@@ -22,7 +22,7 @@ use tokio::{
     task::JoinHandle,
 };
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
-use tower_http::services::ServeDir;
+use tower_http::services::{ServeDir, ServeFile};
 
 type App = Arc<Hub>;
 struct Hub {
@@ -90,10 +90,12 @@ pub async fn start_hub_server(config: HubConfig) -> Result<(SocketAddr, Shutdown
         .merge(providers::routes())
         .merge(threads::routes())
         .merge(pairing::routes())
-        .merge(bridge_hub::routes());
+        .merge(bridge_hub::routes())
+        .fallback(|| async { axum::http::StatusCode::NOT_FOUND });
     let mut router = Router::new().nest("/api/v1", api).with_state(app.clone());
     if let Some(dir) = config.static_dir {
-        router = router.fallback_service(ServeDir::new(dir));
+        let index = ServeFile::new(dir.join("index.html"));
+        router = router.fallback_service(ServeDir::new(dir).not_found_service(index));
     }
     let listener = TcpListener::bind(config.bind_addr).await?;
     let addr = listener.local_addr()?;

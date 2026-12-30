@@ -5,7 +5,7 @@ use axum::{
     http::StatusCode,
     routing::get,
 };
-use negiko_protocol::{CanonicalMessage, CanonicalThread};
+use negiko_protocol::{CanonicalMessage, CanonicalThread, ContentBlock, Role};
 use serde::{Deserialize, Serialize};
 use sqlx::{Row, Sqlite, Transaction, types::Json as DbJson};
 use uuid::Uuid;
@@ -13,7 +13,7 @@ use uuid::Uuid;
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/threads", get(list).post(create))
-        .route("/threads/{id}", get(read).delete(remove))
+        .route("/threads/{id}", get(read).patch(rename).delete(remove))
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -31,6 +31,22 @@ struct NewThread {
     title: Option<String>,
     active_provider_id: Option<String>,
     active_model: Option<String>,
+}
+
+pub fn initial_title(messages: &[CanonicalMessage]) -> String {
+    messages
+        .iter()
+        .filter(|m| m.role == Role::User)
+        .flat_map(|m| &m.blocks)
+        .find_map(|block| match block {
+            ContentBlock::Text { text } => text.trim().lines().next(),
+            _ => None,
+        })
+        .unwrap_or("New thread")
+        .trim()
+        .chars()
+        .take(48)
+        .collect()
 }
 
 async fn list(State(app): State<App>, s: Session) -> Result<Json<Vec<Summary>>> {
@@ -76,6 +92,34 @@ async fn read(
     Path(id): Path<Uuid>,
 ) -> Result<Json<CanonicalThread>> {
     Ok(Json(load(&app, &s.user.id, id, None).await?))
+}
+
+#[derive(Deserialize)]
+struct Rename {
+    title: String,
+}
+
+async fn rename(
+    State(app): State<App>,
+    s: Session,
+    Path(id): Path<Uuid>,
+    Json(input): Json<Rename>,
+) -> Result<Json<Summary>> {
+    let title = input.title.trim();
+    if title.is_empty() || title.chars().count() > 200 {
+        return Err(INVALID);
+    }
+    let thread = sqlx::query_as(
+        "UPDATE threads SET title=?, updated_at=? WHERE id=? AND owner_user_id=?
+         RETURNING id, title, active_provider_id, active_model, updated_at",
+    )
+    .bind(title)
+    .bind(now())
+    .bind(id.to_string())
+    .bind(s.user.id)
+    .fetch_one(&app.db)
+    .await?;
+    Ok(Json(thread))
 }
 
 async fn remove(State(app): State<App>, s: Session, Path(id): Path<Uuid>) -> Result<StatusCode> {

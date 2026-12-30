@@ -1,10 +1,10 @@
 use sqlx::{
     SqlitePool,
-    sqlite::{SqliteConnectOptions, SqlitePoolOptions},
+    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
 };
 use std::{
     str::FromStr,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 pub fn now() -> i64 {
@@ -17,6 +17,8 @@ pub fn now() -> i64 {
 pub async fn connect(url: &str) -> anyhow::Result<SqlitePool> {
     let opts = SqliteConnectOptions::from_str(url)?
         .create_if_missing(true)
+        .journal_mode(SqliteJournalMode::Wal)
+        .busy_timeout(Duration::from_secs(5))
         .foreign_keys(true);
     // Serialize short SQLite transactions; also keeps sqlite::memory: a single DB.
     let pool = SqlitePoolOptions::new()
@@ -29,4 +31,25 @@ pub async fn connect(url: &str) -> anyhow::Result<SqlitePool> {
         .execute(&pool)
         .await?;
     Ok(pool)
+}
+
+#[cfg(test)]
+mod tests {
+    #[tokio::test]
+    async fn file_connections_use_wal_and_wait_for_busy_writers() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!("sqlite://{}", dir.path().join("hub.db").display());
+        let db = super::connect(&url).await.unwrap();
+        let mode: String = sqlx::query_scalar("PRAGMA journal_mode")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        let timeout_ms: i64 = sqlx::query_scalar("PRAGMA busy_timeout")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(mode, "wal");
+        assert_eq!(timeout_ms, 5000);
+        db.close().await;
+    }
 }

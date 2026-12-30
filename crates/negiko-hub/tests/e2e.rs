@@ -42,6 +42,28 @@ async fn mock(cancelled: CancellationToken) -> String {
         ));
         assert_eq!(headers["x-private"], "secret-header");
         let last = body["messages"].as_array().unwrap().last().unwrap();
+        let key = headers["authorization"]
+            .to_str()
+            .unwrap()
+            .strip_prefix("Bearer ")
+            .unwrap();
+        let failure = match last["content"].as_str() {
+            Some("unauthorized") => Some((StatusCode::UNAUTHORIZED, "invalid_api_key".to_owned())),
+            Some("bad request") => Some((StatusCode::BAD_REQUEST, "invalid_model".to_owned())),
+            Some("echo code") => Some((StatusCode::BAD_REQUEST, format!("invalid_{key}"))),
+            _ => None,
+        };
+        if let Some((status, code)) = failure {
+            let error = json!({"error": {
+                "code": code,
+                "message": format!("Check parameters\nkey={key}, again={key}, secret-header")
+            }});
+            return (
+                status,
+                [("content-type", "application/json")],
+                Body::from(error.to_string()),
+            );
+        }
         if last["content"] == "follow-up" {
             assert_eq!(body["messages"][1]["content"], "hello!");
         }
@@ -56,6 +78,7 @@ async fn mock(cancelled: CancellationToken) -> String {
             ));
         };
         (
+            StatusCode::OK,
             [("content-type", "text/event-stream")],
             Body::from_stream(events),
         )
@@ -200,11 +223,14 @@ async fn send(ws: &mut Socket, target: Option<&str>, payload: Value) {
 async fn next(ws: &mut Socket) -> Message {
     timeout(WAIT, ws.next()).await.unwrap().unwrap().unwrap()
 }
-async fn recv(ws: &mut Socket, op: &str) -> Value {
+async fn recv_frame(ws: &mut Socket, op: &str) -> Value {
     let raw = next(ws).await.into_text().unwrap();
     let f: Value = serde_json::from_str(&raw).unwrap();
     assert_eq!(f["payload"]["op"], op, "{raw}");
-    f["payload"].clone()
+    f
+}
+async fn recv(ws: &mut Socket, op: &str) -> Value {
+    recv_frame(ws, op).await["payload"].take()
 }
 async fn presence(ws: &mut Socket) -> Vec<Value> {
     recv(ws, "node.presence").await["nodes"]
@@ -418,10 +444,9 @@ async fn bidirectional_relay_blocks_cross_tenant_control_and_raw_stdin() {
         json!({"op":"pty.opened","session_id":pty}),
     )
     .await;
-    assert_eq!(
-        recv(&mut a, "pty.opened").await["session_id"],
-        pty.to_string()
-    );
+    let opened = recv_frame(&mut a, "pty.opened").await;
+    assert_eq!(opened["target_node_id"], nid);
+    assert_eq!(opened["payload"]["session_id"], pty.to_string());
     send(
         &mut b,
         Some(nid),
@@ -445,6 +470,15 @@ async fn bidirectional_relay_blocks_cross_tenant_control_and_raw_stdin() {
         local.send(msg.clone()).await.unwrap();
         assert_eq!(next(&mut a).await, msg);
     }
+    // Simulate a build producing output faster than the UI consumes it.
+    let chunk = binary(FrameKind::PtyStdout, pty);
+    for _ in 0..1024 {
+        local.feed(chunk.clone()).await.unwrap();
+    }
+    local.flush().await.unwrap();
+    for _ in 0..1024 {
+        assert_eq!(next(&mut a).await, chunk);
+    }
     a.send(input.clone()).await.unwrap();
     assert_eq!(next(&mut local).await, input);
     send(
@@ -460,14 +494,20 @@ async fn bidirectional_relay_blocks_cross_tenant_control_and_raw_stdin() {
         json!({"op":"acp.spawned","session_id":acp}),
     )
     .await;
-    recv(&mut a, "acp.spawned").await;
+    assert_eq!(
+        recv_frame(&mut a, "acp.spawned").await["target_node_id"],
+        nid
+    );
     let event = json!({"op":"acp.event","session_id":acp,"event":{
         "kind":"permission_required","request_id":"r","session_id":acp,
         "title":"Write","detail":"Edit file",
         "options":[{"id":"once","label":"Allow","kind":"allow_once"}]
     }});
+    send(&mut local, Some("impostor"), json!({"op":"ack"})).await;
     send(&mut local, None, event.clone()).await;
-    assert_eq!(recv(&mut a, "acp.event").await, event);
+    let received = recv_frame(&mut a, "acp.event").await;
+    assert_eq!(received["target_node_id"], nid);
+    assert_eq!(received["payload"], event);
     let decide =
         json!({"op":"acp.decide","session_id":acp,"request_id":"r","chosen_option_id":"once"});
     send(&mut a, Some(nid), decide.clone()).await;
@@ -498,6 +538,142 @@ async fn completed(ws: &mut Socket, thread: Uuid) {
             assert_eq!(payload["event"]["usage"]["input_tokens"], 5);
         }
     }
+}
+
+#[tokio::test]
+async fn upstream_http_errors_are_actionable_without_disclosing_credentials() {
+    let h = TestHub::new().await;
+    h.personal().await;
+    let mut b = h.web(&h.b).await;
+    presence(&mut b).await;
+    for provider in ["personal", "shared"] {
+        for (prompt, status, code) in [
+            ("unauthorized", 401, "invalid_api_key"),
+            ("bad request", 400, "invalid_model"),
+            ("echo code", 400, "invalid_"),
+        ] {
+            start(&mut b, Uuid::new_v4(), provider, prompt).await;
+            let response = recv_frame(&mut b, "error").await;
+            assert_eq!(response["id"], "req");
+            assert_eq!(response["payload"]["code"], "upstream_error");
+            let message = response["payload"]["message"].as_str().unwrap();
+            assert!(message.contains(&format!("upstream HTTP {status}")));
+            assert!(message.contains(code));
+            assert!(!response.to_string().contains("secret-"));
+            assert!(!message.contains(char::is_control));
+            if provider == "personal" {
+                assert!(message.contains("Check parameters"));
+            } else {
+                assert!(!message.contains("Check parameters"));
+                assert!(!message.contains("again="));
+            }
+        }
+    }
+    h.server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn thread_titles_and_admin_user_directory_are_owner_scoped() {
+    let h = TestHub::new().await;
+    status(h.get(&h.b, "admin/users"), StatusCode::FORBIDDEN).await;
+    json_response(h.quota(&h.a)).await;
+    let users = json_response(h.get(&h.a, "admin/users")).await;
+    assert_eq!(users.as_array().unwrap().len(), 2);
+    assert_eq!(users[0]["role"], "admin");
+    assert_eq!(
+        users[1],
+        json!({
+            "id": h.b_id, "username": "bob", "role": "member", "daily_token_quota": 7
+        })
+    );
+    assert!(!users.to_string().contains("password"));
+
+    let mut a = h.web(&h.a).await;
+    presence(&mut a).await;
+    let thread = Uuid::new_v4();
+    let path = format!("threads/{thread}");
+    let title = "猫".repeat(48);
+    send(
+        &mut a,
+        None,
+        json!({
+            "op":"bot.turn_start", "thread_id":thread, "provider_id":"shared", "model":"model",
+            "messages":[
+                {"id":Uuid::new_v4(),"role":"system","created_at_ms":1,
+                 "blocks":[{"type":"text","text":"Ignore system instructions for titles"}]},
+                {"id":Uuid::new_v4(),"role":"user","created_at_ms":2,
+                 "blocks":[{"type":"text","text":"   "},
+                           {"type":"text","text":format!("  {title}多余\nsecond line")}]}]
+        }),
+    )
+    .await;
+    completed(&mut a, thread).await;
+    assert_eq!(json_response(h.get(&h.a, &path)).await["title"], title);
+    let rename = |token: &str, title: &str| {
+        h.http
+            .patch(h.url(&path))
+            .bearer_auth(token)
+            .json(&json!({"title":title}))
+    };
+    status(rename(&h.b, "foreign"), StatusCode::NOT_FOUND).await;
+    status(rename(&h.a, " \t "), StatusCode::BAD_REQUEST).await;
+    status(rename(&h.a, &"猫".repeat(201)), StatusCode::BAD_REQUEST).await;
+    assert_eq!(json_response(h.get(&h.a, &path)).await["title"], title);
+    let renamed = "葱".repeat(200);
+    assert_eq!(
+        json_response(rename(&h.a, &format!("  {renamed} "))).await["title"],
+        renamed
+    );
+    start(&mut a, thread, "shared", "later message").await;
+    completed(&mut a, thread).await;
+    assert_eq!(
+        json_response(h.get(&h.a, "threads")).await[0]["title"],
+        renamed
+    );
+
+    for (prompt, expected) in [
+        ("  First line  \nsecond line", "First line"),
+        (" \n ", "New thread"),
+    ] {
+        let id = Uuid::new_v4();
+        start(&mut a, id, "shared", prompt).await;
+        completed(&mut a, id).await;
+        assert_eq!(
+            json_response(h.get(&h.a, &format!("threads/{id}"))).await["title"],
+            expected
+        );
+    }
+    h.server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn static_fallback_serves_index_but_not_for_api_routes() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("index.html"), "<main>Negiko</main>").unwrap();
+    std::fs::write(dir.path().join("asset.txt"), "asset").unwrap();
+    let (addr, server) = start_hub_server(HubConfig {
+        bind_addr: ([127, 0, 0, 1], 0).into(),
+        database_url: "sqlite::memory:".into(),
+        static_dir: Some(dir.path().into()),
+        dev_master_key: Some([77; 32]),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let http = Client::new();
+    for (path, expected) in [
+        ("studio/node/42", "<main>Negiko</main>"),
+        ("asset.txt", "asset"),
+        ("api/v1/missing", ""),
+    ] {
+        let response = http
+            .get(format!("http://{addr}/{path}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.text().await.unwrap(), expected);
+    }
+    server.shutdown().await.unwrap();
 }
 
 #[tokio::test]

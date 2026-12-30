@@ -32,6 +32,13 @@ struct Token {
     token: Option<String>,
 }
 
+fn bounded(upgrade: WebSocketUpgrade) -> WebSocketUpgrade {
+    const MAX_BYTES: usize = 4 * 1024 * 1024;
+    upgrade
+        .max_message_size(MAX_BYTES)
+        .max_frame_size(MAX_BYTES)
+}
+
 async fn web(
     State(app): State<App>,
     headers: HeaderMap,
@@ -41,7 +48,7 @@ async fn web(
     let hash = auth::token_hash(&headers, query.token.as_deref())?;
     let session = auth::authenticate(&app, hash).await?;
     let tasks = app.tasks.clone();
-    Ok(upgrade.on_upgrade(move |socket| {
+    Ok(bounded(upgrade).on_upgrade(move |socket| {
         tasks.track_future(serve(app, socket, session.user.id, session.hash, None))
     }))
 }
@@ -60,7 +67,7 @@ async fn node(
             .await?
             .ok_or(UNAUTHORIZED)?;
     let tasks = app.tasks.clone();
-    Ok(upgrade
+    Ok(bounded(upgrade)
         .on_upgrade(move |socket| tasks.track_future(serve(app, socket, uid, hash, Some(nid)))))
 }
 
@@ -148,7 +155,8 @@ async fn attach(
 }
 
 async fn serve(app: App, mut socket: WebSocket, uid: String, hash: String, node: Option<String>) {
-    let (tx, mut rx) = mpsc::channel(256);
+    // Absorb short PTY bursts without unbounded buffering for stalled peers.
+    let (tx, mut rx) = mpsc::channel(4096);
     let peer = Peer {
         id: Uuid::new_v4(),
         uid,
