@@ -1,0 +1,356 @@
+//! All route mutations and sends are serialized. Never await a socket while
+//! holding the registry: slow clients are disconnected rather than losing bytes.
+use crate::error::Result;
+use axum::extract::ws::Message;
+use negiko_protocol::{
+    BinaryFrame, ControlFrame,
+    ControlOp::{self, *},
+    FrameKind, NodeSummary,
+};
+use sqlx::SqlitePool;
+use std::collections::HashMap;
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+#[derive(Clone)]
+pub struct Peer {
+    pub id: Uuid,
+    pub uid: String,
+    pub stop: CancellationToken,
+    pub tx: mpsc::Sender<Message>,
+}
+
+pub fn frame(id: &str, payload: ControlOp) -> Message {
+    let frame = ControlFrame {
+        id: id.into(),
+        target_node_id: None,
+        payload,
+    };
+    Message::Text(
+        serde_json::to_string(&frame)
+            .expect("typed control frame")
+            .into(),
+    )
+}
+
+impl Peer {
+    pub fn send(&self, message: Message) {
+        if self.tx.try_send(message).is_err() {
+            self.stop.cancel();
+        }
+    }
+
+    pub fn error(&self, id: &str, code: &str) {
+        self.send(frame(
+            id,
+            Error {
+                code: code.into(),
+                message: code.replace('_', " "),
+            },
+        ));
+    }
+}
+
+struct Node {
+    peer: Peer,
+    summary: NodeSummary,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Acp,
+    Pty,
+    Recipe,
+}
+struct Route {
+    owner: String,
+    node: String,
+    kind: Kind,
+}
+
+#[derive(Default)]
+pub struct Relay {
+    clients: HashMap<Uuid, (Peer, String)>,
+    nodes: HashMap<String, Node>,
+    routes: HashMap<Uuid, Route>,
+}
+
+impl Relay {
+    pub fn attach_client(&mut self, peer: Peer, hash: String) {
+        self.clients.insert(peer.id, (peer, hash));
+    }
+
+    pub fn remove_client(&mut self, id: Uuid) {
+        self.clients.remove(&id);
+    }
+
+    pub fn revoke(&self, hash: &str) {
+        for (peer, session) in self.clients.values() {
+            if session == hash {
+                peer.stop.cancel();
+            }
+        }
+    }
+
+    fn broadcast(&self, uid: &str, message: Message) {
+        for (peer, _) in self.clients.values() {
+            if peer.uid == uid {
+                peer.send(message.clone());
+            }
+        }
+    }
+
+    pub fn attach(&mut self, peer: Peer, summary: NodeSummary) {
+        if let Some(old) = self
+            .nodes
+            .insert(summary.node_id.clone(), Node { peer, summary })
+        {
+            old.peer.stop.cancel();
+        }
+    }
+
+    pub fn current(&self, nid: &str, peer: &Peer) -> bool {
+        self.nodes.get(nid).is_some_and(|n| n.peer.id == peer.id)
+    }
+    // Keep session bindings across transient reconnects. Only the same
+    // authenticated node can resume them (e.g. to serve a PTY snapshot).
+    pub fn disconnect(&mut self, nid: &str) {
+        if let Some(n) = self.nodes.remove(nid) {
+            n.peer.stop.cancel();
+        }
+    }
+
+    pub fn detach(&mut self, nid: &str) {
+        self.disconnect(nid);
+        self.routes.retain(|_, r| r.node != nid);
+    }
+
+    pub async fn summaries(&self, db: &SqlitePool, uid: &str) -> Result<Vec<NodeSummary>> {
+        let rows = sqlx::query_as::<_, (String, String, String)>(
+            "SELECT node_id, display_name, coalesce(os_info,'')
+             FROM paired_nodes
+             WHERE owner_user_id=?
+             ORDER BY node_id",
+        )
+        .bind(uid)
+        .fetch_all(db)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(node_id, display_name, os_info)| {
+                if let Some(node) = self.nodes.get(&node_id) {
+                    return node.summary.clone();
+                }
+                NodeSummary {
+                    node_id,
+                    display_name,
+                    os_info,
+                    online: false,
+                    security_mode: Default::default(),
+                    agents: vec![],
+                    recipes: vec![],
+                    allowed_roots: vec![],
+                }
+            })
+            .collect())
+    }
+
+    pub async fn presence(&self, db: &SqlitePool, uid: &str) -> Result<()> {
+        let nodes = self.summaries(db, uid).await?;
+        self.broadcast(uid, frame("", NodePresence { nodes }));
+        Ok(())
+    }
+
+    fn owns(&self, session: &Uuid, uid: &str, nid: &str, kind: Kind) -> bool {
+        self.routes
+            .get(session)
+            .is_some_and(|r| r.owner == uid && r.node == nid && r.kind == kind)
+    }
+
+    pub async fn route_web(&self, db: &SqlitePool, peer: &Peer, f: &ControlFrame) -> Result<()> {
+        if peer.stop.is_cancelled() {
+            return Ok(());
+        }
+        // Check the authenticated endpoint first, even for unsupported ops.
+        if let Some(nid) = &f.target_node_id {
+            match self.nodes.get(nid) {
+                Some(node) if node.peer.uid != peer.uid => {
+                    peer.error(&f.id, "forbidden_node");
+                    return Ok(());
+                }
+                None => {
+                    let owned = sqlx::query(
+                        "SELECT 1 FROM paired_nodes WHERE node_id=? AND owner_user_id=?",
+                    )
+                    .bind(nid)
+                    .bind(&peer.uid)
+                    .fetch_optional(db)
+                    .await?
+                    .is_some();
+                    peer.error(
+                        &f.id,
+                        if owned {
+                            "node_offline"
+                        } else {
+                            "forbidden_node"
+                        },
+                    );
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
+        self.forward(peer, f);
+        Ok(())
+    }
+
+    fn forward(&self, peer: &Peer, f: &ControlFrame) {
+        let id = &f.id;
+        let target = f.target_node_id.as_deref();
+        let session = match &f.payload {
+            AcpDecide { session_id, .. }
+            | AcpPrompt { session_id, .. }
+            | AcpCancel { session_id } => Some((session_id, Kind::Acp)),
+            PtyResize { session_id, .. }
+            | PtyClose { session_id }
+            | PtySnapshotRequest { session_id } => Some((session_id, Kind::Pty)),
+            AcpSpawn { .. }
+            | PtyOpen { .. }
+            | LocalOpenApp { .. }
+            | LocalFsTree { .. }
+            | LocalFsRead { .. }
+            | LocalGitStatus { .. }
+            | LocalRunRecipe { .. } => None,
+            _ => return peer.error(id, "unsupported_op"),
+        };
+        let nid = if let Some((sid, kind)) = session {
+            let Some(route) = self.routes.get(sid).filter(|r| {
+                r.owner == peer.uid && r.kind == kind && target.is_none_or(|n| n == r.node)
+            }) else {
+                return peer.error(id, "forbidden_session");
+            };
+            &route.node
+        } else if let Some(nid) = target {
+            nid
+        } else {
+            return peer.error(id, "missing_node");
+        };
+        if let Some(node) = self.nodes.get(nid).filter(|n| n.peer.uid == peer.uid) {
+            node.peer.send(Message::Text(
+                serde_json::to_string(f)
+                    .expect("typed control frame")
+                    .into(),
+            ));
+        } else {
+            peer.error(id, "node_offline");
+        }
+    }
+
+    pub fn stdin(&self, peer: &Peer, bytes: axum::body::Bytes) {
+        if let Ok(binary) = BinaryFrame::decode(&bytes)
+            && binary.kind == FrameKind::PtyStdin
+            && let Some(route) = self
+                .routes
+                .get(&binary.session_id)
+                .filter(|r| r.owner == peer.uid && r.kind == Kind::Pty)
+            && let Some(node) = self
+                .nodes
+                .get(&route.node)
+                .filter(|n| n.peer.uid == peer.uid)
+        {
+            return node.peer.send(Message::Binary(bytes));
+        }
+        peer.error("", "forbidden_session");
+    }
+
+    pub fn stdout(&self, peer: &Peer, nid: &str, bytes: axum::body::Bytes) {
+        if let Ok(binary) = BinaryFrame::decode(&bytes)
+            && matches!(
+                binary.kind,
+                FrameKind::PtyStdout | FrameKind::ScreenSnapshot
+            )
+            && self.owns(&binary.session_id, &peer.uid, nid, Kind::Pty)
+        {
+            self.broadcast(&peer.uid, Message::Binary(bytes));
+        }
+    }
+    // Returns true when the caller must publish a fresh presence snapshot.
+    pub fn route_node(&mut self, peer: &Peer, nid: &str, f: ControlFrame) -> bool {
+        let uid = &peer.uid;
+        if f.target_node_id.as_deref().is_some_and(|n| n != nid) {
+            return false;
+        }
+        let mut opened = vec![];
+        match &f.payload {
+            NodePolicy { security_mode } => {
+                if let Some(node) = self.nodes.get_mut(nid) {
+                    node.summary.security_mode = *security_mode;
+                }
+                return true;
+            }
+            NodePing { timestamp_ms } => {
+                peer.send(frame(
+                    &f.id,
+                    NodePong {
+                        timestamp_ms: *timestamp_ms,
+                    },
+                ));
+                return false;
+            }
+            AcpSpawned { session_id } => opened.push((*session_id, Kind::Acp)),
+            PtyOpened { session_id } => opened.push((*session_id, Kind::Pty)),
+            LocalRecipeStarted {
+                run_id,
+                pty_session_id,
+            } => {
+                opened.push((*run_id, Kind::Recipe));
+                if let Some(sid) = pty_session_id {
+                    opened.push((*sid, Kind::Pty));
+                }
+            }
+            AcpEvent { session_id, .. } if self.owns(session_id, uid, nid, Kind::Acp) => {}
+            AcpClosed { session_id, .. } if self.owns(session_id, uid, nid, Kind::Acp) => {
+                self.routes.remove(session_id);
+            }
+            PtyClosed { session_id, .. } if self.owns(session_id, uid, nid, Kind::Pty) => {
+                self.routes.remove(session_id);
+            }
+            LocalRecipeFinished { run_id, .. } if self.owns(run_id, uid, nid, Kind::Recipe) => {
+                self.routes.remove(run_id);
+            }
+            Ack
+            | Error { .. }
+            | LocalFsEntries { .. }
+            | LocalFsContent { .. }
+            | LocalGitState { .. } => {}
+            _ => return false,
+        }
+        // Never let an untrusted node replace a different session's route.
+        if opened
+            .iter()
+            .any(|(id, kind)| self.routes.contains_key(id) && !self.owns(id, uid, nid, *kind))
+        {
+            return false;
+        }
+        for (id, kind) in opened {
+            self.routes.insert(
+                id,
+                Route {
+                    owner: uid.clone(),
+                    node: nid.into(),
+                    kind,
+                },
+            );
+        }
+        self.broadcast(
+            uid,
+            Message::Text(
+                serde_json::to_string(&f)
+                    .expect("typed control frame")
+                    .into(),
+            ),
+        );
+        false
+    }
+}

@@ -1,0 +1,670 @@
+use axum::{Json, Router, body::Body, http::HeaderMap, routing::post};
+use futures_util::{SinkExt, StreamExt};
+use negiko_hub::{HubConfig, ShutdownHandle, start_hub_server};
+use negiko_protocol::{BinaryFrame, CanonicalThread, ContentBlock, FrameKind, Role};
+use reqwest::{Client, RequestBuilder, StatusCode};
+use serde_json::{Value, json};
+use sqlx::SqlitePool;
+use std::{net::SocketAddr, time::Duration};
+use tempfile::TempDir;
+use tokio::{net::TcpStream, time::timeout};
+use tokio_tungstenite::{
+    MaybeTlsStream, WebSocketStream, connect_async,
+    tungstenite::{Message, client::IntoClientRequest},
+};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+const WAIT: Duration = Duration::from_secs(5);
+
+struct TestHub {
+    addr: SocketAddr,
+    upstream: String,
+    cancelled: CancellationToken,
+    server: ShutdownHandle,
+    db: SqlitePool,
+    http: Client,
+    a: String,
+    b: String,
+    b_id: String,
+    _dir: TempDir,
+}
+
+async fn mock(cancelled: CancellationToken) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handler = move |headers: HeaderMap, Json(body): Json<Value>| async move {
+        // Verify both decrypted credentials made it to the actual upstream.
+        assert!(matches!(
+            headers["authorization"].to_str().unwrap(),
+            "Bearer secret-shared" | "Bearer secret-personal"
+        ));
+        assert_eq!(headers["x-private"], "secret-header");
+        let last = body["messages"].as_array().unwrap().last().unwrap();
+        if last["content"] == "follow-up" {
+            assert_eq!(body["messages"][1]["content"], "hello!");
+        }
+        let slow = last["content"] == "slow";
+        let events = async_stream::stream! {
+            let _guard = slow.then(|| cancelled.drop_guard());
+            yield Ok::<_,std::io::Error>("data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\n");
+            if slow { std::future::pending::<()>().await; }
+            yield Ok(concat!(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"!\"}}],",
+                "\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":3}}\n\ndata: [DONE]\n\n"
+            ));
+        };
+        (
+            [("content-type", "text/event-stream")],
+            Body::from_stream(events),
+        )
+    };
+    let app = Router::new().route("/v1/chat/completions", post(handler));
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{addr}/v1")
+}
+
+async fn json_response(req: RequestBuilder) -> Value {
+    let res = req.send().await.unwrap();
+    let status = res.status();
+    let content = res.text().await.unwrap();
+    assert!(status.is_success(), "{status} {content}");
+    serde_json::from_str(&content).unwrap()
+}
+async fn status(req: RequestBuilder, expected: StatusCode) {
+    let res = req.send().await.unwrap();
+    assert_eq!(res.status(), expected, "{}", res.text().await.unwrap());
+}
+fn credentials(name: &str) -> Value {
+    json!({"username":name,"password":"my-test-password"})
+}
+impl TestHub {
+    async fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let cancelled = CancellationToken::new();
+        let upstream = mock(cancelled.clone()).await;
+        let database_url = format!("sqlite://{}?mode=rwc", dir.path().join("hub.db").display());
+        let mut config: HubConfig = toml::from_str(&format!(
+            r#"
+            bind_addr="127.0.0.1:0"
+            database_url="{database_url}"
+            [[shared_providers]]
+            id="shared"
+            name="Test"
+            api_key="secret-shared"
+            base_url="{upstream}"
+            protocol="openai_completions"
+            extra_headers={{x-private="secret-header"}}
+            models=["model"]
+        "#
+        ))
+        .unwrap();
+        config.dev_master_key = Some([57; 32]);
+        let (addr, server) = start_hub_server(config).await.unwrap();
+        let db = SqlitePool::connect(&database_url).await.unwrap();
+        let http = Client::new();
+        let register = |name: &str| {
+            json_response(
+                http.post(format!("http://{addr}/api/v1/auth/register"))
+                    .json(&credentials(name)),
+            )
+        };
+        let a = register("alice").await;
+        let b = register("bob").await;
+        assert_eq!(a["user"]["role"], "admin");
+        assert_eq!(b["user"]["role"], "member");
+        Self {
+            addr,
+            server,
+            db,
+            http,
+            upstream,
+            cancelled,
+            a: a["token"].as_str().unwrap().into(),
+            b: b["token"].as_str().unwrap().into(),
+            b_id: b["user"]["id"].as_str().unwrap().into(),
+            _dir: dir,
+        }
+    }
+    fn url(&self, path: &str) -> String {
+        format!("http://{}/api/v1/{path}", self.addr)
+    }
+    fn get(&self, user: &str, path: &str) -> RequestBuilder {
+        self.http.get(self.url(path)).bearer_auth(user)
+    }
+    fn post(&self, user: &str, path: &str) -> RequestBuilder {
+        self.http.post(self.url(path)).bearer_auth(user)
+    }
+    fn delete(&self, user: &str, path: &str) -> RequestBuilder {
+        self.http.delete(self.url(path)).bearer_auth(user)
+    }
+    fn quota(&self, user: &str) -> RequestBuilder {
+        self.http
+            .patch(self.url(&format!("admin/users/{}/quota", self.b_id)))
+            .bearer_auth(user)
+            .json(&json!({"daily_token_quota":7}))
+    }
+    fn provider(&self, id: &str) -> Value {
+        json!({
+            "id":id,"name":"Provider","protocol":"openai_completions",
+            "models":[{"id":"model"}],"base_url":self.upstream,
+            "api_key":"secret-personal","extra_headers":{"x-private":"secret-header"}
+        })
+    }
+    async fn personal(&self) {
+        let p = json_response(
+            self.post(&self.b, "providers/personal")
+                .json(&self.provider("personal")),
+        )
+        .await;
+        assert_eq!(p["badge"], "personal");
+        assert!(!p.to_string().contains("secret"));
+    }
+    async fn web(&self, user: &str) -> Socket {
+        let url = format!("ws://{}/api/v1/ws?token={user}", self.addr);
+        connect_async(url).await.unwrap().0
+    }
+    async fn pair(&self) -> Value {
+        let pair = json_response(self.post(&self.a, "nodes/pair/create")).await;
+        let code = pair["code"].as_str().unwrap();
+        assert!(code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit()));
+        let claim = || {
+            self.http
+                .post(self.url("nodes/pair/claim"))
+                .json(&json!({"code":code,"display_name":"node","os_info":"macOS"}))
+        };
+        let node = json_response(claim()).await;
+        status(claim(), StatusCode::BAD_REQUEST).await;
+        assert_eq!(
+            node["bridge_ws_url"],
+            format!("ws://{}/api/v1/bridge", self.addr)
+        );
+        let hash: String = sqlx::query_scalar("SELECT device_token_hash FROM paired_nodes")
+            .fetch_one(&self.db)
+            .await
+            .unwrap();
+        assert_ne!(hash, node["device_token"]);
+        assert_eq!(hash.len(), 64);
+        node
+    }
+}
+
+async fn send(ws: &mut Socket, target: Option<&str>, payload: Value) {
+    let mut f = json!({"id":"req","payload":payload});
+    if let Some(nid) = target {
+        f["target_node_id"] = json!(nid);
+    }
+    ws.send(Message::Text(f.to_string().into())).await.unwrap();
+}
+async fn next(ws: &mut Socket) -> Message {
+    timeout(WAIT, ws.next()).await.unwrap().unwrap().unwrap()
+}
+async fn recv(ws: &mut Socket, op: &str) -> Value {
+    let raw = next(ws).await.into_text().unwrap();
+    let f: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(f["payload"]["op"], op, "{raw}");
+    f["payload"].clone()
+}
+async fn presence(ws: &mut Socket) -> Vec<Value> {
+    recv(ws, "node.presence").await["nodes"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+async fn bridge(node: &Value, hello_id: &str) -> Socket {
+    let mut req = node["bridge_ws_url"]
+        .as_str()
+        .unwrap()
+        .into_client_request()
+        .unwrap();
+    req.headers_mut().insert(
+        "Authorization",
+        format!("Bearer {}", node["device_token"].as_str().unwrap())
+            .parse()
+            .unwrap(),
+    );
+    let mut socket = connect_async(req).await.unwrap().0;
+    send(
+        &mut socket,
+        None,
+        json!({
+            "op":"node.hello","node_id":hello_id,"version":1,"display_name":"desk",
+            "os_info":"macOS","security_mode":"full_trust","agents":["codex"],
+            "recipes":[],"allowed_roots":["/work"]
+        }),
+    )
+    .await;
+    socket
+}
+fn binary(kind: FrameKind, session_id: Uuid) -> Message {
+    Message::Binary(
+        BinaryFrame {
+            kind,
+            session_id,
+            payload: &[255, 0, 9, 27, 128],
+        }
+        .encode()
+        .into(),
+    )
+}
+
+#[tokio::test]
+async fn auth_roles_storage_and_revocation() {
+    let h = TestHub::new().await;
+    let shared = "admin/providers/shared";
+    status(h.get("wrong", "auth/me"), StatusCode::UNAUTHORIZED).await;
+    status(
+        h.post(&h.b, shared).json(&h.provider("second")),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    status(
+        h.delete(&h.b, "admin/providers/shared/shared"),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    status(h.quota(&h.b), StatusCode::FORBIDDEN).await;
+    json_response(h.post(&h.a, shared).json(&h.provider("second"))).await;
+    status(
+        h.delete(&h.a, "admin/providers/shared/second"),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    h.personal().await;
+    status(
+        h.delete(&h.a, "providers/personal/personal"),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    status(
+        h.post(&h.b, "providers/personal")
+            .json(&h.provider("shared")),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    for (user, count) in [(&h.a, 1), (&h.b, 2)] {
+        let providers = json_response(h.get(user, "providers")).await;
+        assert_eq!(providers.as_array().unwrap().len(), count);
+        for sensitive in [
+            "secret-",
+            "api_key",
+            "extra_headers",
+            "x-private",
+            "base_url",
+        ] {
+            assert!(!providers.to_string().contains(sensitive));
+        }
+    }
+    let entries = sqlx::query_as::<_, (String, Vec<u8>, Vec<u8>)>(
+        "SELECT id,encrypted_api_key,extra_headers_json FROM providers",
+    )
+    .fetch_all(&h.db)
+    .await
+    .unwrap();
+    assert_eq!(entries.len(), 2);
+    for (id, key, headers) in entries {
+        let secret = format!("secret-{id}");
+        assert_ne!(key, secret.as_bytes());
+        assert_eq!(key.len(), secret.len() + 12 + 16);
+        assert!(!headers.windows(13).any(|w| w == b"secret-header"));
+    }
+    let (hash, token): (String, String) = sqlx::query_as(
+        "SELECT password_hash,token_hash FROM users
+         JOIN sessions ON users.id=sessions.user_id WHERE username='bob'",
+    )
+    .fetch_one(&h.db)
+    .await
+    .unwrap();
+    assert!(hash.starts_with("$argon2id$"));
+    assert_ne!(token, h.b);
+    status(
+        h.http
+            .post(h.url("auth/login"))
+            .json(&json!({"username":"bob","password":"bad"})),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    let login = json_response(h.http.post(h.url("auth/login")).json(&credentials("bob"))).await;
+    let other = login["token"].as_str().unwrap();
+    let mut web = h.web(&h.b).await;
+    presence(&mut web).await;
+    status(h.post(&h.b, "auth/logout"), StatusCode::NO_CONTENT).await;
+    assert!(next(&mut web).await.is_close());
+    status(h.get(&h.b, "auth/me"), StatusCode::UNAUTHORIZED).await;
+    assert_eq!(json_response(h.get(other, "auth/me")).await["id"], h.b_id);
+    status(
+        h.delete(other, "providers/personal/personal"),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    h.server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn pairing_presence_policy_and_unpair() {
+    let h = TestHub::new().await;
+    let node = h.pair().await;
+    let nid = node["node_id"].as_str().unwrap();
+    let mut a = h.web(&h.a).await;
+    let mut another = h.web(&h.a).await;
+    let mut b = h.web(&h.b).await;
+    assert!(presence(&mut b).await.is_empty());
+    for client in [&mut a, &mut another] {
+        assert_eq!(presence(client).await[0]["online"], false);
+    }
+    let mut wrong = bridge(&node, "impostor").await;
+    assert!(next(&mut wrong).await.is_close());
+    let mut local = bridge(&node, nid).await;
+    let welcome = recv(&mut local, "node.welcome").await;
+    assert_eq!(
+        welcome,
+        json!({"op":"node.welcome","node_id":nid,"version":1,"heartbeat_ms":15000})
+    );
+    for client in [&mut a, &mut another] {
+        assert_eq!(presence(client).await[0]["online"], true);
+    }
+    send(
+        &mut local,
+        None,
+        json!({"op":"node.policy","security_mode":"local_only"}),
+    )
+    .await;
+    for client in [&mut a, &mut another] {
+        assert_eq!(presence(client).await[0]["security_mode"], "local_only");
+    }
+    send(&mut b, None, json!({"op":"node.list"})).await;
+    assert!(presence(&mut b).await.is_empty());
+    local.close(None).await.unwrap();
+    for client in [&mut a, &mut another] {
+        assert_eq!(presence(client).await[0]["online"], false);
+    }
+    let mut local = bridge(&node, nid).await;
+    recv(&mut local, "node.welcome").await;
+    assert_eq!(presence(&mut a).await[0]["online"], true);
+    let path = format!("nodes/{nid}");
+    status(h.delete(&h.b, &path), StatusCode::NOT_FOUND).await;
+    assert_eq!(json_response(h.get(&h.a, "nodes")).await[0]["node_id"], nid);
+    status(h.delete(&h.a, &path), StatusCode::NO_CONTENT).await;
+    assert!(next(&mut local).await.is_close());
+    assert!(presence(&mut a).await.is_empty());
+    h.server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn bidirectional_relay_blocks_cross_tenant_control_and_raw_stdin() {
+    let h = TestHub::new().await;
+    let node = h.pair().await;
+    let nid = node["node_id"].as_str().unwrap();
+    let mut a = h.web(&h.a).await;
+    let mut b = h.web(&h.b).await;
+    presence(&mut a).await;
+    assert!(presence(&mut b).await.is_empty());
+    let mut local = bridge(&node, nid).await;
+    recv(&mut local, "node.welcome").await;
+    assert_eq!(presence(&mut a).await[0]["online"], true);
+    let pty = Uuid::new_v4();
+    let acp = Uuid::new_v4();
+    send(
+        &mut a,
+        Some(nid),
+        json!({"op":"pty.open","cwd":"/work","rows":24,"cols":80}),
+    )
+    .await;
+    assert_eq!(recv(&mut local, "pty.open").await["rows"], 24);
+    send(
+        &mut local,
+        None,
+        json!({"op":"pty.opened","session_id":pty}),
+    )
+    .await;
+    assert_eq!(
+        recv(&mut a, "pty.opened").await["session_id"],
+        pty.to_string()
+    );
+    send(
+        &mut b,
+        Some(nid),
+        json!({"op":"local.fs_tree","path":"/work"}),
+    )
+    .await;
+    assert_eq!(recv(&mut b, "error").await["code"], "forbidden_node");
+    let input = binary(FrameKind::PtyStdin, pty);
+    b.send(input.clone()).await.unwrap();
+    assert_eq!(recv(&mut b, "error").await["code"], "forbidden_session");
+    // A ping is a deterministic barrier on the node's FIFO, not a sleep.
+    send(
+        &mut local,
+        None,
+        json!({"op":"node.ping","timestamp_ms":42}),
+    )
+    .await;
+    assert_eq!(recv(&mut local, "node.pong").await["timestamp_ms"], 42);
+    for kind in [FrameKind::PtyStdout, FrameKind::ScreenSnapshot] {
+        let msg = binary(kind, pty);
+        local.send(msg.clone()).await.unwrap();
+        assert_eq!(next(&mut a).await, msg);
+    }
+    a.send(input.clone()).await.unwrap();
+    assert_eq!(next(&mut local).await, input);
+    send(
+        &mut a,
+        Some(nid),
+        json!({"op":"acp.spawn","agent":"codex","cwd":"/work"}),
+    )
+    .await;
+    assert_eq!(recv(&mut local, "acp.spawn").await["agent"], "codex");
+    send(
+        &mut local,
+        None,
+        json!({"op":"acp.spawned","session_id":acp}),
+    )
+    .await;
+    recv(&mut a, "acp.spawned").await;
+    let event = json!({"op":"acp.event","session_id":acp,"event":{
+        "kind":"permission_required","request_id":"r","session_id":acp,
+        "title":"Write","detail":"Edit file",
+        "options":[{"id":"once","label":"Allow","kind":"allow_once"}]
+    }});
+    send(&mut local, None, event.clone()).await;
+    assert_eq!(recv(&mut a, "acp.event").await, event);
+    let decide =
+        json!({"op":"acp.decide","session_id":acp,"request_id":"r","chosen_option_id":"once"});
+    send(&mut a, Some(nid), decide.clone()).await;
+    assert_eq!(recv(&mut local, "acp.decide").await, decide);
+    send(&mut b, None, json!({"op":"node.list"})).await;
+    assert!(presence(&mut b).await.is_empty());
+    h.server.shutdown().await.unwrap();
+}
+
+async fn start(ws: &mut Socket, thread: Uuid, provider: &str, text: &str) {
+    send(
+        ws,
+        None,
+        json!({
+            "op":"bot.turn_start","thread_id":thread,"provider_id":provider,"model":"model",
+            "messages":[{"id":Uuid::new_v4(),"role":"user","created_at_ms":123,
+                "blocks":[{"type":"text","text":text}]}]
+        }),
+    )
+    .await;
+}
+async fn completed(ws: &mut Socket, thread: Uuid) {
+    for kind in ["turn_started", "text_delta", "text_delta", "turn_completed"] {
+        let payload = recv(ws, "bot.event").await;
+        assert_eq!(payload["thread_id"], thread.to_string());
+        assert_eq!(payload["event"]["kind"], kind);
+        if kind == "turn_completed" {
+            assert_eq!(payload["event"]["usage"]["input_tokens"], 5);
+        }
+    }
+}
+
+#[tokio::test]
+async fn streaming_history_tenant_scoping_and_shared_quota() {
+    let h = TestHub::new().await;
+    h.personal().await;
+    let mut a = h.web(&h.a).await;
+    let mut b = h.web(&h.b).await;
+    presence(&mut a).await;
+    presence(&mut b).await;
+    let created = json_response(h.post(&h.a, "threads").json(&json!({"title":"Title"}))).await;
+    let thread = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
+    let path = format!("threads/{thread}");
+    start(&mut a, thread, "shared", "question").await;
+    completed(&mut a, thread).await;
+    let saved: CanonicalThread =
+        serde_json::from_value(json_response(h.get(&h.a, &path)).await).unwrap();
+    assert_eq!(saved.title, "Title");
+    assert_eq!(saved.messages.len(), 2);
+    assert_eq!(saved.messages[0].role, Role::User);
+    assert_eq!(saved.messages[1].role, Role::Assistant);
+    assert_eq!(
+        saved.messages[1].blocks,
+        vec![ContentBlock::Text {
+            text: "hello!".into()
+        }]
+    );
+    start(&mut a, thread, "shared", "follow-up").await;
+    completed(&mut a, thread).await;
+    assert_eq!(
+        json_response(h.get(&h.a, &path)).await["messages"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    assert_eq!(json_response(h.get(&h.b, "threads")).await, json!([]));
+    status(h.get(&h.b, &path), StatusCode::NOT_FOUND).await;
+    status(h.delete(&h.b, &path), StatusCode::NOT_FOUND).await;
+    start(&mut b, thread, "shared", "foreign").await;
+    assert_eq!(recv(&mut b, "error").await["code"], "not_found");
+    start(&mut a, thread, "personal", "unauthorized").await;
+    assert_eq!(recv(&mut a, "error").await["code"], "forbidden");
+    json_response(h.quota(&h.a)).await;
+    let own = Uuid::new_v4();
+    start(&mut b, own, "shared", "my first").await;
+    completed(&mut b, own).await;
+    start(&mut b, own, "shared", "too much").await;
+    assert_eq!(recv(&mut b, "error").await["code"], "quota_exceeded");
+    start(&mut b, own, "personal", "follow-up").await;
+    completed(&mut b, own).await;
+    let usage: (i64, i64) = sqlx::query_as(
+        "SELECT tokens_used,requests_used FROM daily_usage WHERE user_id=? AND day_utc=date('now')",
+    )
+    .bind(&h.b_id)
+    .fetch_one(&h.db)
+    .await
+    .unwrap();
+    assert_eq!(usage, (8, 1));
+    status(h.delete(&h.a, &path), StatusCode::NO_CONTENT).await;
+    status(h.get(&h.a, &path), StatusCode::NOT_FOUND).await;
+    h.server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn cancel_drops_real_http_body_and_never_commits_partial_turn() {
+    let h = TestHub::new().await;
+    let mut a = h.web(&h.a).await;
+    presence(&mut a).await;
+    let id = Uuid::new_v4();
+    start(&mut a, id, "shared", "slow").await;
+    recv(&mut a, "bot.event").await;
+    assert_eq!(recv(&mut a, "bot.event").await["event"]["text"], "hello");
+    send(&mut a, None, json!({"op":"bot.turn_cancel","thread_id":id})).await;
+    recv(&mut a, "ack").await;
+    timeout(WAIT, h.cancelled.cancelled()).await.unwrap();
+    let thread = json_response(h.get(&h.a, &format!("threads/{id}"))).await;
+    assert_eq!(thread["messages"], json!([]));
+    h.server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn races_elect_one_admin_and_consume_one_pairing_code() {
+    let (addr, server) = start_hub_server(HubConfig {
+        bind_addr: ([127, 0, 0, 1], 0).into(),
+        database_url: "sqlite::memory:".into(),
+        public_url: Some("https://chat.example.org".into()),
+        dev_master_key: Some([77; 32]),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let http = Client::new();
+    let post = |path: &str| http.post(format!("http://{addr}/api/v1/{path}"));
+    let register = |name: &str| json_response(post("auth/register").json(&credentials(name)));
+    let (one, two) = tokio::join!(register("one"), register("two"));
+    let mut roles = [
+        one["user"]["role"].as_str().unwrap(),
+        two["user"]["role"].as_str().unwrap(),
+    ];
+    roles.sort();
+    assert_eq!(roles, ["admin", "member"]);
+    let pair =
+        json_response(post("nodes/pair/create").bearer_auth(one["token"].as_str().unwrap())).await;
+    let claim = || {
+        post("nodes/pair/claim")
+            .json(&json!({"code":pair["code"],"display_name":"race","os_info":"linux"}))
+            .send()
+    };
+    let (a, b) = tokio::try_join!(claim(), claim()).unwrap();
+    let (ok, refused) = if a.status().is_success() {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    assert_eq!(ok.status(), StatusCode::OK);
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        ok.json::<Value>().await.unwrap()["bridge_ws_url"],
+        "wss://chat.example.org/api/v1/bridge"
+    );
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn shared_budget_cannot_be_double_spent_on_another_socket() {
+    let h = TestHub::new().await;
+    json_response(h.quota(&h.a)).await;
+    let mut first = h.web(&h.b).await;
+    let mut second = h.web(&h.b).await;
+    presence(&mut first).await;
+    presence(&mut second).await;
+    let id = Uuid::new_v4();
+    start(&mut first, id, "shared", "slow").await;
+    recv(&mut first, "bot.event").await;
+    recv(&mut first, "bot.event").await;
+    start(&mut second, Uuid::new_v4(), "shared", "another").await;
+    // NodeList on the same socket proves the gateway is still responsive
+    // during a turn. Only the first socket can spend this budget.
+    send(&mut second, None, json!({"op":"node.list"})).await;
+    presence(&mut second).await;
+    json_response(
+        h.http
+            .patch(h.url(&format!("admin/users/{}/quota", h.b_id)))
+            .bearer_auth(&h.a)
+            .json(&json!({"daily_token_quota":1})),
+    )
+    .await;
+    send(
+        &mut first,
+        None,
+        json!({"op":"bot.turn_cancel","thread_id":id}),
+    )
+    .await;
+    recv(&mut first, "ack").await;
+    assert_eq!(recv(&mut second, "error").await["code"], "quota_exceeded");
+    h.server.shutdown().await.unwrap();
+}
+
+#[test]
+fn production_requires_master_key() {
+    let tmp = tempfile::tempdir().unwrap();
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_negiko-hub"))
+        .current_dir(tmp.path())
+        .env_remove("NEGIKO_MASTER_KEY")
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("NEGIKO_MASTER_KEY"));
+}

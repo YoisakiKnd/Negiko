@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/negiko-protocol", "crates/negiko-llm"]
+members = ["crates/negiko-protocol", "crates/negiko-llm", "crates/negiko-hub"]
 
 [workspace.package]
 version = "0.1.0"
