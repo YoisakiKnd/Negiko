@@ -2,20 +2,8 @@ import { signal, Scroll, View, Text } from 'nsh';
 import { AcpAgentPane } from '../components/AcpAgentPane';
 import { TerminalPane } from '../components/TerminalPane';
 import { LocalActionDock } from '../components/LocalActionDock';
-import {
-  Action,
-  Field,
-  Sheet,
-  ink,
-  muted,
-  line,
-  wash,
-  label,
-  row,
-  wrap,
-  jade,
-  danger,
-} from '../components/kit';
+import { Action, Field, Sheet, label, row, wrap } from '../components/kit';
+import { colors } from '../theme';
 import type { Workspace } from '../workspace';
 import type { Studio, Pane, Status } from '../studio';
 import { policies } from '../types';
@@ -92,7 +80,8 @@ function Launch(props: { s: Studio; kind: 'acp' | 'pty'; close: () => void }) {
   );
 }
 const groups: Status[] = ['Needs Input', 'Running', 'Idle'];
-const colors = { 'Needs Input': danger, Running: jade, Idle: muted };
+const statusColor = (status: Status) =>
+  status === 'Needs Input' ? colors().danger : status === 'Running' ? colors().jade : colors().secondary;
 function Tile(props: { s: Studio; pane: Pane }) {
   const { s, pane: p } = props;
   return (
@@ -110,20 +99,20 @@ function Tile(props: { s: Studio; pane: Pane }) {
           flex: 1,
           minHeight: 0,
           borderWidth: 1,
-          borderColor: s.focused() === p ? jade : line,
+          borderColor: s.focused() === p ? colors().jade : colors().line,
           borderRadius: 13,
           gap: 7,
           padding: 9,
-          backgroundColor: '#FFFFFF',
+          backgroundColor: colors().card,
           overflow: 'hidden',
         }}
       >
         <View style={row}>
           <View role="button" onPress={() => s.focus(p)} style={{ flex: 1 }}>
-            <Text style={{ ...label, color: ink, numberOfLines: 1 }}>
+            <Text style={{ ...label, color: colors().ink, numberOfLines: 1 }}>
               {p.name + ' · ' + s.machine(p.node)}
             </Text>
-            <Text style={{ ...label, color: colors[p.status] }}>
+            <Text style={{ ...label, color: statusColor(p.status) }}>
               {p.closed() || (!s.online().includes(p.node) ? 'Offline' : p.status)}
             </Text>
           </View>
@@ -155,7 +144,7 @@ export function StudioView(props: { w: Workspace }) {
     >
       <If when={!compact() || sidebar()}>
         <Scroll
-          style={{ width: compact() ? '100%' : 225, backgroundColor: wash }}
+          style={{ width: compact() ? '100%' : 225, backgroundColor: colors().hover }}
           contentStyle={{ gap: 10, padding: 12 }}
         >
           <Text style={label}>MACHINES</Text>
@@ -173,10 +162,12 @@ export function StudioView(props: { w: Workspace }) {
                   gap: 3,
                   padding: 6,
                   borderRadius: 8,
-                  backgroundColor: s.selectedNode() === node().node_id ? '#FFFFFF' : 'transparent',
+                  backgroundColor: s.selectedNode() === node().node_id ? colors().card : 'transparent',
                 }}
               >
-                <Text style={{ color: node().online ? jade : muted, fontWeight: 600 }}>
+                <Text
+                  style={{ color: node().online ? colors().jade : colors().secondary, fontWeight: 600 }}
+                >
                   {node().display_name + ' · ' + (node().online ? 'Online' : 'Offline')}
                 </Text>
                 <Text style={label}>
@@ -193,19 +184,19 @@ export function StudioView(props: { w: Workspace }) {
           <Each of={groups}>
             {(status) => (
               <View style={{ gap: 6, paddingTop: 10 }}>
-                <Text style={{ ...label, color: colors[status()] }}>{status()}</Text>
+                <Text style={{ ...label, color: statusColor(status()) }}>{status()}</Text>
                 <Each of={s.panes().filter((p) => p.status === status())}>
                   {(p) => (
                     <View
                       style={{
-                        backgroundColor: s.focused() === p() ? '#FFFFFF' : 'transparent',
+                        backgroundColor: s.focused() === p() ? colors().card : 'transparent',
                         padding: 7,
                         borderRadius: 10,
                         gap: 5,
                       }}
                     >
                       <View role="button" onPress={() => jump(p())}>
-                        <Text style={{ fontWeight: 600, color: ink }}>
+                        <Text style={{ fontWeight: 600, color: colors().ink }}>
                           {p().name + ' · ' + s.machine(p().node)}
                         </Text>
                         <Text style={{ ...label, numberOfLines: 1 }}>{p().closed() || p().cwd}</Text>
@@ -213,7 +204,7 @@ export function StudioView(props: { w: Workspace }) {
                       <If when={p().pending[0]}>
                         {(q) => (
                           <View style={{ gap: 4 }}>
-                            <Text style={{ color: danger, fontSize: 12 }}>{q().title}</Text>
+                            <Text style={{ color: colors().danger, fontSize: 12 }}>{q().title}</Text>
                             <If when={q().options.find((o) => o.kind === 'allow_once')}>
                               {(once) => (
                                 <Action
@@ -243,7 +234,7 @@ export function StudioView(props: { w: Workspace }) {
       <If when={!compact() || !sidebar()}>
         <View style={{ flex: 1, minWidth: 0, gap: 8, padding: 10 }}>
           <View style={wrap}>
-            <Text style={{ fontSize: 19, fontWeight: 700, color: ink }}>Studio</Text>
+            <Text style={{ fontSize: 19, fontWeight: 700, color: colors().ink }}>Studio</Text>
             <If when={compact()}>
               <Action text="Sessions" on={() => sidebar.set(true)} />
             </If>
@@ -261,7 +252,7 @@ export function StudioView(props: { w: Workspace }) {
           </View>
           <If when={!s.visible().length}>
             <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12 }}>
-              <Text style={{ fontSize: 21, color: ink }}>
+              <Text style={{ fontSize: 21, color: colors().ink }}>
                 {s.launching() ? 'Starting session…' : 'Open a workspace'}
               </Text>
               <Text style={label}>Start an agent or terminal, or dispatch a reply from Bot.</Text>

@@ -62,3 +62,11 @@ CREATE TABLE IF NOT EXISTS daily_usage (
     requests_used INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(user_id,day_utc)
 );
+
+CREATE TABLE IF NOT EXISTS bots (
+    id TEXT PRIMARY KEY NOT NULL,
+    owner_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    data_json TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS bots_owner ON bots(owner_user_id,updated_at);

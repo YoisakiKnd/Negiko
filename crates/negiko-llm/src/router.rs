@@ -22,6 +22,15 @@ pub struct ToolDefinition {
     pub parameters: Value,
 }
 
+impl From<negiko_protocol::ToolSpec> for ToolDefinition {
+    fn from(spec: negiko_protocol::ToolSpec) -> Self {
+        Self {
+            name: spec.name,
+            description: spec.description,
+            parameters: spec.parameters,
+        }
+    }
+}
 impl ToolDefinition {
     pub(crate) fn function(&self) -> Value {
         json!({"name":self.name,"description":self.description,"parameters":self.parameters})

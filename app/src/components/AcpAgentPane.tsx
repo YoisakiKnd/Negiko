@@ -1,7 +1,8 @@
+import { colors } from '../theme';
 import { Scroll, Text, View, type ScrollRef } from 'nsh';
 import { Input } from 'nsh/base';
 import type { Pane, Studio } from '../studio';
-import { Action, ink, jade, muted, label, line, wrap, row } from './kit';
+import { Action, label, wrap, row } from './kit';
 import { StreamMessage } from './StreamMessage';
 
 export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
@@ -23,8 +24,11 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
           <Each of={p.turns()}>
             {(turn) => (
               <View style={{ gap: 9 }}>
-                <View selectable style={{ backgroundColor: '#E8F2EE', borderRadius: 12, padding: 12 }}>
-                  <Text style={{ color: ink }}>{turn().prompt}</Text>
+                <View
+                  selectable
+                  style={{ backgroundColor: colors().soft, borderRadius: 12, padding: 12 }}
+                >
+                  <Text style={{ color: colors().ink }}>{turn().prompt}</Text>
                 </View>
                 <StreamMessage draft={turn().data()} completed={turn().done()} />
                 <View style={wrap}>
@@ -40,7 +44,12 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
                 <Each of={turn().diffs()}>
                   {(diff) => (
                     <View
-                      style={{ borderWidth: 1, borderColor: line, borderRadius: 10, overflow: 'hidden' }}
+                      style={{
+                        borderWidth: 1,
+                        borderColor: colors().line,
+                        borderRadius: 10,
+                        overflow: 'hidden',
+                      }}
                     >
                       <Text style={{ ...label, padding: 10 }}>{diff().path}</Text>
                       <View selectable>
@@ -53,15 +62,15 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
                                 paddingHorizontal: 8,
                                 lineHeight: 20,
                                 backgroundColor: ln().startsWith('+')
-                                  ? '#DDF6E6'
+                                  ? colors().soft
                                   : ln().startsWith('-')
-                                    ? '#FFE5E1'
-                                    : '#F4F6F7',
+                                    ? colors().danger + '20'
+                                    : colors().canvas,
                                 color: ln().startsWith('+')
-                                  ? '#126139'
+                                  ? colors().jade
                                   : ln().startsWith('-')
-                                    ? '#A32720'
-                                    : muted,
+                                    ? colors().danger
+                                    : colors().secondary,
                               }}
                             >
                               {ln()}
@@ -76,7 +85,9 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
             )}
           </Each>
           <Each of={p.permissions().filter((q) => q.resolved)}>
-            {(q) => <Text style={{ ...label, color: jade }}>{q().title + ' · ' + q().resolved}</Text>}
+            {(q) => (
+              <Text style={{ ...label, color: colors().jade }}>{q().title + ' · ' + q().resolved}</Text>
+            )}
           </Each>
         </View>
       </Scroll>
@@ -90,13 +101,13 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
                   gap: 8,
                   borderRadius: 12,
                   borderWidth: 1,
-                  borderColor: '#E7A699',
-                  backgroundColor: '#FFF3EE',
+                  borderColor: colors().amber,
+                  backgroundColor: colors().card,
                 }}
               >
-                <Text style={{ fontWeight: 700, color: '#90291F' }}>{q().title}</Text>
+                <Text style={{ fontWeight: 700, color: colors().amber }}>{q().title}</Text>
                 <View selectable>
-                  <Text style={{ color: ink, fontSize: 13 }}>{q().detail}</Text>
+                  <Text style={{ color: colors().ink, fontSize: 13 }}>{q().detail}</Text>
                 </View>
                 <View style={wrap}>
                   <Each of={q().options}>
@@ -131,11 +142,11 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
             style={{
               flex: 1,
               borderWidth: 1,
-              borderColor: line,
+              borderColor: colors().line,
               borderRadius: 10,
               padding: 10,
               fontSize: 14,
-              color: ink,
+              color: colors().ink,
             }}
           />
           <If when={p.running()} else={<Action text="Prompt" primary on={submit} />}>

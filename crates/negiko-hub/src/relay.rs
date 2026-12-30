@@ -211,6 +211,7 @@ impl Relay {
         let session = match &f.payload {
             AcpDecide { session_id, .. }
             | AcpPrompt { session_id, .. }
+            | AcpClose { session_id }
             | AcpCancel { session_id } => Some((session_id, Kind::Acp)),
             PtyResize { session_id, .. }
             | PtyClose { session_id }
@@ -224,6 +225,14 @@ impl Relay {
             | LocalRecipeUpsert { .. }
             | LocalRecipeRemove { .. }
             | LocalOpenApp { .. }
+            | LocalMkdir { .. }
+            | LocalWorkspaceTree { .. }
+            | LocalWorkspaceRead { .. }
+            | LocalWorkspaceGit { .. }
+            | LocalFsDiff { .. }
+            | LocalFsWrite { .. }
+            | LocalExec { .. }
+            | LocalExecCancel { .. }
             | LocalFsTree { .. }
             | LocalFsRead { .. }
             | LocalGitStatus { .. }
@@ -338,6 +347,8 @@ impl Relay {
             | Error { .. }
             | NodePong { .. }
             | LocalConfigState { .. }
+            | LocalFsDiffPreview { .. }
+            | LocalExecOutput { .. }
             | LocalFsEntries { .. }
             | LocalFsContent { .. }
             | LocalGitState { .. } => {}

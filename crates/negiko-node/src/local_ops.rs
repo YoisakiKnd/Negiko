@@ -1,5 +1,5 @@
 use crate::{NodeHandle, Origin, config::Recipe};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use async_trait::async_trait;
 use negiko_protocol::{ControlOp as Op, FsEntry, GitChange, SecurityMode};
 use std::{
@@ -179,7 +179,7 @@ impl NodeHandle {
                     .clone();
                 self.recipe(&recipe, self.cwd(&cwd)?, id, origin).await
             }
-            _ => bail!("unsupported node request"),
+            other => self.workspace_op(origin, other).await,
         }
     }
 

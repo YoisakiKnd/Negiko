@@ -1,0 +1,367 @@
+//! Bot operations use a second, narrower capability than the Node's allowed roots.
+//! Model arguments never select an ambient path, shell executable or environment.
+use crate::{NodeHandle, Origin};
+use anyhow::{Context, Result, bail, ensure};
+use cap_std::{
+    ambient_authority,
+    fs::{Dir, OpenOptions},
+};
+use negiko_protocol::{ControlOp as Op, FsEntry};
+use sha2::{Digest, Sha256};
+use std::{
+    io::{ErrorKind, Read, Write},
+    path::{Component, Path},
+    process::Stdio,
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt},
+    process::Command,
+};
+use uuid::Uuid;
+const LIMIT: usize = 256 * 1024;
+fn relative<'a>(root: &Path, path: &'a str) -> Result<&'a Path> {
+    let p = Path::new(path);
+    let p = if p.is_absolute() {
+        p.strip_prefix(root).context("outside workspace")?
+    } else {
+        p
+    };
+    ensure!(
+        p.components()
+            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir)),
+        "outside workspace"
+    );
+    Ok(if p.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        p
+    })
+}
+fn check_path(dir: &Dir, path: &Path) -> Result<()> {
+    let mut prefix = std::path::PathBuf::new();
+    for part in path.components() {
+        prefix.push(part);
+        match dir.symlink_metadata(&prefix) {
+            Ok(m) => ensure!(!m.is_symlink(), "workspace symlink denied"),
+            Err(e) if e.kind() == ErrorKind::NotFound => break,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
+}
+fn read(dir: &Dir, path: &Path) -> Result<Option<(String, bool)>> {
+    check_path(dir, path)?;
+    if !dir.try_exists(path)? {
+        return Ok(None);
+    }
+    ensure!(dir.metadata(path)?.is_file(), "not a regular file");
+    let file = dir.open(path)?;
+    let mut bytes = Vec::new();
+    file.take(LIMIT as u64 + 1).read_to_end(&mut bytes)?;
+    let truncated = bytes.len() > LIMIT;
+    bytes.truncate(LIMIT);
+    if let Err(e) = std::str::from_utf8(&bytes)
+        && truncated
+        && e.error_len().is_none()
+    {
+        bytes.truncate(e.valid_up_to());
+    }
+    Ok(Some((
+        String::from_utf8(bytes).context("not UTF-8")?,
+        truncated,
+    )))
+}
+fn base_revision(dir: &Dir, path: &Path) -> Result<(String, String)> {
+    let Some((text, truncated)) = read(dir, path)? else {
+        return Ok((String::new(), "absent".into()));
+    };
+    ensure!(!truncated, "file too large");
+    let revision = format!("{:x}", Sha256::digest(text.as_bytes()));
+    Ok((text, revision))
+}
+fn write(dir: &Dir, path: &Path, content: &str) -> Result<()> {
+    ensure!(content.len() <= LIMIT, "file too large");
+    check_path(dir, path)?;
+    let name = path.file_name().context("missing filename")?;
+    let parent = path.parent().context("missing parent")?;
+    let folder = if parent.as_os_str().is_empty() {
+        dir.try_clone()?
+    } else {
+        dir.create_dir_all(parent)?;
+        dir.open_dir(parent)?
+    };
+    let temp = format!(".negiko-{}", Uuid::new_v4());
+    let mut file = folder.open_with(&temp, OpenOptions::new().write(true).create_new(true))?;
+    let result = (|| -> Result<()> {
+        if folder.try_exists(name)? {
+            let m = folder.symlink_metadata(name)?;
+            ensure!(m.is_file(), "not a regular file");
+            file.set_permissions(m.permissions())?;
+        }
+        file.write_all(content.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        folder.rename(&temp, &folder, name)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = folder.remove_file(&temp);
+    }
+    result
+}
+impl NodeHandle {
+    pub(crate) async fn workspace_op(&self, origin: Origin, op: Op) -> Result<Op> {
+        let workspace = match &op {
+            Op::LocalMkdir { path } => {
+                let root = self
+                    .0
+                    .config
+                    .allowed_roots
+                    .iter()
+                    .filter(|root| Path::new(path).starts_with(root))
+                    .max_by_key(|root| root.components().count())
+                    .context("outside allowed roots")?;
+                let dir = Dir::open_ambient_dir(root, ambient_authority())?;
+                let target = relative(root, path)?;
+                check_path(&dir, target)?;
+                dir.create_dir_all(target)?;
+                return Ok(Op::Ack);
+            }
+            Op::LocalWorkspaceTree { workspace, .. }
+            | Op::LocalWorkspaceRead { workspace, .. }
+            | Op::LocalWorkspaceGit { workspace }
+            | Op::LocalFsDiff { workspace, .. }
+            | Op::LocalFsWrite { workspace, .. }
+            | Op::LocalExec { workspace, .. } => workspace,
+            _ => bail!("unsupported node request"),
+        };
+        let root = self.cwd(workspace)?;
+        let parent = self
+            .0
+            .config
+            .allowed_roots
+            .iter()
+            .find(|r| root.starts_with(r))
+            .context("outside roots")?;
+        // Reject a workspace replaced with a link to a sibling between turns.
+        ensure!(
+            Path::new(workspace) == root,
+            "choose the canonical workspace directory"
+        );
+        let base = Dir::open_ambient_dir(parent, ambient_authority())?;
+        let dir = if parent == &root {
+            base
+        } else {
+            base.open_dir(root.strip_prefix(parent)?)?
+        };
+        match op {
+            Op::LocalWorkspaceTree { path, .. } => {
+                let p = relative(&root, &path)?;
+                check_path(&dir, p)?;
+                let mut entries = vec![];
+                for e in dir.read_dir(p)?.take(2048) {
+                    let e = e?;
+                    let kind = e.file_type()?;
+                    if kind.is_symlink() {
+                        continue;
+                    }
+                    entries.push(FsEntry {
+                        name: e.file_name().to_string_lossy().into_owned(),
+                        is_dir: kind.is_dir(),
+                        size_bytes: if kind.is_file() {
+                            Some(e.metadata()?.len())
+                        } else {
+                            None
+                        },
+                    });
+                }
+                entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then(a.name.cmp(&b.name)));
+                Ok(Op::LocalFsEntries { entries })
+            }
+            Op::LocalWorkspaceRead { path, .. } => {
+                let (content, truncated) =
+                    read(&dir, relative(&root, &path)?)?.context("file not found")?;
+                Ok(Op::LocalFsContent { content, truncated })
+            }
+            Op::LocalFsDiff { path, content, .. } => {
+                ensure!(content.len() <= LIMIT, "file too large");
+                let p = relative(&root, &path)?;
+                let (before, revision) = base_revision(&dir, p)?;
+                let diff = similar::TextDiff::configure()
+                    .timeout(Duration::from_secs(1))
+                    .diff_lines(&before, &content)
+                    .unified_diff()
+                    .header(&format!("a/{}", p.display()), &format!("b/{}", p.display()))
+                    .to_string();
+                Ok(Op::LocalFsDiffPreview {
+                    path,
+                    unified_diff: diff,
+                    revision,
+                })
+            }
+            Op::LocalFsWrite {
+                path,
+                content,
+                revision,
+                ..
+            } => {
+                let p = relative(&root, &path)?;
+                if origin == Origin::Hub {
+                    self.confirm_program("Bot: replace file", &root.join(p))
+                        .await?;
+                    self.authorize(origin)?;
+                }
+                ensure!(
+                    base_revision(&dir, p)?.1 == revision,
+                    "file changed since preview; request a new diff"
+                );
+                write(&dir, p, &content)?;
+                Ok(Op::Ack)
+            }
+            Op::LocalWorkspaceGit { .. } => {
+                execute(
+                    &root,
+                    "git --no-optional-locks -c core.fsmonitor=false status --short --branch",
+                    Some(10000),
+                )
+                .await
+            }
+            Op::LocalExec {
+                command,
+                timeout_ms,
+                ..
+            } => {
+                if origin == Origin::Hub {
+                    self.confirm_program(&format!("Bot command: {command:?}"), &root)
+                        .await?;
+                    self.authorize(origin)?;
+                }
+                execute(&root, &command, timeout_ms).await
+            }
+            _ => bail!("unsupported workspace operation"),
+        }
+    }
+}
+// A cwd is not a sandbox. Fail closed unless the OS can confine descendants.
+#[cfg(target_os = "macos")]
+fn shell(root: &Path) -> Result<Command> {
+    let mut cmd = Command::new("/usr/bin/sandbox-exec");
+    cmd.arg("-D")
+        .arg(format!("ROOT={}", root.to_str().context("invalid path")?))
+        .args([
+            "-p",
+            r#"(version 1)
+ (deny default)
+ (allow process-exec process-fork sysctl-read)
+ (allow file-read* (literal "/") (literal "/private/var/select/sh") (literal "/dev/null")
+ (subpath "/bin") (subpath "/usr/bin") (subpath "/usr/lib") (subpath "/System/Library")
+ (subpath "/private/preboot") (subpath "/Library/Developer/CommandLineTools/usr")
+ (subpath "/Applications/Xcode.app/Contents/Developer/usr") (subpath (param "ROOT")))
+ (allow file-write* (literal "/dev/null") (subpath (param "ROOT")))"#,
+            "/bin/sh",
+        ]);
+    Ok(cmd)
+}
+#[cfg(target_os = "linux")]
+fn shell(root: &Path) -> Result<Command> {
+    let mut cmd = Command::new("/usr/bin/bwrap");
+    cmd.args([
+        "--die-with-parent",
+        "--unshare-all",
+        "--new-session",
+        "--dev",
+        "/dev",
+        "--proc",
+        "/proc",
+    ]);
+    for path in ["/bin", "/usr/bin", "/usr/lib", "/lib", "/lib64"] {
+        if Path::new(path).exists() {
+            cmd.args(["--ro-bind", path, path]);
+        }
+    }
+    cmd.arg("--bind")
+        .arg(root)
+        .arg(root)
+        .arg("--chdir")
+        .arg(root)
+        .arg("/bin/sh");
+    Ok(cmd)
+}
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn shell(_: &Path) -> Result<Command> {
+    bail!("no supported shell sandbox on this OS")
+}
+#[cfg(unix)]
+struct Group(rustix::process::Pid);
+#[cfg(unix)]
+impl Drop for Group {
+    fn drop(&mut self) {
+        let _ = rustix::process::kill_process_group(self.0, rustix::process::Signal::KILL);
+    }
+}
+async fn drain(mut pipe: impl AsyncRead + Unpin, buf: &mut Vec<u8>) -> std::io::Result<()> {
+    (&mut pipe).take(LIMIT as u64).read_to_end(buf).await?;
+    tokio::io::copy(&mut pipe, &mut tokio::io::sink()).await?;
+    Ok(())
+}
+fn bounded(data: Vec<u8>, limit: usize) -> String {
+    let mut s = String::from_utf8_lossy(&data).into_owned();
+    s.truncate(s.floor_char_boundary(limit));
+    s
+}
+async fn execute(root: &Path, command: &str, timeout: Option<u64>) -> Result<Op> {
+    let mut cmd = shell(root)?;
+    #[cfg(unix)]
+    cmd.process_group(0);
+    #[cfg(target_os = "macos")]
+    let path = "/Library/Developer/CommandLineTools/usr/bin:/Applications/Xcode.app/Contents/Developer/usr/bin:/usr/bin:/bin";
+    #[cfg(not(target_os = "macos"))]
+    let path = "/usr/bin:/bin";
+    let mut child = cmd
+        .current_dir(root)
+        .env_clear()
+        .env("PATH", path)
+        .env("HOME", root)
+        .env("TMPDIR", root)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CEILING_DIRECTORIES", root.parent().unwrap_or(root))
+        .args(["-c", command])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .context("cannot launch confined shell")?;
+    #[cfg(unix)]
+    let _group = Group(
+        rustix::process::Pid::from_raw(child.id().context("no pid")? as i32)
+            .context("invalid pid")?,
+    );
+    let mut out = vec![];
+    let mut err = vec![];
+    let stdout = child.stdout.take().context("missing stdout")?;
+    let stderr = child.stderr.take().context("missing stderr")?;
+    let result = tokio::time::timeout(
+        Duration::from_millis(timeout.unwrap_or(30000).clamp(1, 120000)),
+        async {
+            tokio::try_join!(
+                child.wait(),
+                drain(stdout, &mut out),
+                drain(stderr, &mut err)
+            )
+        },
+    )
+    .await;
+    let timed_out = result.is_err();
+    let exit_code = result.ok().transpose()?.and_then(|(s, _, _)| s.code());
+    let stdout = bounded(out, LIMIT);
+    let stderr = bounded(err, LIMIT - stdout.len());
+    Ok(Op::LocalExecOutput {
+        exit_code,
+        stdout,
+        stderr,
+        timed_out,
+    })
+}

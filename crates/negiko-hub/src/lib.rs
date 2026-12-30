@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 //! Multi-user Negiko HTTP, WebSocket and LLM gateway.
 mod auth;
+mod bots;
 mod bridge_hub;
 pub mod config;
 mod crypto;
@@ -89,6 +90,7 @@ pub async fn start_hub_server(config: HubConfig) -> Result<(SocketAddr, Shutdown
     let api = auth::routes()
         .merge(providers::routes())
         .merge(threads::routes())
+        .merge(bots::routes())
         .merge(pairing::routes())
         .merge(bridge_hub::routes())
         .fallback(|| async { axum::http::StatusCode::NOT_FOUND });

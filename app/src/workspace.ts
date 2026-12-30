@@ -1,36 +1,41 @@
+import { Resident, newBot, type BotSpec, type RecordBot } from './resident';
 import { Studio } from './studio';
-import { signal, Storage, UrlScheme, batch, host } from 'nsh';
+import { signal, Storage, UrlScheme, host } from 'nsh';
 import * as Native from 'negiko-native';
 import { Hub, Transport, hubOrigin, type Dial } from './Transport';
 import {
-  blank,
-  uuid,
   type Frame,
   type Choice,
   type LocalInfo,
-  type Message,
   type Mode,
   type Policy,
   type Provider,
   type Session,
-  type StreamEvent,
-  type Summary,
-  type Thread,
   type User,
 } from './types';
 
-const historyKey = 'negiko.local.threads';
-export type Tool = { name: string; status: string; preview?: string };
-export type Detail = { tools: Record<string, Tool>; elapsed?: number };
-export type Draft = Detail & { reason: string; text: string; since?: number; model: string };
-type Active = {
-  link: Transport;
-  id: string;
-  thread: Thread;
-  user: Message;
-  fold: Native.TurnAggregator;
-  cancel?: string;
+// Keep dedicated roots disjoint, including parent/child and slash aliases.
+function overlaps(a: string, b: string) {
+  const normalize = (p: string) =>
+    p
+      .replace(/\\/g, '/')
+      .split('/')
+      .filter((part) => part && part !== '.')
+      .join('/')
+      .toLowerCase() + '/';
+  const first = normalize(a),
+    second = normalize(b);
+  return first === '/' || second === '/' || first.startsWith(second) || second.startsWith(first);
+}
+const rosterKey = 'negiko.local.bots';
+export type Tool = { name: string; status: string; preview?: string; diff?: string; path?: string };
+export type Detail = {
+  tools: Record<string, Tool>;
+  elapsed?: number;
+  duration?: number;
+  usage?: import('./types').Usage | null;
 };
+export type Draft = Detail & { reason: string; text: string; since?: number; model: string };
 export class Workspace {
   readonly view = signal<'Bot' | 'Studio'>('Bot');
   readonly settings = signal<'Providers' | 'Account' | 'Nodes' | null>(null);
@@ -48,17 +53,11 @@ export class Workspace {
   readonly origin = signal('http://127.0.0.1:8787');
   readonly localProviders = signal<Provider[]>([]);
   readonly remoteProviders = signal<Provider[]>([]);
-  readonly choice = signal<Choice | null>(null);
-  readonly threads = signal<Summary[]>([]);
-  readonly thread = signal<Thread>(blank());
-  readonly prompt = signal('');
-  readonly parseThink = signal(true);
-  readonly draft = signal<Draft | null>(null);
-  readonly details = signal<Record<string, Detail>>({});
+  readonly bots = signal<Resident[]>([]);
+  readonly selected = signal<Resident | null>(null);
+  private writes = Promise.resolve();
   readonly busy = signal(false);
   readonly host?: Native.EmbeddedNode;
-  private history: Thread[] = [];
-  private active?: Active;
   private api?: Hub;
   private closed = false;
   constructor(dial?: Dial, native = Native.Protocol.isNativeHost()) {
@@ -71,7 +70,7 @@ export class Workspace {
         },
         () => {
           this.studio.lost(mode);
-          if (this.active?.link.mode === mode) this.abort('Connection lost. Retry your message.');
+          for (const bot of this.bots()) bot.lost(mode);
         },
         dial,
       );
@@ -80,7 +79,9 @@ export class Workspace {
     this.studio = new Studio(this);
     if (native) {
       try {
-        this.host = new Native.EmbeddedNode(host.params.temporaryNode === true ? ':temporary:' : undefined);
+        this.host = new Native.EmbeddedNode(
+          host.params.temporaryNode === true ? ':temporary:' : undefined,
+        );
       } catch (e) {
         this.startupError = e;
       }
@@ -95,17 +96,13 @@ export class Workspace {
       if (page) this.origin.set(new URL(page).origin);
     }
     if (this.host) {
-      this.refreshLocal();
       this.mode.set('Local');
+      await this.loadLocal();
+      await this.refreshProviders();
       this.local.open(this.host.url);
-      this.selectDefault();
     }
     const saved = await Storage.getItem('negiko.hub');
     if (saved) this.origin.set(hubOrigin(saved));
-    if (this.host) {
-      this.history = JSON.parse((await Storage.getItem(historyKey)) ?? '[]');
-      if (this.mode() === 'Local') this.threads.set(this.history);
-    }
     const token = await Storage.getItem('negiko.session');
     if (saved && token && !this.closed) {
       const hub = this.sessionHub(this.origin(), token);
@@ -135,7 +132,7 @@ export class Workspace {
   close() {
     this.closed = true;
     this.studio.close();
-    this.abort();
+    this.resetRoster();
     this.local.close();
     this.cloud.close();
     this.host?.dispose();
@@ -174,18 +171,6 @@ export class Workspace {
   get nodes() {
     return [...this.local.nodes(), ...this.cloud.nodes()].filter((n) => n.online);
   }
-  private selectDefault(preferred?: Summary) {
-    const options = this.choices;
-    this.choice.set(
-      options.find(
-        (c) =>
-          c.provider.provider_id === preferred?.active_provider_id &&
-          c.model === preferred?.active_model,
-      ) ??
-        options[0] ??
-        null,
-    );
-  }
   refreshLocal() {
     if (!this.host) return;
     this.info.set(JSON.parse(this.host.info()));
@@ -194,11 +179,15 @@ export class Workspace {
   async refreshProviders() {
     this.refreshLocal();
     if (this.api) this.remoteProviders.set(await this.api.api<Provider[]>('providers'));
-    this.selectDefault(this.thread());
+    for (const bot of this.bots())
+      if (!bot.spec().model && bot.spec().backend === 'api' && this.choices[0])
+        await bot.choose(this.choices[0]);
   }
   roots(roots: string[]) {
-    if (!this.host || this.active) throw Error('Finish the active turn before changing workspaces');
+    if (!this.host || this.bots().some((b) => b.running()))
+      throw Error('Finish the active turn before changing workspaces');
     this.host.setAllowedRoots(roots);
+    for (const bot of this.bots()) bot.lost('Local');
     this.studio.reset('Local');
     this.local.open(this.host.url);
     this.refreshLocal();
@@ -225,13 +214,13 @@ export class Workspace {
     if (!this.closed) await this.activate(this.sessionHub(base, session.token), session.user);
   }
   private async forgetSession() {
-    this.abort();
+    this.resetRoster();
     this.studio.reset('Cloud');
     this.cloud.close();
     this.api = undefined;
     this.account.set(null);
     this.remoteProviders.set([]);
-    this.details.set({});
+
     await Storage.removeItem('negiko.session');
     if (!this.closed) await this.switchMode(this.host ? 'Local' : 'Cloud');
   }
@@ -244,227 +233,182 @@ export class Workspace {
     }
   }
   private ensureIdle() {
-    if (this.active) throw Error('Stop the active turn first');
+    if (this.bots().some((b) => b.running())) throw Error('Stop running Bots first');
+  }
+  private resetRoster() {
+    for (const b of this.bots()) b.dispose();
+    this.bots.set([]);
+    this.selected.set(null);
+  }
+  private async loadLocal() {
+    const raw = await Storage.getItem(rosterKey);
+    if (this.closed) return;
+    if (raw === null) {
+      const spec = newBot('Negiko', 'local');
+      spec.workspace_dir = this.host!.ensureBotWorkspace('negiko');
+      this.bots.set([new Resident(this, spec)]);
+      await this.persist(this.bots()[0]);
+    } else this.bots.set((JSON.parse(raw) as RecordBot[]).map((b) => new Resident(this, b)));
+    this.selected.set(this.bots()[0] ?? null);
   }
   async switchMode(mode: Mode) {
     this.ensureIdle();
-    if (mode === 'Local' && !this.host) throw Error('Local mode requires the native app');
-    batch(() => {
-      this.mode.set(mode);
-      this.thread.set(blank());
-      this.prompt.set('');
-      this.threads.set(mode === 'Local' ? this.history : []);
-      this.selectDefault();
-    });
-    if (mode === 'Cloud') {
-      if (!this.api) {
-        this.openSettings();
-        return;
-      }
-      const [providers, threads] = await Promise.all([
-        this.api.api<Provider[]>('providers'),
-        this.api.api<Summary[]>('threads'),
-      ]);
-      this.remoteProviders.set(providers);
-      this.threads.set(threads);
-      this.selectDefault();
-    }
-  }
-  async open(summary: Summary) {
-    this.ensureIdle();
-    const thread =
-      this.mode() === 'Local'
-        ? this.history.find((t) => t.id === summary.id)
-        : await this.hub.api<Thread>('threads/' + summary.id);
-    if (!thread) throw Error('Thread not found');
-    this.prompt.set('');
-    this.thread.set(thread);
-    this.selectDefault(summary);
-  }
-  newThread() {
-    this.ensureIdle();
-    this.prompt.set('');
-    this.thread.set(blank());
-  }
-  async rename(title: string) {
-    this.ensureIdle();
-    const thread = this.thread();
-    title = title.trim();
-    if (!title) throw Error('Give this thread a title');
-    if (this.mode() === 'Cloud') await this.hub.api('threads/' + thread.id, 'PATCH', { title });
-    await this.save({ ...thread, title });
-  }
-  async remove() {
-    this.ensureIdle();
-    const id = this.thread().id;
-    if (this.mode() === 'Cloud') await this.hub.api('threads/' + id, 'DELETE');
-    this.threads.update((list) => list.filter((t) => t.id !== id));
-    this.newThread();
-    if (this.mode() === 'Local') {
-      this.history = this.history.filter((t) => t.id !== id);
-      await Storage.setItem(historyKey, JSON.stringify(this.history));
-    }
-  }
-  private async save(thread: Thread) {
-    this.thread.set(thread);
-    this.threads.update((list) => [thread, ...list.filter((t) => t.id !== thread.id)]);
-    if (this.mode() === 'Local') {
-      this.history = [thread, ...this.history.filter((t) => t.id !== thread.id)];
-      await Storage.setItem(historyKey, JSON.stringify(this.history));
-    }
-  }
-  send() {
-    if (this.active || this.busy()) return;
-    const selection = this.choice(),
-      text = this.prompt().trim();
-    if (!text) return;
-    if (!selection) {
-      this.openSettings();
-      this.notice.set('Choose a provider in Settings first');
+    await this.writes;
+    this.resetRoster();
+    this.mode.set(mode);
+    if (mode === 'Local') {
+      await this.loadLocal();
+      this.refreshLocal();
       return;
     }
-    const { provider, model } = selection;
-    const user: Message = {
-      id: uuid(),
-      role: 'user',
-      blocks: [{ type: 'text', text }],
-      created_at_ms: Date.now(),
-      model_tag: null,
-    };
-    const thread = this.thread();
-    const active: Active = {
-      thread,
-      user,
-      id: uuid(),
-      link: this.link,
-      fold: new Native.TurnAggregator(Date.now(), model),
-    };
-    this.active = active;
-    const messages = [...thread.messages, user];
-    batch(() => {
-      this.notice.set('');
-      this.prompt.set('');
-      this.thread.set({
-        ...thread,
-        title: thread.messages.length ? thread.title : text.split('\n')[0].slice(0, 48),
-        active_model: model,
-        active_provider_id: provider.provider_id,
-        messages,
-      });
-      this.draft.set({ text: '', reason: '', model, tools: {} });
+    if (!this.api) return;
+    const api = this.api;
+    const [providers, records] = await Promise.all([
+      api.api<Provider[]>('providers'),
+      api.api<RecordBot[]>('bots'),
+    ]);
+    if (api !== this.api || this.closed) return;
+    this.remoteProviders.set(providers);
+    this.bots.set(records.map((b) => new Resident(this, b)));
+    if (this.bots()[0]) await this.select(this.bots()[0]);
+  }
+  async select(b: Resident) {
+    this.selected.set(b);
+    await b.restore();
+  }
+  persist(bot: Resident) {
+    if (!this.bots().includes(bot)) return Promise.resolve();
+    const api = this.mode() === 'Cloud' ? this.hub : null;
+    const data = api ? bot.record(false) : this.bots().map((b) => b.record(true));
+    const next = this.writes.then(async () => {
+      if (api) await api.api('bots', 'POST', data);
+      else await Storage.setItem(rosterKey, JSON.stringify(data));
     });
-    void active.link
-      .send(
-        {
-          op: 'bot.turn_start',
-          provider_id: provider.provider_id,
-          model,
-          thread_id: thread.id,
-          messages,
-          parse_think_tags: this.parseThink(),
-        },
-        active.id,
+    this.writes = next.catch((e) => this.fail(e));
+    return next;
+  }
+  async saveBot(spec: BotSpec, existing?: Resident, auto = false) {
+    const node = this.link.nodes().find((n) => n.online && n.node_id === spec.node_id);
+    if (
+      !auto &&
+      spec.workspace_dir &&
+      this.bots().some(
+        (b) =>
+          b !== existing &&
+          b.spec().node_id === spec.node_id &&
+          overlaps(b.spec().workspace_dir, spec.workspace_dir),
       )
-      .catch((e) => {
-        if (this.active === active) this.abort(String(e));
-      });
+    )
+      throw Error('Choose a separate directory outside other Bot workspaces');
+    if (!node || !spec.name.trim()) throw Error('Enter a name and choose an online machine');
+    if (spec.backend === 'acp' && !node.agents.includes(spec.agent))
+      throw Error('Choose a configured agent');
+    if (
+      spec.backend === 'api' &&
+      !this.choices.some((c) => c.model === spec.model && c.provider.provider_id === spec.provider_id)
+    )
+      throw Error('Choose a model from Providers');
+    if (auto) {
+      if (spec.node_id !== 'local' || !this.host) throw Error('Select a remote workspace');
+      const old = this.host.url;
+      spec = { ...spec, workspace_dir: this.host.ensureBotWorkspace(spec.id) };
+      if (old !== this.host.url) {
+        for (const bot of this.bots()) bot.lost('Local');
+        this.studio.reset('Local');
+        this.local.open(this.host.url);
+        this.refreshLocal();
+      }
+    } else {
+      if (!spec.workspace_dir) throw Error('Choose a workspace directory');
+      if (
+        spec.node_id === 'local' &&
+        this.host &&
+        !node.allowed_roots.some(
+          (r) =>
+            spec.workspace_dir === r ||
+            spec.workspace_dir.startsWith(r + '/') ||
+            spec.workspace_dir.startsWith(r + '\\'),
+        )
+      ) {
+        this.roots([...node.allowed_roots, spec.workspace_dir]);
+      } else
+        await this.studio.request(spec.node_id, {
+          op: 'local.workspace_tree',
+          workspace: spec.workspace_dir,
+          path: '.',
+        });
+    }
+    if (
+      auto &&
+      this.bots().some(
+        (b) =>
+          b !== existing &&
+          b.spec().node_id === spec.node_id &&
+          overlaps(b.spec().workspace_dir, spec.workspace_dir),
+      )
+    )
+      throw Error('That directory already belongs to another Bot');
+    const bot = existing ?? new Resident(this, spec);
+    const prior = bot.spec();
+    if (existing) {
+      if (bot.running()) throw Error('Stop the Bot before editing');
+      if (
+        prior.backend !== spec.backend ||
+        prior.node_id !== spec.node_id ||
+        prior.workspace_dir !== spec.workspace_dir ||
+        prior.agent !== spec.agent
+      )
+        bot.reset();
+      if (
+        prior.system_prompt !== spec.system_prompt ||
+        prior.provider_id !== spec.provider_id ||
+        prior.model !== spec.model ||
+        prior.tools !== spec.tools
+      )
+        bot.resetSession();
+      bot.spec.set(spec);
+    } else this.bots.set([bot, ...this.bots()]);
+    try {
+      await this.persist(bot);
+    } catch (e) {
+      if (existing) bot.spec.set(prior);
+      else this.bots.update((l) => l.filter((b) => b !== bot));
+      throw e;
+    }
+    await this.select(bot);
   }
-  cancel() {
-    const a = this.active;
-    if (!a || a.cancel) return;
-    a.cancel = uuid();
-    void a.link.send({ op: 'bot.turn_cancel', thread_id: a.thread.id }, a.cancel).catch((e) => {
-      if (a === this.active) this.abort(String(e));
-    });
+  async deleteBot(b: Resident) {
+    if (b.running()) throw Error('Stop this Bot first');
+    await this.writes;
+    if (this.mode() === 'Cloud') await this.hub.api('bots/' + encodeURIComponent(b.spec().id), 'DELETE');
+    b.dispose();
+    this.bots.update((l) => l.filter((x) => x !== b));
+    if (this.mode() === 'Local')
+      await Storage.setItem(rosterKey, JSON.stringify(this.bots().map((x) => x.record(true))));
+    this.selected.set(null);
+    if (this.bots()[0]) await this.select(this.bots()[0]);
   }
-  private abort(reason = '') {
-    const a = this.active;
-    if (!a) return;
-    this.active = undefined;
-    a.fold.dispose();
-    this.thread.set(a.thread);
-    this.draft.set(null);
-    if (!this.prompt()) this.prompt.set((a.user.blocks[0] as { text: string }).text);
-    this.notice.set(reason);
-  }
-  private receive(mode: Mode, { id, payload: p }: Frame) {
+  private receive(mode: Mode, frame: Frame) {
+    const p = frame.payload;
     if (p.op === 'node.policy' && mode === 'Local') {
       this.refreshLocal();
       this.local.nodes.update((nodes) => nodes.map((n) => ({ ...n, security_mode: p.security_mode })));
     }
-    const a = this.active;
-    if (!a || a.link.mode !== mode) return;
-    if (a.cancel === id) {
-      if (p.op === 'ack') this.abort('Stopped');
-      else if (p.op === 'error') this.abort(p.message);
-      return;
+    if (p.op === 'node.presence') {
+      if (mode === 'Local') this.refreshLocal();
+      if (mode === this.mode()) for (const bot of this.bots()) if (!bot.node()) bot.lost(mode);
     }
-    if (id !== a.id) return;
-    if (p.op === 'error') {
-      this.abort(p.message);
-      return;
-    }
-    if (p.op !== 'bot.event' || p.thread_id !== a.thread.id) return;
-    try {
-      this.event(a, p.event);
-    } catch (e) {
-      this.abort(String(e));
-    }
-  }
-  private event(a: Active, e: StreamEvent) {
-    const d = this.draft()!;
-    if (e.kind === 'turn_completed' && e.stop_reason === 'cancelled') {
-      this.abort('Stopped');
-      return;
-    }
-    a.fold.push(JSON.stringify(e));
-    switch (e.kind) {
-      case 'thinking_delta':
-        this.draft.set({ ...d, reason: d.reason + e.text, since: d.since ?? Date.now() });
-        break;
-      case 'text_delta':
-        this.draft.set({ ...d, text: d.text + e.text, elapsed: d.elapsed ?? duration(d) });
-        break;
-      case 'tool_call_started':
-        this.draft.set({
-          ...d,
-          tools: { ...d.tools, [e.call_id]: { name: e.title || e.name, status: 'pending' } },
-        });
-        break;
-      case 'tool_call_status':
-        this.draft.set({
-          ...d,
-          tools: {
-            ...d.tools,
-            [e.call_id]: {
-              name: d.tools[e.call_id]?.name || e.call_id,
-              status: e.status,
-              preview: e.output_preview,
-            },
-          },
-        });
-        break;
-      case 'turn_completed': {
-        const message: Message = JSON.parse(a.fold.finish());
-        a.fold.dispose();
-        this.active = undefined;
-        this.details.update((prev) => ({
-          ...prev,
-          [message.id]: { tools: d.tools, elapsed: d.elapsed ?? duration(d) },
-        }));
-        this.draft.set(null);
-        void this.save({ ...this.thread(), messages: [...this.thread().messages, message] }).catch((e) =>
-          this.fail(e),
-        );
-        break;
-      }
-    }
+    for (const b of this.bots()) b.receive(mode, frame);
   }
   handoff(nodeId: string, agent: string, cwd: string, note: string, through: number) {
     const node = this.nodes.find((n) => n.node_id === nodeId);
-    if (!node || !node.agents.includes(agent) || !node.allowed_roots.includes(cwd))
+    if (
+      !node ||
+      !node.agents.includes(agent) ||
+      !node.allowed_roots.some((r) => r === cwd || cwd.startsWith(r + '/') || cwd.startsWith(r + '\\'))
+    )
       throw Error('Choose an online node, allowed workspace and agent');
-    const thread = this.thread();
+    const thread = this.selected()!.thread();
     const brief = Native.Protocol.buildDispatchBrief(
       JSON.stringify({ ...thread, messages: thread.messages.slice(0, through + 1) }),
       note,
@@ -473,7 +417,4 @@ export class Workspace {
     this.view.set('Studio');
     void this.studio.launch('acp', nodeId, cwd, agent, brief).catch(this.studio.fail);
   }
-}
-function duration(d: Draft) {
-  return d.since === undefined ? undefined : Date.now() - d.since;
 }

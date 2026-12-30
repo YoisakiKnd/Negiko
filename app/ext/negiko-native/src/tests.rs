@@ -290,3 +290,23 @@ async fn native_probe_merges_omitted_local_credentials_without_saving_overrides(
     );
     instance.dispose();
 }
+
+#[test]
+fn provision_workspace_without_granting_profile_access() {
+    let d = tempfile::tempdir().unwrap();
+    let mut host = EmbeddedNode::new(Some(d.path().to_string_lossy().into_owned())).unwrap();
+    assert!(host.ensure_bot_workspace("../other".into()).is_err());
+    let path = host.ensure_bot_workspace("negiko".into()).unwrap();
+    assert!(std::path::Path::new(&path).is_dir());
+    let url = host.url();
+    host.ensure_bot_workspace("second".into()).unwrap();
+    assert_eq!(host.url(), url);
+    let config = negiko_node::config::ConfigPaths::resolve(Some(d.path().to_owned()))
+        .unwrap()
+        .load()
+        .unwrap();
+    assert_eq!(
+        config.allowed_roots,
+        [d.path().canonicalize().unwrap().join("workspaces")]
+    );
+}

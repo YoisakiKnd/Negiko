@@ -64,7 +64,7 @@ export type StreamEvent =
       locations?: FileLocation[];
     }
   | { kind: 'tool_call_args_delta'; call_id: string; args_chunk: string }
-  | { kind: 'turn_completed'; stop_reason: string }
+  | { kind: 'turn_completed'; stop_reason: string; usage?: Usage | null }
   | { kind: 'error'; code: string; message: string };
 export type Frame = {
   id: string;
@@ -109,7 +109,31 @@ export type GitState = {
   worktrees: string[];
 };
 export type FileEntry = { name: string; is_dir: boolean; size_bytes: number | null };
+export type Usage = { input_tokens: number; output_tokens: number; reasoning_tokens: number };
+export type AgentDefinition = {
+  id: string;
+  label: string;
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+};
+export type RecipeDefinition = Omit<AgentDefinition, 'env'> & { run_in_pty: boolean };
+export type NodeConfig = {
+  op: 'local.config_state';
+  agents: AgentDefinition[];
+  recipes: RecipeDefinition[];
+  allowed_roots: string[];
+};
 export type StudioOp =
+  | NodeConfig
+  | { op: 'local.fs_diff_preview'; revision: string; path: string; unified_diff: string }
+  | {
+      op: 'local.exec_output';
+      exit_code: number | null;
+      stdout: string;
+      stderr: string;
+      timed_out: boolean;
+    }
   | { op: 'acp.spawned'; session_id: string }
   | { op: 'pty.opened'; session_id: string }
   | { op: 'acp.closed'; session_id: string; reason: string }

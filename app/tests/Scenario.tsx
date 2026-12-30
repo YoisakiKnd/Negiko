@@ -12,7 +12,13 @@ const bytes = (s: string) => new TextEncoder().encode(s);
 type Wire = string | Uint8Array;
 const dial: Dial = async (url) => {
   if (!url.endsWith('/api/v1/ws?token=session')) throw Error('Missing Hub token');
-  let pty = uuid();
+  let pty = uuid(),
+    written = '',
+    actorCwd = '',
+    commands = 0,
+    launches = 0;
+  const agents = new Map(),
+    recipes = new Map();
   const agent = uuid(),
     prompts = new Set<string>();
   const queue: Wire[] = [];
@@ -53,8 +59,60 @@ const dial: Dial = async (url) => {
       if (p.op.startsWith('acp.') || p.op.startsWith('pty.') || p.op.startsWith('local.')) {
         if (target !== 'n1') throw Error('Missing target node');
         switch (p.op) {
+          case 'local.config_get':
+          case 'local.agent_upsert':
+          case 'local.agent_remove':
+          case 'local.recipe_upsert':
+          case 'local.recipe_remove': {
+            if (p.agent) agents.set(p.agent.id, p.agent);
+            if (p.recipe) recipes.set(p.recipe.id, p.recipe);
+            if (p.agent_id) agents.delete(p.agent_id);
+            if (p.recipe_id) recipes.delete(p.recipe_id);
+            return reply({
+              op: 'local.config_state',
+              agents: [...agents.values()],
+              recipes: [...recipes.values()],
+              allowed_roots: ['/work'],
+            });
+          }
+          case 'local.exec': {
+            if (p.workspace !== '/work/main' || p.command !== 'pwd') throw Error('Unexpected command');
+            commands++;
+            return reply({
+              op: 'local.exec_output',
+              stdout: String(commands),
+              stderr: '',
+              exit_code: 0,
+              timed_out: false,
+            });
+          }
+          case 'local.workspace_tree':
+            return reply({
+              op: 'local.fs_entries',
+              entries: [{ name: 'notes.txt', is_dir: false, size_bytes: written.length }],
+            });
+          case 'local.workspace_read':
+            return reply({ op: 'local.fs_content', content: written, truncated: false });
+          case 'local.fs_diff':
+            if (p.workspace !== '/work/api' || p.path !== 'notes.txt') throw Error('wrong jail');
+            return reply({
+              op: 'local.fs_diff_preview',
+              revision: 'rev1',
+              path: p.path,
+              unified_diff: '--- a/notes.txt\n+++ b/notes.txt\n@@ -1 +1 @@\n-before\n+after\n',
+            });
+          case 'local.fs_write':
+            if (p.revision !== 'rev1' || p.workspace !== '/work/api' || p.path !== 'notes.txt')
+              throw Error('wrong write');
+            written = p.content;
+            return reply({ op: 'ack' });
+          case 'acp.close':
+            return reply({ op: 'ack' });
           case 'acp.spawn':
-            if (p.agent !== 'codex' || p.cwd !== '/work') throw Error('Wrong agent');
+            if (p.agent !== 'codex' || !['/work', '/work/main', '/work/cli'].includes(p.cwd))
+              throw Error('Wrong agent');
+            actorCwd = p.cwd;
+            if (p.cwd === '/work/cli' && ++launches > 1) throw Error('Spawned twice');
             return reply({ op: 'acp.spawned', session_id: agent });
           case 'acp.prompt': {
             const prompt = p.blocks[0].text;
@@ -65,6 +123,10 @@ const dial: Dial = async (url) => {
             acp({ kind: 'turn_started', turn_id: uuid(), provider_or_agent: 'codex' });
             acp({ kind: 'thinking_delta', text: 'Reviewing edits' });
             if (prompt === 'hold') return;
+            if (actorCwd === '/work/cli') {
+              acp({ kind: 'text_delta', text: 'Agent in ' + actorCwd + ' · ' + prompts.size });
+              return acp({ kind: 'turn_completed', stop_reason: 'end_turn' });
+            }
             if (!prompt.includes('Add tests')) throw Error('No dispatch note');
             acp({ kind: 'tool_call_started', call_id: 'edit', name: 'write' });
             acp({
@@ -189,9 +251,76 @@ const dial: Dial = async (url) => {
       event({ kind: 'turn_started', turn_id: uuid(), provider_or_agent: p.provider_id });
       event({ kind: 'thinking_delta', text: 'Private analysis', signature_delta: 'hidden-signature' });
       if (p.messages.at(-1).blocks[0].text === 'hold') return;
-      event({ kind: 'tool_call_started', call_id: 'tool', name: 'inspect' });
-      event({ kind: 'tool_call_args_delta', call_id: 'tool', args_chunk: '{}' });
-      event({ kind: 'tool_call_status', call_id: 'tool', status: 'completed', locations: [] });
+      const last = p.messages.at(-1);
+      const instruction = p.messages.filter((m: { role: string }) => m.role === 'user').at(-1)
+        ?.blocks[0].text;
+      if (instruction === '8 commands' || instruction === 'deny command') {
+        const previous = last.role === 'tool' ? last.blocks[0] : null;
+        if (previous?.is_error || !p.tools?.length) {
+          event({
+            kind: 'text_delta',
+            text: previous?.is_error
+              ? 'Denied, executions: ' + commands
+              : 'Completed commands: ' + commands,
+          });
+          return event({ kind: 'turn_completed', stop_reason: 'end_turn' });
+        }
+        const call_id = 'command-' + commands;
+        event({ kind: 'tool_call_started', call_id, name: 'run_command' });
+        event({ kind: 'tool_call_args_delta', call_id, args_chunk: JSON.stringify({ command: 'pwd' }) });
+        return event({ kind: 'turn_completed', stop_reason: 'tool_calls' });
+      }
+      if (instruction === 'check attachments') {
+        const [, file, folder, image, mention] = last.blocks;
+        if (
+          file.text !== '@file:brief.txt\nhello' ||
+          folder.text !== '@file:spec/brief.txt\nhello' ||
+          image.type !== 'image' ||
+          image.mime_type !== 'image/png' ||
+          !image.data_base64.startsWith('iVBOR') ||
+          !mention.text.startsWith('@file:notes.txt\n')
+        )
+          throw Error('Attachment replay failed');
+        event({ kind: 'text_delta', text: 'Received 4 attachments' });
+        return event({ kind: 'turn_completed', stop_reason: 'end_turn' });
+      }
+      if (last.blocks[0].text === 'write now') {
+        if (p.tools?.length !== 5 || p.system_prompt !== 'Workspace rules')
+          throw Error('Missing workspace tools or tuning');
+        event({ kind: 'tool_call_started', call_id: 'write', name: 'write_file' });
+        event({
+          kind: 'tool_call_args_delta',
+          call_id: 'write',
+          args_chunk: JSON.stringify({ path: 'notes.txt', content: 'after' }),
+        });
+        return event({ kind: 'turn_completed', stop_reason: 'tool_calls' });
+      }
+      if (last.role === 'tool') {
+        if (
+          written !== 'after' ||
+          last.blocks[0].is_error ||
+          last.blocks[0].call_id !== 'write' ||
+          !p.messages.at(-2).blocks.some((b: { type: string }) => b.type === 'tool_use')
+        )
+          throw Error('No completed write');
+        event({ kind: 'text_delta', text: 'Saved notes.txt' });
+        return event({
+          kind: 'turn_completed',
+          stop_reason: 'end_turn',
+          usage: {
+            input_tokens: 21,
+            output_tokens: 7,
+            reasoning_tokens: 3,
+            cache_read_input_tokens: 0,
+            cache_creation_input_tokens: 0,
+          },
+        });
+      }
+      if (!p.tools?.length) {
+        event({ kind: 'tool_call_started', call_id: 'tool', name: 'inspect' });
+        event({ kind: 'tool_call_args_delta', call_id: 'tool', args_chunk: '{}' });
+        event({ kind: 'tool_call_status', call_id: 'tool', status: 'completed', locations: [] });
+      }
       const count = p.messages.length;
       const result =
         p.model + ' saw ' + count + ' messages' + (p.parse_think_tags ? ' with parsing' : '');

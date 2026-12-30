@@ -263,6 +263,11 @@ x-project="negiko"
             model_tag: None,
         }],
         max_output_tokens: Some(128),
+        tools: vec![ToolSpec {
+            name: "read_file".into(),
+            description: "read".into(),
+            parameters: json!({"type":"object"}),
+        }],
         parse_think_tags: true,
         system_prompt: Some("temporary".into()),
         temperature: Some(0.5),
@@ -282,6 +287,7 @@ x-project="negiko"
     assert_eq!(body["messages"][1]["content"], "hey");
     assert_eq!(body["reasoning_effort"], "low");
     assert_eq!(body["temperature"], 0.5);
+    assert_eq!(body["tools"][0]["function"]["name"], "read_file");
     assert_eq!(body["max_completion_tokens"], 128);
     assert_eq!(headers["x-project"], "negiko");
     assert_eq!(headers["authorization"], "Bearer private");

@@ -24,8 +24,10 @@ Browser mixed-content and secure-context restrictions still apply.
 The desktop app starts a Node on a random 127.0.0.1 port. It reads the same
 configuration format as negikod. To use a separate directory, set
 NEGIKO_CONFIG_DIR before launch, e.g. `NEGIKO_CONFIG_DIR=$(mktemp -d) nsh run`.
-Do not run two clients with the same paired device credentials. A fresh Node
-has no allowed directories. In Settings → Nodes, add absolute directories;
+Do not run two clients with the same paired device credentials. The desktop app provisions the Negiko Bot in
+<config-dir>/workspaces/negiko on first use. Only the workspaces directory,
+not the profile containing credentials, is added to the allowed roots. A bare
+negikod has no roots by default. In Settings → Nodes, add absolute directories;
 replacing the allowlist restarts the local listener, closing previous sessions.
 Use Local only to cut the reverse connection. Prompt high risk denies actions
 requiring local confirmation when no confirmation handler is attached.
@@ -34,6 +36,33 @@ Settings → Providers saves local credentials in the Node's private providers.t
 Enter the base URL including the version prefix (e.g. https://api.openai.com/v1),
 not the full operation path. Local models, prompts and history do not get sent
 to a Hub when switching modes. Completed local threads use NSH Storage (5 MB).
+
+## Resident Bots
+
+Choose + New Bot for a separate workspace on an online machine. The desktop
+roster lives in negiko.local.bots. Cloud Bots belong to the signed-in user.
+Each has a separate context, prompt, approvals, and API or CLI backend. Use
+Ctrl/Cmd+K to switch contacts and models or agents. In Settings, choose Dark
+(default), Light or System, edit a provider and fetch models, or open CLI &
+Recipes to manage the selected Node's live definitions. Leaving an existing
+key blank preserves it. A native folder dialog selects directories for root
+grants; Linux requires zenity. Folder attachments use NSH's file picker.
+
+API workspace tools are opt-in. The model sees only the selected workspace.
+Review write_file diffs before allowing writes. Session grants for writes or
+commands apply to that tool in this Bot, not other Bots. Clear context to
+revoke them. Prompt-high-risk Nodes can require separate local confirmation.
+Tool results, attached files and images are sent to the selected provider.
+The automatic loop stops offering tools after eight rounds. Commands have a
+30-second default timeout (120 maximum) and 256 KiB combined output. They
+require sandbox-exec on macOS or /usr/bin/bwrap and user namespaces on Linux;
+commands and Bot Git status fail closed without a supported sandbox.
+
+ACP Bots reuse a live agent for successive prompts. Only configure trusted CLI
+programs: ACP filesystem callbacks check the workspace and prompt for edits,
+but an installed agent runs as the Node user, not in the API command sandbox.
+Clear context closes the agent. After restart, the visible history is restored,
+not the subprocess. Send to Studio starts an independent agent using a brief.
 
 ## Cloud
 
@@ -50,7 +79,7 @@ Parse <think> requests the Completions driver's incremental tag parser.
 Generate a pairing code under Nodes, then claim it on the intended machine
 with negikod or the native app. Unpair removes the device on the Hub; Forget
 local pairing stops the local tunnel and deletes the local credential file.
-Dispatch sends the selected visible history and optional instructions to the
+Send to Studio sends the selected visible history and optional instructions to the
 chosen machine. It starts the advertised agent, then submits one ACP prompt.
 Review the destination before sending local content to another machine.
 

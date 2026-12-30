@@ -1,6 +1,7 @@
+import { colors } from '../theme';
 import { signal, Scroll, View, Text } from 'nsh';
 import { joinPath, type Studio, type Pane } from '../studio';
-import { Action, Sheet, ink, muted, label, wrap, wash } from './kit';
+import { Action, Sheet, label, wrap } from './kit';
 const editors = { cursor: 'Cursor', vscode: 'VS Code', zed: 'Zed', finder: 'Finder' };
 
 export function LocalActionDock(props: { studio: Studio; pane: Pane }) {
@@ -16,7 +17,7 @@ export function LocalActionDock(props: { studio: Studio; pane: Pane }) {
       .directory()
       .slice(0, Math.max(p.cwd.length, p.directory().lastIndexOf('/'), p.directory().lastIndexOf('\\')));
   return (
-    <View style={{ gap: 7, padding: 10, backgroundColor: wash, borderRadius: 12 }}>
+    <View style={{ gap: 7, padding: 10, backgroundColor: colors().hover, borderRadius: 12 }}>
       <Text style={label}>{s.machine(p.node) + '  ·  ' + p.cwd}</Text>
       <View style={wrap}>
         <Action
@@ -56,7 +57,9 @@ export function LocalActionDock(props: { studio: Studio; pane: Pane }) {
       <If when={p.recipe()}>
         <Scroll style={{ maxHeight: 92 }}>
           <View selectable>
-            <Text style={{ color: ink, fontFamily: 'monospace', fontSize: 13 }}>{p.recipe()}</Text>
+            <Text style={{ color: colors().ink, fontFamily: 'monospace', fontSize: 13 }}>
+              {p.recipe()}
+            </Text>
           </View>
         </Scroll>
       </If>
@@ -65,7 +68,7 @@ export function LocalActionDock(props: { studio: Studio; pane: Pane }) {
           <Text style={label}>{p.gitError() || 'CHANGED FILES'}</Text>
           <Each of={git()?.changes}>
             {(change) => (
-              <Text style={{ color: ink }}>
+              <Text style={{ color: colors().ink }}>
                 {change().index_status +
                   change().worktree_status +
                   '  ' +
@@ -75,7 +78,9 @@ export function LocalActionDock(props: { studio: Studio; pane: Pane }) {
             )}
           </Each>
           <Text style={label}>WORKTREES</Text>
-          <Each of={git()?.worktrees}>{(path) => <Text style={{ color: muted }}>{path()}</Text>}</Each>
+          <Each of={git()?.worktrees}>
+            {(path) => <Text style={{ color: colors().secondary }}>{path()}</Text>}
+          </Each>
         </Scroll>
       </If>
       <If when={files()}>
@@ -108,7 +113,7 @@ export function LocalActionDock(props: { studio: Studio; pane: Pane }) {
               <View style={{ gap: 6 }}>
                 <Text style={label}>{preview().path}</Text>
                 <View selectable>
-                  <Text style={{ color: ink, fontFamily: 'monospace', fontSize: 13 }}>
+                  <Text style={{ color: colors().ink, fontFamily: 'monospace', fontSize: 13 }}>
                     {preview().text}
                   </Text>
                 </View>

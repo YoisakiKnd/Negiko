@@ -3,12 +3,31 @@ import type { Provider } from './src/types';
 
 const base = 'http://127.0.0.1:8787/api/v1/';
 const user = { id: 'u', username: 'operator', role: 'admin', daily_token_quota: null };
-async function signedIn() {
+async function signedIn(platform: 'macos' | 'ios' = 'ios') {
   const summary = {
     id: 'f8080eee-c424-4ef2-8546-1df6d582bf77',
     title: 'Last week',
     active_model: 'Beta',
     active_provider_id: 'byok',
+  };
+  const bot = {
+    id: 'resident',
+    name: 'Negiko',
+    badge: 'N',
+    color: '#2563eb',
+    node_id: 'n1',
+    workspace_dir: '/work/main',
+    backend: 'api',
+    provider_id: 'team',
+    model: 'Alpha',
+    agent: 'codex',
+    system_prompt: '',
+    parse: true,
+    tools: false,
+    temperature: 0.7,
+    budget: '',
+    max: '',
+    effort: '',
   };
   const resource = base + 'threads/' + summary.id;
   let admin = { ...user, daily_token_quota: null as number | null };
@@ -31,9 +50,32 @@ async function signedIn() {
   const app = await open('./tests/Scenario.tsx', {
     width: 1120,
     height: 1000,
+    platform,
     network: {
       ['POST ' + base + 'auth/login']: { body: { user, token: 'session' } },
-      [base + 'threads']: { body: [summary] },
+      [base + 'bots']: {
+        body: [
+          bot,
+          {
+            ...bot,
+            id: 'archived',
+            name: 'Last week',
+            workspace_dir: '/work/archive',
+            provider_id: 'byok',
+            model: 'Beta',
+            thread_id: summary.id,
+          },
+        ],
+      },
+      ['POST ' + base + 'bots']: (req) => ({ body: JSON.parse(req.body!) }),
+      ['DELETE ' + base + 'bots/archived']: { status: 204 },
+      [base + 'providers/personal/byok']: { body: ['https://example.org/v1', 'x-api-key'] },
+      ['POST ' + base + 'providers/probe']: { body: { models: [{ id: 'Delta' }] } },
+      ['PUT ' + base + 'providers/personal/byok']: (req) => {
+        const p = JSON.parse(req.body!);
+        Object.assign(providers[1], p);
+        return { body: providers[1] };
+      },
       [resource]: () => ({
         body: {
           ...summary,
@@ -149,7 +191,7 @@ test('Settings creates a private Completions profile without exposing its key', 
   expect(app.texts().includes('private-token')).toBe(false);
   await app.press('Close');
   await app.press('models');
-  expect(app.texts()).toContain('Gamma');
+  await app.waitFor('Gamma');
 });
 
 test('Shared stream, reasoning, tools, personal model replay and Studio handoff', async () => {
@@ -157,7 +199,7 @@ test('Shared stream, reasoning, tools, personal model replay and Studio handoff'
   await app.press('Close');
   await app.type('composer', 'Sketch plan');
   await app.press('Send');
-  await app.waitFor('Dispatch to CLI');
+  await app.waitUntil(() => app.texts().join(' ').includes('Alpha saw 1 messages'));
   expect(app.texts().join(' ')).toContain('Alpha saw 1 messages with parsing');
   expect(app.texts()).toContain('inspect · completed');
   await app.press('label:Copy code');
@@ -168,15 +210,18 @@ test('Shared stream, reasoning, tools, personal model replay and Studio handoff'
   await app.press('reasoning');
   await app.press('models');
   await app.press('Beta');
+  await app.press('Edit Bot');
   await app.press('Parse <think>');
+  await app.press('Save Bot');
+  await app.waitFor('composer');
   await app.type('composer', 'Refine plan');
   await app.press('Send');
   await app.waitUntil(() => app.texts().join(' ').includes('Beta saw 3 messages'));
   expect(app.texts().join(' ').includes('Beta saw 3 messages with parsing')).toBe(false);
-  await app.press('Dispatch');
+  await app.press('Send to Studio >> nth=3');
   await app.press('codex');
   await app.type('dispatch-note', 'Add tests');
-  await app.press('Send to Studio');
+  await app.press('dispatch-confirm');
   expect(app.texts()).toContain('codex · Build Mac');
   await app.waitFor('Allow once');
   expect(app.texts()).toContain('Quick approve');
@@ -226,27 +271,23 @@ test('Admin quota and pairing code preserve zeroes', async () => {
   expect(app.texts().join(' ')).toContain('Build Mac');
 });
 
-test('Cloud sidebar restores the model, renames and deletes a saved thread', async () => {
+test('Cloud roster restores a Bot context, renames and deletes the Bot', async () => {
   const app = await signedIn();
   await app.press('Close');
   await app.press('Last week');
   await app.waitFor('Restored prompt');
-  expect(app.texts()).toContain('Personal · Beta ▾');
-  await app.press('Edit thread');
-  await app.clear('thread-title');
-  await app.type('thread-title', 'Today');
-  await app.press('Rename');
+  expect(app.texts()).toContain('Beta');
+  await app.press('Edit Bot');
+  await app.clear('bot-name');
+  await app.type('bot-name', 'Today');
+  await app.press('Save Bot');
   await app.waitFor('Today');
-  await app.press('+ New thread');
-  await app.press('Today');
-  await app.waitFor('Restored prompt');
-  await app.press('Edit thread');
-  await app.press('Delete thread');
-  await app.waitFor('What shall we build?');
-  expect(app.texts().includes('Today')).toBe(false);
+  await app.press('Edit Bot');
+  await app.press('Delete Bot');
+  await app.press('Confirm delete');
+  await app.waitUntil(() => !app.texts().includes('Today'));
   expect(app.requests().some((r) => r.method === 'DELETE')).toBe(true);
 });
-
 async function terminal() {
   const app = await signedIn();
   await app.press('Close');
@@ -309,7 +350,7 @@ test('Private Hub session restore validates the token, logout and 401 forget it'
     height: 820,
     network: {
       [prefix + 'auth/me']: { body: user },
-      [prefix + 'threads']: { body: [] },
+      [prefix + 'bots']: { body: [] },
       [prefix + 'providers']: { body: [] },
       ['POST ' + prefix + 'auth/logout']: { status: 204 },
     },
@@ -360,4 +401,244 @@ test('Single, Split and Grid retain PTYs, the attached recipe and ACP priority',
   expect(app.texts().includes('Close PTY')).toBe(false);
   await app.press('Grid');
   expect(app.texts().filter((t) => t === 'Close PTY').length).toBe(3);
+});
+
+test('Production App seeds a sandboxed Bot and switches Obsidian, Light and System', async () => {
+  const app = await open('./App.tsx', {
+    width: 1120,
+    height: 900,
+    network: 'live',
+    host: { params: { temporaryNode: true } },
+  });
+  await app.waitFor('Online');
+  await app.waitFor('composer');
+  const data = JSON.parse(app.storage()['negiko.local.bots']);
+  expect(data[0].name).toBe('Negiko');
+  expect(data[0].workspace_dir).toContain('workspaces');
+  expect(app.viewStyle('app-shell')!.backgroundColor).toBe('#11151cff');
+  await app.press('Settings');
+  await app.press('Light');
+  await app.waitUntil(() => app.storage()['negiko.theme'] === 'light');
+  expect(app.viewStyle('app-shell')!.backgroundColor).toBe('#ffffffff');
+  await app.press('System');
+  await app.waitUntil(() => app.storage()['negiko.theme'] === 'system');
+  await app.press('Dark');
+  await app.waitUntil(() => app.storage()['negiko.theme'] === 'dark');
+});
+test('Resident API Bot previews, approves, continues, edits and regenerates', async () => {
+  const app = await signedIn();
+  await app.press('Close');
+  await app.press('+ New Bot');
+  await app.type('bot-name', 'Builder');
+  await app.clear('bot-workspace');
+  await app.type('bot-workspace', '/work/api');
+  await app.type('system-prompt', 'Workspace rules');
+  await app.press('Enable Workspace Tools');
+  await app.press('Create Bot');
+  await app.waitFor('Builder');
+  await app.type('composer', 'write now');
+  await app.press('Send');
+  await app.waitFor('Allow once');
+  await app.waitFor('workspace-diff');
+  expect(app.texts()).not.toContain('Saved notes.txt');
+  await app.press('Allow once');
+  await app.waitUntil(() => app.texts().join(' ').includes('21 input / 7 output / 3 reasoning tokens'));
+  expect(app.texts().join(' ')).toContain('Saved notes.txt');
+  await app.press('Edit & Resend');
+  await app.clear('composer');
+  await app.type('composer', 'different');
+  await app.press('Send');
+  await app.waitUntil(() => app.texts().join(' ').includes('Alpha saw 1 messages'));
+  await app.press('Regenerate');
+  await app.waitFor('Regenerate');
+  expect(app.texts().join(' ')).not.toContain('Saved notes.txt');
+});
+test('Resident ACP Bot pins its directory and keeps the session between prompts', async () => {
+  const app = await signedIn();
+  await app.press('Close');
+  await app.press('+ New Bot');
+  await app.type('bot-name', 'Coder');
+  await app.clear('bot-workspace');
+  await app.type('bot-workspace', '/work/cli');
+  await app.press('ACP CLI Agent');
+  await app.press('codex');
+  await app.press('Create Bot');
+  await app.waitFor('Coder');
+  for (const n of [1, 2]) {
+    await app.type('composer', 'hello ' + n);
+    await app.press('Send');
+    await app.waitUntil(() =>
+      app
+        .texts()
+        .join(' ')
+        .includes('Agent in /work/cli · ' + n),
+    );
+  }
+  expect(
+    app
+      .requests()
+      .some(
+        (r) => r.url === base + 'bots' && r.method === 'POST' && JSON.parse(r.body!).backend === 'acp',
+      ),
+  ).toBe(true);
+});
+test('Settings edits a provider, probes models and manages CLI and recipes', async () => {
+  const app = await signedIn();
+  await app.press('Providers');
+  await app.press('edit-byok');
+  await app.waitFor('EDIT PROVIDER');
+  await app.press('Test & Fetch Models');
+  await app.waitFor('model-Delta');
+  await app.press('model-Delta');
+  await app.press('Save provider');
+  await app.waitUntil(() => app.requests().some((r) => r.method === 'PUT'));
+  const req = app.requests().find((r) => r.method === 'PUT')!;
+  expect(JSON.parse(req.body!)).toMatchObject({
+    provider_id: 'byok',
+    api_key: null,
+    models: [{ id: 'Beta' }, { id: 'Delta' }],
+  });
+  await app.press('CLI & Recipes');
+  await app.waitFor('config-id');
+  for (const [kind, id] of [
+    ['agent', 'custom'],
+    ['recipe', 'lint'],
+  ]) {
+    if (kind === 'recipe') await app.press('Recipes');
+    await app.type('config-id', id);
+    await app.type('config-label', 'Initial');
+    await app.type('config-command', 'program');
+    await app.type('config-args', '["--test"]');
+    if (kind === 'agent') await app.type('config-env', '{"A":"B"}');
+    else await app.press('Run in PTY');
+    await app.press('Save ' + kind);
+    await app.waitFor('Edit ' + id);
+    await app.press('Edit ' + id);
+    await app.clear('config-label');
+    await app.type('config-label', 'Updated');
+    await app.press('Save ' + kind);
+    await app.waitFor('Updated · ' + id);
+    await app.press('Remove ' + id);
+    await app.waitUntil(() => !app.texts().includes('Updated · ' + id));
+  }
+});
+
+test('API command: Stop, Deny, session approval, eight tool rounds and reset', async () => {
+  const app = await signedIn();
+  await app.press('Close');
+  await app.press('Edit Bot');
+  await app.press('Enable Workspace Tools');
+  await app.press('Save Bot');
+  const start = async (prompt: string) => {
+    await app.clear('composer');
+    await app.type('composer', prompt);
+    await app.press('Send');
+    await app.waitFor('Allow for session');
+  };
+  await start('8 commands');
+  await app.press('Stop');
+  await app.waitFor('Stopped');
+  expect(app.texts()).not.toContain('Deny');
+  await start('deny command');
+  await app.press('Deny');
+  await app.waitUntil(() => app.texts().join(' ').includes('Denied, executions: 0'));
+  await start('8 commands');
+  await app.press('Allow for session');
+  await app.waitUntil(() => app.texts().join(' ').includes('Completed commands: 8'));
+  await app.press('Clear context');
+  await start('8 commands');
+  await app.press('Stop');
+});
+test('Dedicated workspaces exclude another Bot and all its descendants', async () => {
+  const app = await signedIn();
+  await app.press('Close');
+  await app.press('+ New Bot');
+  await app.type('bot-name', 'Overlap');
+  for (const path of ['/work', '/work/main', '/work/main/src']) {
+    await app.clear('bot-workspace');
+    await app.type('bot-workspace', path);
+    await app.press('Create Bot');
+    await app.waitFor('Choose a separate directory outside other Bot workspaces');
+  }
+  expect(app.requests().some((r) => r.method === 'POST' && r.url === base + 'bots')).toBe(false);
+});
+
+test('Attachments use NSH pickers, workspace mentions and canonical blocks', async () => {
+  const app = await signedIn('macos');
+  await app.press('Close');
+  const png = Uint8Array.from(
+    atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='),
+    (c) => c.charCodeAt(0),
+  );
+  app.onPick((p) =>
+    p.kind === 'images'
+      ? [{ name: 'pixel.png', type: 'image/png', data: png }]
+      : [
+          {
+            name: 'brief.txt',
+            relativePath: p.kind === 'folder' ? 'spec/brief.txt' : '',
+            type: 'text/plain',
+            data: new TextEncoder().encode('hello'),
+          },
+        ],
+  );
+  for (const [button, chip] of [
+    ['Attach File', 'brief.txt'],
+    ['Attach Folder', 'spec/brief.txt'],
+    ['Attach Image', 'pixel.png'],
+  ]) {
+    await app.press(button);
+    await app.waitFor(chip);
+  }
+  await app.press('Mention file');
+  await app.waitFor('notes.txt');
+  await app.press('notes.txt');
+  await app.waitFor('@notes.txt');
+  await app.type('composer', 'check attachments');
+  await app.press('Send');
+  await app.waitUntil(() => app.texts().join(' ').includes('Received 4 attachments'));
+  await app.press('Edit & Resend');
+  await app.waitFor('spec/brief.txt');
+  await app.waitFor('notes.txt');
+  await app.waitFor('Image');
+});
+
+test('Production App provisions distinct local Bot folders and keeps secrets out of Storage', async () => {
+  const app = await open('./App.tsx', {
+    width: 1180,
+    height: 940,
+    platform: 'macos',
+    network: 'live',
+    host: { params: { temporaryNode: true } },
+  });
+  await app.waitFor('Online');
+  await app.press('Settings');
+  await app.press('Completions');
+  await app.type('provider-name', 'Local lab');
+  await app.type('provider-url', 'http://127.0.0.1:39001/v1');
+  await app.type('provider-key', 'local-test-secret');
+  await app.type('provider-models', 'LabModel');
+  await app.press('Save provider');
+  await app.waitFor('Local lab');
+  await app.press('Close');
+  await app.waitFor('LabModel');
+  await app.press('+ New Bot');
+  await app.type('bot-name', 'Second');
+  await app.press('Create Bot');
+  await app.waitFor('Second');
+  const roster = () => JSON.parse(app.storage()['negiko.local.bots']);
+  await app.waitUntil(() => roster().length === 2);
+  const [second, first] = roster();
+  expect(second.workspace_dir === first.workspace_dir).toBe(false);
+  expect(second.workspace_dir).toContain('workspaces');
+  expect(first.model).toBe('LabModel');
+  expect(JSON.stringify(app.storage())).not.toContain('local-test-secret');
+  await app.press('workspace-browser');
+  await app.waitFor('Git status');
+  await app.press('Close');
+  await app.press('Edit Bot');
+  await app.press('Delete Bot');
+  await app.press('Confirm delete');
+  await app.waitUntil(() => roster().length === 1);
+  expect(roster()[0].name).toBe('Negiko');
 });

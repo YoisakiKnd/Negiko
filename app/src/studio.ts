@@ -196,13 +196,12 @@ export class Studio {
         this.refreshGit(p);
       }
   }
-  private request(node: string, payload: object): Promise<Reply> {
-    const { link, target } = this.w.route(node),
-      id = uuid();
+  request(node: string, payload: object, id: string = uuid()): Promise<Reply> {
+    const { link, target } = this.w.route(node);
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         if (this.pending.delete(id)) reject(Error('Node request timed out'));
-      }, 60000);
+      }, 130000);
       this.pending.set(id, { node, mode: link.mode, timer, resolve, reject });
       void link.send(payload, id, target).catch((e) => {
         clearTimeout(timer);
@@ -262,7 +261,10 @@ export class Studio {
   async launch(kind: 'pty' | 'acp', node: string, cwd: string, name: string, brief?: string) {
     if (this.launching()) throw Error('A session is already starting');
     const target = this.w.nodes.find((n) => n.node_id === node);
-    if (!target?.allowed_roots.includes(cwd) || (kind === 'acp' && !target.agents.includes(name)))
+    if (
+      !target?.allowed_roots.some((root) => cwd === root || cwd.startsWith(joinPath(root, ''))) ||
+      (kind === 'acp' && !target.agents.includes(name))
+    )
       throw Error('Select an online machine and allowed workspace');
     this.launching.set(true);
     try {

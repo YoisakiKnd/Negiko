@@ -47,6 +47,20 @@ async fn mock(cancelled: CancellationToken) -> String {
             .unwrap()
             .strip_prefix("Bearer ")
             .unwrap();
+        if last["content"] == "use test tool" {
+            assert_eq!(body["tools"][0]["function"]["name"], "read_file");
+            let event = json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"read-1","type":"function","function":{"name":"read_file","arguments":"{}"}}]},"finish_reason":"tool_calls"}]});
+            return (
+                StatusCode::OK,
+                [("content-type", "text/event-stream")],
+                Body::from(format!("data: {event}\n\ndata: [DONE]\n\n")),
+            );
+        }
+        if last["role"] == "tool" {
+            assert_eq!(last["tool_call_id"], "read-1");
+            assert_eq!(body["messages"][1]["tool_calls"][0]["id"], "read-1");
+            assert_eq!(body["messages"].as_array().unwrap().len(), 3);
+        }
         let failure = match last["content"].as_str() {
             Some("unauthorized") => Some((StatusCode::UNAUTHORIZED, "invalid_api_key".to_owned())),
             Some("bad request") => Some((StatusCode::BAD_REQUEST, "invalid_model".to_owned())),
@@ -971,6 +985,52 @@ async fn scoped_provider_edits_reuse_ciphertext_and_probe_without_leaking_secret
         json_response(h.post(&h.b, probe).json(&json!({"provider_id":"personal"}))).await["models"]
             [0]["id"],
         "personal"
+    );
+    h.server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn bots_are_private_and_tool_continuations_persist_once() {
+    let h = TestHub::new().await;
+    status(
+        h.post(&h.a, "bots")
+            .json(&json!({"id":"bad","backend":"shell"})),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    let mut bot = json!({"id":"one","name":"Negiko","node_id":"machine","workspace_dir":"/root/one","backend":"api"});
+    for name in ["Negiko", "Renamed"] {
+        bot["name"] = json!(name);
+        assert_eq!(json_response(h.post(&h.a, "bots").json(&bot)).await, bot);
+    }
+    assert_eq!(json_response(h.get(&h.a, "bots")).await, json!([bot]));
+    assert_eq!(json_response(h.get(&h.b, "bots")).await, json!([]));
+    status(h.post(&h.b, "bots").json(&bot), StatusCode::CONFLICT).await;
+    status(h.delete(&h.b, "bots/one"), StatusCode::NOT_FOUND).await;
+    status(h.delete(&h.a, "bots/one"), StatusCode::NO_CONTENT).await;
+    assert_eq!(json_response(h.get(&h.a, "bots")).await, json!([]));
+    let mut socket = h.web(&h.a).await;
+    presence(&mut socket).await;
+    let thread = Uuid::new_v4();
+    let path = format!("threads/{thread}");
+    let mut turn = json!({"op":"bot.turn_start","thread_id":thread,"provider_id":"shared","model":"model","tools":[{"name":"read_file","description":"read","parameters":{"type":"object"}}],"messages":[{"id":Uuid::new_v4(),"role":"user","created_at_ms":1,"blocks":[{"type":"text","text":"use test tool"}]}]});
+    send(&mut socket, None, turn.clone()).await;
+    loop {
+        if recv(&mut socket, "bot.event").await["event"]["kind"] == "turn_completed" {
+            break;
+        }
+    }
+    let mut messages = json_response(h.get(&h.a, &path)).await["messages"].take();
+    assert_eq!(messages[1]["blocks"][0]["type"], "tool_use");
+    messages.as_array_mut().unwrap().push(json!({"id":Uuid::new_v4(),"role":"tool","created_at_ms":2,"blocks":[{"type":"tool_result","call_id":"read-1","content":"file data","is_error":false}]}));
+    turn["messages"] = messages;
+    send(&mut socket, None, turn).await;
+    completed(&mut socket, thread).await;
+    let saved: CanonicalThread =
+        serde_json::from_value(json_response(h.get(&h.a, &path)).await).unwrap();
+    assert_eq!(
+        saved.messages.iter().map(|m| m.role).collect::<Vec<_>>(),
+        [Role::User, Role::Assistant, Role::Tool, Role::Assistant]
     );
     h.server.shutdown().await.unwrap();
 }

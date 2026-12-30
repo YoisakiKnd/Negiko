@@ -24,10 +24,34 @@ async function eventually(check) {
 async function run() {
   const dir = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'negiko-live-')));
   const root = join(dir, 'work');
-  const upstream = createServer((req, res) => {
+  const upstream = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const request = JSON.parse(Buffer.concat(chunks));
+    const last = request.messages.at(-1);
     assert.equal(req.url, '/v1/chat/completions');
     assert.equal(req.headers.authorization, 'Bearer test');
     res.writeHead(200, { 'content-type': 'text/event-stream' });
+    if (last.content === 'Browser streaming') {
+      assert.equal(request.tools.length, 5);
+      const call = {
+        index: 0,
+        id: 'edit-one',
+        type: 'function',
+        function: { name: 'write_file', arguments: quote({ path: 'bot.txt', content: 'approved' }) },
+      };
+      res.end(
+        'data: ' +
+          quote({
+            choices: [{ index: 0, delta: { tool_calls: [call] }, finish_reason: 'tool_calls' }],
+          }) +
+          '\n\ndata: [DONE]\n\n',
+      );
+      return;
+    }
+    assert.equal(last.role, 'tool');
+    assert.equal(last.tool_call_id, 'edit-one');
+    assert.equal(fs.readFileSync(join(root, 'bot.txt'), 'utf8'), 'approved');
     for (const content of ['<think>inner', ' process</think>', 'Hello browser'])
       res.write(
         'data: ' + quote({ choices: [{ index: 0, delta: { content }, finish_reason: null }] }) + '\n\n',
@@ -88,6 +112,10 @@ async function run() {
       token,
     );
     execFileSync('git', ['init', '-q', '-b', 'trunk', root]);
+    const actorRoot = join(dir, 'cli');
+    fs.mkdirSync(actorRoot);
+    const actorFile = join(actorRoot, 'file.txt');
+    fs.writeFileSync(actorFile, 'cli\n');
     const file = join(root, 'file.txt');
     fs.writeFileSync(file, 'original\n');
     fs.writeFileSync(
@@ -95,7 +123,7 @@ async function run() {
       [
         'node_name="Smoke node"',
         'security_mode="full_trust"',
-        'allowed_roots=[' + quote(root) + ']',
+        'allowed_roots=[' + quote(root) + ',' + quote(actorRoot) + ']',
         '[acp_agents.probe]',
         'label="Live ACP Probe"',
         'command=' + quote(bin('examples/acp_probe')),
@@ -111,6 +139,44 @@ async function run() {
     );
     const { code } = await request('nodes/pair/create', {}, token);
     execFileSync(bin('negikod'), ['--config', dir, 'pair', code, '--hub', origin]);
+    const nodes = await (
+      await fetch(origin + '/api/v1/nodes', { headers: { Authorization: 'Bearer ' + token } })
+    ).json();
+    await request(
+      'bots',
+      {
+        id: 'browser-bot',
+        name: 'Browser Bot',
+        backend: 'api',
+        color: '#2563EB',
+        badge: 'B',
+        node_id: nodes[0].node_id,
+        workspace_dir: root,
+        model: 'WebModel',
+        provider_id: 'browser',
+        tools: true,
+        agent: 'probe',
+        temperature: 0.7,
+        parse: true,
+        effort: '',
+        system_prompt: '',
+        max: '',
+        budget: '',
+      },
+      token,
+    );
+    await request(
+      'bots',
+      {
+        id: 'cli-bot',
+        name: 'CLI Bot',
+        backend: 'acp',
+        node_id: nodes[0].node_id,
+        workspace_dir: actorRoot,
+        agent: 'probe',
+      },
+      token,
+    );
     // Capture the real open_app argv rather than opening an editor on the developer's desktop.
     const record = join(dir, 'open-target');
     fs.writeFileSync(join(dir, 'code'), '#!/bin/sh\nprintf "%s" "$1" > "$EDITOR_RECORD"\n', {
@@ -157,24 +223,42 @@ async function run() {
     const button = (name) => page.getByRole('button', { name, exact: true }).click();
     const visible = (text) => page.getByText(text, { exact: true }).first().waitFor();
     await button('Connect to Hub');
-    const fields = page.locator('input');
-    assert.equal(await fields.first().inputValue(), origin);
-    await fields.nth(1).fill(credentials.username);
-    await fields.nth(2).fill(credentials.password);
+    const fields = page.locator('input').filter({ visible: true });
+    const offset = (await fields.count()) - 3;
+    assert.equal(await fields.nth(offset).inputValue(), origin);
+    await fields.nth(offset + 1).fill(credentials.username);
+    await fields.nth(offset + 2).fill(credentials.password);
     await button('Sign in');
     await visible('browser-test · admin');
     await button('Close');
     await visible('Online');
     await page.reload();
     await visible('Online');
-    await page.getByRole('textbox').first().fill('Browser streaming');
+    await button('CLI Bot');
+    const prompt = async (text) => {
+      await page.locator('textarea').last().fill(text);
+      await button('Send');
+    };
+    await prompt('first prompt');
+    await button('Allow for session');
+    await button('Allow for session');
+    await eventually(() => fs.readFileSync(actorFile, 'utf8') === 'cli\nedited\n');
+    await prompt('same ACP process');
+    await eventually(() => fs.readFileSync(actorFile, 'utf8') === 'cli\nedited\nedited\n');
+    await button('Browser Bot');
+    await page.locator('textarea').last().fill('Browser streaming');
     await button('Send');
+    await visible('Allow once');
+    if (process.env.NEGIKO_SMOKE_CAPTURE)
+      await page.screenshot({ path: process.env.NEGIKO_SMOKE_CAPTURE });
+    assert.equal(fs.existsSync(join(root, 'bot.txt')), false);
+    await button('Allow once');
     await visible('Hello browser');
     await button('▸ Reasoning');
     await visible('inner process');
-    await button('Dispatch');
+    await page.getByRole('button', { name: 'Send to Studio', exact: true }).last().click();
     await button('probe');
-    await button('Send to Studio');
+    await page.getByRole('button', { name: 'Send to Studio', exact: true }).last().click();
     await button('Allow once');
     await visible('+edited');
     assert.equal(fs.readFileSync(file, 'utf8'), 'original\n');
@@ -201,7 +285,7 @@ async function run() {
     await button('Split');
     await button('+ Terminal');
     await button('Open terminal');
-    const canvas = page.locator('canvas');
+    const canvas = page.locator('canvas[data-backend=webgl2],canvas[data-backend=webgpu]').last();
     await canvas.waitFor();
     await page.waitForFunction(() => window.snaps > 0);
     await canvas.click({ force: true });
@@ -239,7 +323,7 @@ async function run() {
     await page.getByText(/^PASS/).first().waitFor();
     assert.deepEqual(errors, []);
     console.log(
-      'PASS: session reload, shared SSE, ACP approval and edit, Git, preview, editor argv, recipe, split PTY, ' +
+      'PASS: session reload, resident ACP reuse, jailed Bot approval and continuation, shared SSE, ACP approval and edit, Git, preview, editor argv, recipe, split PTY, ' +
         backend +
         ' pixels and reconnect',
     );

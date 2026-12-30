@@ -4,6 +4,12 @@ use crate::{CanonicalMessage, ContentBlock, UnifiedEvent};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use uuid::Uuid;
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolSpec {
+    pub name: String,
+    pub description: String,
+    pub parameters: serde_json::Value,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentDefinition {
@@ -97,6 +103,8 @@ pub enum ControlOp {
         max_output_tokens: Option<u32>,
         #[serde(default)]
         parse_think_tags: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tools: Vec<ToolSpec>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         system_prompt: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -125,6 +133,8 @@ pub enum ControlOp {
     },
     #[serde(rename = "acp.cancel")]
     AcpCancel { session_id: Uuid },
+    #[serde(rename = "acp.close")]
+    AcpClose { session_id: Uuid },
     #[serde(rename = "acp.event")]
     AcpEvent {
         session_id: Uuid,
@@ -188,6 +198,49 @@ pub enum ControlOp {
         target: String,
         line: Option<u32>,
         column: Option<u32>,
+    },
+    #[serde(rename = "local.mkdir")]
+    LocalMkdir { path: String },
+    #[serde(rename = "local.workspace_tree")]
+    LocalWorkspaceTree { workspace: String, path: String },
+    #[serde(rename = "local.workspace_read")]
+    LocalWorkspaceRead { workspace: String, path: String },
+    #[serde(rename = "local.workspace_git")]
+    LocalWorkspaceGit { workspace: String },
+    #[serde(rename = "local.fs_diff")]
+    LocalFsDiff {
+        workspace: String,
+        path: String,
+        content: String,
+    },
+    #[serde(rename = "local.fs_diff_preview")]
+    LocalFsDiffPreview {
+        path: String,
+        unified_diff: String,
+        revision: String,
+    },
+    #[serde(rename = "local.fs_write")]
+    LocalFsWrite {
+        /// Revision from local.fs_diff; reject an edit if its base changed during review.
+        revision: String,
+        workspace: String,
+        path: String,
+        content: String,
+    },
+    #[serde(rename = "local.exec")]
+    LocalExec {
+        workspace: String,
+        command: String,
+        timeout_ms: Option<u64>,
+    },
+    #[serde(rename = "local.exec_cancel")]
+    LocalExecCancel { request_id: String },
+    #[serde(rename = "local.exec_output")]
+    LocalExecOutput {
+        exit_code: Option<i32>,
+        stdout: String,
+        stderr: String,
+        timed_out: bool,
     },
     #[serde(rename = "local.fs_tree")]
     LocalFsTree { path: String },

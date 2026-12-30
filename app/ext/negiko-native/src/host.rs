@@ -177,6 +177,48 @@ impl EmbeddedNode {
                 .map_err(error)?,
         )
     }
+    /// Editing metadata only; never expose the credential or private headers.
+    pub fn provider_endpoint(&self, id: String) -> Result<String, String> {
+        json(&self.node.provider_endpoint(&id).map_err(error)?)
+    }
+    /// Pick the directory itself, even if empty. NSH pickFolder returns only relative file names.
+    pub async fn choose_directory(this: Instance<Self>) -> Result<String, String> {
+        let task = this.with(|host| {
+            host.runtime().spawn(async move {
+                let (app, args): (&str, &[&str]) = if cfg!(target_os = "macos") {
+                    (
+                        "/usr/bin/osascript",
+                        &["-e", "POSIX path of (choose folder)"],
+                    )
+                } else if cfg!(windows) {
+                    let script = "Add-Type -AssemblyName System.Windows.Forms; \
+                    $d=New-Object System.Windows.Forms.FolderBrowserDialog; \
+                    if ($d.ShowDialog() -eq 'OK') { $d.SelectedPath }";
+                    (
+                        "powershell.exe",
+                        &["-NoProfile", "-STA", "-Command", script],
+                    )
+                } else {
+                    ("zenity", &["--file-selection", "--directory"])
+                };
+                tokio::process::Command::new(app).args(args).output().await
+            })
+        });
+        let out = task.await.map_err(error)?.map_err(error)?;
+        if !out.status.success() || out.stdout.is_empty() {
+            return Ok(String::new());
+        }
+        let path = PathBuf::from(
+            String::from_utf8(out.stdout)
+                .map_err(error)?
+                .trim_end_matches(['\r', '\n']),
+        );
+        Ok(path
+            .canonicalize()
+            .map_err(error)?
+            .to_string_lossy()
+            .into_owned())
+    }
     /// Probe a local profile without writing credentials or returning them to JS.
     pub async fn probe_provider(
         this: Instance<Self>,
@@ -193,6 +235,40 @@ impl EmbeddedNode {
     /// Remove a local provider by ID.
     pub fn remove_local_provider(&self, id: String) -> Result<bool, String> {
         self.node.remove_local_provider(&id).map_err(error)
+    }
+    /// Provision a private folder without granting access to credentials or other config files.
+    pub fn ensure_bot_workspace(&mut self, slug: String) -> Result<String, String> {
+        if slug.is_empty()
+            || slug.len() > 96
+            || !slug
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        {
+            return Err("Invalid workspace slug".into());
+        }
+        let mut root = self.paths.directory.canonicalize().map_err(error)?;
+        for part in ["workspaces", &slug] {
+            root.push(part);
+            if let Err(e) = fs::create_dir(&root)
+                && e.kind() != std::io::ErrorKind::AlreadyExists
+            {
+                return Err(error(e));
+            }
+            if !fs::symlink_metadata(&root).map_err(error)?.is_dir() {
+                return Err("Workspace is not a directory".into());
+            }
+        }
+        let parent = root
+            .parent()
+            .ok_or("Invalid workspace")?
+            .to_string_lossy()
+            .into_owned();
+        let mut roots = self.node.summary("local".into()).allowed_roots;
+        if !roots.contains(&parent) {
+            roots.push(parent);
+            self.replace_roots(roots).map_err(error)?;
+        }
+        Ok(root.to_string_lossy().into_owned())
     }
     /// Validate and persist absolute directories and restart the listener.
     pub fn set_allowed_roots(&mut self, roots: Vec<String>) -> Result<(), String> {

@@ -109,8 +109,16 @@ impl NodeHandle {
         let mut heartbeat = time::interval_at(Instant::now() + period, period);
         heartbeat.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
         let mut last_pong = Instant::now();
+        let mut jobs = tokio::task::JoinSet::new();
+        let mut cancels =
+            std::collections::HashMap::<String, tokio_util::sync::CancellationToken>::new();
         'socket: loop {
             let packet = tokio::select! {
+                Some(result)=jobs.join_next(),if !jobs.is_empty()=>{
+                    let (id, packet) = result?;
+                    cancels.remove(&id);
+                    packet
+                }
                 _ = heartbeat.tick(), if hub.is_some() => {
                     ensure!(last_pong.elapsed() < period * 4, "hub heartbeat expired");
                     let timestamp_ms = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as i64;
@@ -151,7 +159,30 @@ impl NodeHandle {
                                 continue;
                             }
                         }
-                        if let Op::PtySnapshotRequest { session_id } = frame.payload {
+                        // The same socket must remain responsive to Stop and heartbeat
+                        // while the child or a high-risk approval is pending.
+                        if let Op::LocalExecCancel { request_id } = frame.payload {
+                            if let Some(stop) = cancels.get(&request_id) { stop.cancel(); }
+                            Packet::control(&frame.id, Op::Ack)
+                        } else if matches!(frame.payload, Op::LocalExec { .. } | Op::LocalWorkspaceGit { .. } | Op::LocalFsWrite { .. }) {
+                            if jobs.len() >= 4 || cancels.contains_key(&frame.id) {
+                                Packet::error(&frame.id, "workspace operation busy")
+                            } else {
+                                let node = self.clone();
+                                let id = frame.id.clone();
+                                let stop = tokio_util::sync::CancellationToken::new();
+                                cancels.insert(id.clone(), stop.clone());
+                                jobs.spawn(async move {
+                                    let reply = tokio::select! {
+                                        biased;
+                                        _ = stop.cancelled() => Packet::error(&id, "Cancelled"),
+                                        p = node.request(origin, frame) => p,
+                                    };
+                                    (id, reply)
+                                });
+                                continue;
+                            }
+                        } else if let Op::PtySnapshotRequest { session_id } = frame.payload {
                             match self.0.ptys.snapshot(session_id,origin, Some(&events)) {
                                 Ok((snapshot, pending)) => {
                                     // Anything queued before the snapshot must go first,

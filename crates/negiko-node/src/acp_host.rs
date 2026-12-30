@@ -157,6 +157,15 @@ impl AcpHost {
             .send((option, origin))
             .map_err(|_| anyhow::anyhow!("permission cancelled"))
     }
+    pub fn close(&self, sid: Uuid) -> Result<()> {
+        // Drop the last sender: run() exits even if blocked on an outstanding permission.
+        self.sessions
+            .lock()
+            .unwrap()
+            .remove(&sid)
+            .context("unknown ACP session")?;
+        Ok(())
+    }
     pub fn shutdown(&self) {
         self.sessions.lock().unwrap().clear();
     }

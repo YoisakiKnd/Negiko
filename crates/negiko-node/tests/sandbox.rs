@@ -1,0 +1,165 @@
+use negiko_node::{NodeHandle, Origin, Packet, config::NodeConfig};
+use negiko_protocol::{ControlFrame, ControlOp as Op};
+use std::fs;
+async fn run(node: &NodeHandle, origin: Origin, payload: Op) -> Op {
+    let Packet::Control(f) = node
+        .request(
+            origin,
+            ControlFrame {
+                id: "op".into(),
+                target_node_id: None,
+                payload,
+            },
+        )
+        .await
+    else {
+        panic!()
+    };
+    f.payload
+}
+#[tokio::test]
+async fn sibling_workspace_is_not_a_capability() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let a = root.join("bot_a");
+    let b = root.join("bot_b");
+    fs::create_dir(&b).unwrap();
+    fs::write(b.join("secret"), "private").unwrap();
+    let w = a.to_string_lossy().to_string();
+    let node = NodeHandle::new(NodeConfig {
+        allowed_roots: vec![root.clone()],
+        ..Default::default()
+    })
+    .unwrap();
+    let local = |op| run(&node, Origin::Local, op);
+    assert_eq!(local(Op::LocalMkdir { path: w.clone() }).await, Op::Ack);
+    assert!(matches!(
+        local(Op::LocalMkdir {
+            path: format!("{w}/../../escape")
+        })
+        .await,
+        Op::Error { .. }
+    ));
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&b, a.join("link")).unwrap();
+    for p in [
+        "../bot_b/secret",
+        b.join("secret").to_str().unwrap(),
+        "link/secret",
+    ] {
+        if !cfg!(unix) && p.starts_with("link") {
+            continue;
+        }
+        for op in [
+            Op::LocalWorkspaceRead {
+                workspace: w.clone(),
+                path: p.into(),
+            },
+            Op::LocalFsWrite {
+                revision: "absent".into(),
+                workspace: w.clone(),
+                path: p.into(),
+                content: "bad".into(),
+            },
+            Op::LocalFsDiff {
+                workspace: w.clone(),
+                path: p.into(),
+                content: "bad".into(),
+            },
+        ] {
+            assert!(matches!(local(op).await, Op::Error { .. }));
+        }
+    }
+    let path = "src/new.txt".to_owned();
+    let content = "new text\n".to_owned();
+    let Op::LocalFsDiffPreview {
+        revision,
+        unified_diff,
+        ..
+    } = local(Op::LocalFsDiff {
+        workspace: w.clone(),
+        path: path.clone(),
+        content: content.clone(),
+    })
+    .await
+    else {
+        panic!("missing diff")
+    };
+    assert!(unified_diff.contains("+new text"));
+    let write = Op::LocalFsWrite {
+        revision,
+        workspace: w.clone(),
+        path: path.clone(),
+        content: content.clone(),
+    };
+    assert!(matches!(
+        run(&node, Origin::Hub, write.clone()).await,
+        Op::Error { .. }
+    ));
+    assert!(!a.join("src").exists());
+    assert_eq!(local(write.clone()).await, Op::Ack);
+    assert!(
+        matches!(local(write).await, Op::Error { .. }),
+        "stale preview reused"
+    );
+    assert_eq!(
+        local(Op::LocalWorkspaceRead {
+            workspace: w.clone(),
+            path
+        })
+        .await,
+        Op::LocalFsContent {
+            content,
+            truncated: false
+        }
+    );
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        let exec = |cmd: &str, ms| Op::LocalExec {
+            workspace: w.clone(),
+            command: cmd.into(),
+            timeout_ms: ms,
+        };
+        assert!(matches!(
+            run(&node, Origin::Hub, exec("echo bad", None)).await,
+            Op::Error { .. }
+        ));
+        let result = local(exec(
+            "cat src/new.txt; cat ../bot_b/secret; echo bad > ../bot_b/secret",
+            None,
+        ))
+        .await;
+        if cfg!(target_os = "linux") && !std::path::Path::new("/usr/bin/bwrap").exists() {
+            assert!(matches!(result, Op::Error { .. }));
+            return;
+        }
+        assert!(
+            matches!(&result,Op::LocalExecOutput{stdout,exit_code:Some(n),timed_out:false,..} if stdout=="new text\n"&&*n!=0),
+            "{result:?}"
+        );
+        assert_eq!(fs::read_to_string(b.join("secret")).unwrap(), "private");
+        assert!(matches!(
+            local(exec("sleep 5", Some(50))).await,
+            Op::LocalExecOutput {
+                timed_out: true,
+                ..
+            }
+        ));
+        assert!(
+            matches!(local(exec("yes abc | head -c 400000",None)).await,Op::LocalExecOutput{stdout,stderr,..} if stdout.len()==262144 && stderr.is_empty())
+        );
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(&a)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let status = local(Op::LocalWorkspaceGit { workspace: w }).await;
+        assert!(
+            matches!(&status,Op::LocalExecOutput{stdout,exit_code:Some(0),..} if stdout.contains("src")),
+            "{status:?}"
+        );
+    }
+}

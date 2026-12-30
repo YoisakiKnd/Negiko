@@ -1,3 +1,6 @@
+import { Tabs, Tab, Checkbox } from 'nsh/base';
+import { Definitions } from './Definitions';
+import { colors, scheme, appearance, type Scheme } from '../theme';
 import { Clipboard, signal, Text, View } from 'nsh';
 import {
   policies,
@@ -11,7 +14,7 @@ import {
 } from '../types';
 import { hubOrigin } from '../Transport';
 import type { Workspace } from '../workspace';
-import { Action, Field, Sheet, card, ink, jade, label, muted, row, wrap } from './kit';
+import { Action, Field, Sheet, Segments, card, label, row, wrap } from './kit';
 
 const scopePath = (scope: Scope) =>
   scope === 'shared' ? 'admin/providers/shared' : 'providers/personal';
@@ -39,7 +42,7 @@ function Account(props: { w: Workspace }) {
               <Action primary text="Sign in" on={() => auth('login')} />
               <Action text="Register" on={() => auth('register')} />
             </View>
-            <Text style={{ fontSize: 13, color: muted }}>
+            <Text style={{ fontSize: 13, color: colors().secondary }}>
               The first account on a new Hub becomes its administrator.
             </Text>
           </View>
@@ -47,7 +50,7 @@ function Account(props: { w: Workspace }) {
       >
         {(account) => (
           <View style={{ gap: 10 }}>
-            <Text style={{ fontWeight: 700, color: ink }}>
+            <Text style={{ fontWeight: 700, color: colors().ink }}>
               {account().username + ' · ' + account().role}
             </Text>
             <Text style={label}>{w.origin()}</Text>
@@ -78,17 +81,63 @@ function Providers(props: { w: Workspace }) {
     key = signal(''),
     models = signal(''),
     bearer = signal(false);
+  const editing = signal(''),
+    found = signal<Provider['models']>([]);
+  const clear = () => {
+    editing.set('');
+    key.set('');
+    name.set('');
+    url.set('');
+    models.set('');
+    found.set([]);
+    bearer.set(false);
+  };
+  const edit = (p: Provider) =>
+    w.run(async () => {
+      const endpoint: [string, string] =
+        p.badge === 'local'
+          ? JSON.parse(w.host!.providerEndpoint(p.provider_id))
+          : await w.hub.api(scopePath(p.badge) + '/' + encodeURIComponent(p.provider_id));
+      clear();
+      scope.set(p.badge);
+      editing.set(p.provider_id);
+      name.set(p.display_name);
+      protocol.set(p.protocol);
+      url.set(endpoint[0]);
+      bearer.set(endpoint[1] === 'bearer');
+      models.set(p.models.map((x) => x.id).join(', '));
+    });
+  const probe = () =>
+    w.run(async () => {
+      const data = {
+        provider_id: editing() || undefined,
+        base_url: url().trim() || undefined,
+        protocol: protocol(),
+        auth_style: bearer() ? 'bearer' : 'x-api-key',
+        api_key: key().trim() || undefined,
+      };
+      const list: Provider['models'] =
+        scope() === 'local'
+          ? JSON.parse(await w.host!.probeProvider(JSON.stringify(data)))
+          : (await w.hub.api<{ models: Provider['models'] }>('providers/probe', 'POST', data)).models;
+      found.set(list);
+      if (!list.length) throw Error('No models reported by the provider');
+    });
+  const selected = () =>
+    models()
+      .split(',')
+      .map((v) => v.trim())
+      .filter(Boolean);
+
   const save = () =>
     w.run(async () => {
-      const ids = [
-        ...new Set(
-          models()
-            .split(',')
-            .map((s) => s.trim())
-            .filter(Boolean),
-        ),
-      ];
-      if (!name().trim() || !ids.length || !url().trim() || (scope() !== 'local' && !key().trim()))
+      const ids = [...new Set(selected())];
+      if (
+        !name().trim() ||
+        !ids.length ||
+        !url().trim() ||
+        (scope() !== 'local' && !editing() && !key().trim())
+      )
         throw Error('Enter a name, base URL, model IDs and Hub provider key');
       const endpoint = new URL(url().trim());
       if (
@@ -100,21 +149,29 @@ function Providers(props: { w: Workspace }) {
       )
         throw Error('Use an HTTP(S) base URL without credentials or query');
       const profile = {
-        provider_id: uuid(),
+        provider_id: editing() || uuid(),
         display_name: name().trim(),
         protocol: protocol(),
         base_url: url().trim(),
         api_key: key().trim() || null,
-        models: ids.map((id) => ({ id })),
+        models: ids.map(
+          (id) =>
+            found().find((m) => m.id === id) ??
+            w.providers.find((p) => p.provider_id === editing())?.models.find((m) => m.id === id) ?? {
+              id,
+            },
+        ),
         auth_style: protocol() === 'anthropic_messages' && bearer() ? 'bearer' : 'x-api-key',
       };
       if (scope() === 'local')
         w.host!.upsertLocalProvider(JSON.stringify({ ...profile, scope: 'local' }));
-      else await w.hub.api(scopePath(scope()), 'POST', profile);
-      key.set('');
-      name.set('');
-      url.set('');
-      models.set('');
+      else
+        await w.hub.api(
+          scopePath(scope()) + (editing() ? '/' + encodeURIComponent(editing()) : ''),
+          editing() ? 'PUT' : 'POST',
+          profile,
+        );
+      clear();
       await w.refreshProviders();
     });
   const remove = (p: Provider) =>
@@ -133,14 +190,20 @@ function Providers(props: { w: Workspace }) {
         {(p) => (
           <View style={card}>
             <Text style={label}>{scopes[p().badge] + '  /  ' + protocols[p().protocol]}</Text>
-            <Text style={{ color: ink, fontWeight: 700 }}>{p().display_name}</Text>
-            <Text style={{ color: muted }}>
+            <Text style={{ color: colors().ink, fontWeight: 700 }}>{p().display_name}</Text>
+            <Text style={{ color: colors().secondary }}>
               {p()
                 .models.map((m) => m.id)
                 .join(' · ')}
             </Text>
             <If when={p().badge !== 'shared' || admin()}>
               <View style={row}>
+                <Action
+                  icon="edit"
+                  id={'edit-' + p().provider_id}
+                  text="Edit provider"
+                  on={() => edit(p())}
+                />
                 <Action danger text="Remove provider" on={() => remove(p())} />
               </View>
             </If>
@@ -152,15 +215,15 @@ function Providers(props: { w: Workspace }) {
         else={<Text style={label}>Sign in to add a personal provider.</Text>}
       >
         <View style={card}>
-          <Text style={label}>ADD PROVIDER</Text>
+          <Text style={label}>{editing() ? 'EDIT PROVIDER' : 'ADD PROVIDER'}</Text>
           <View style={wrap}>
-            <Each of={available()}>
+            <Each of={editing() ? [scope()] : available()}>
               {(s) => (
                 <Action
                   text={scopes[s()]}
                   active={scope() === s()}
                   on={() => {
-                    key.set('');
+                    clear();
                     scope.set(s());
                   }}
                 />
@@ -188,11 +251,49 @@ function Providers(props: { w: Workspace }) {
             placeholder="https://api.example.org/v1"
           />
           <Field
-            title={scope() === 'local' ? 'API key · optional for local servers' : 'API key'}
+            title={
+              editing()
+                ? 'API key · leave blank to keep stored secret'
+                : scope() === 'local'
+                  ? 'API key · optional for local servers'
+                  : 'API key'
+            }
             id="provider-key"
             value={key}
             secret
           />
+          <Action text="Test & Fetch Models" icon="refresh" active on={probe} />
+          <Each of={found()}>
+            {(m) => (
+              <View style={row}>
+                <Checkbox
+                  checked={selected().includes(m().id)}
+                  accessibilityLabel={m().id}
+                  onChange={(e) =>
+                    models.set(
+                      [...selected().filter((id) => id !== m().id), ...(e.checked ? [m().id] : [])].join(
+                        ', ',
+                      ),
+                    )
+                  }
+                />
+                <View
+                  testID={'model-' + m().id}
+                  onPress={() =>
+                    models.set(
+                      selected().includes(m().id)
+                        ? selected()
+                            .filter((v) => v !== m().id)
+                            .join(', ')
+                        : [...selected(), m().id].join(', '),
+                    )
+                  }
+                >
+                  <Text style={label}>{m().display_name || m().id}</Text>
+                </View>
+              </View>
+            )}
+          </Each>
           <Field title="Model IDs · comma separated" id="provider-models" value={models} />
           <Text style={label}>
             {scope() === 'local'
@@ -203,6 +304,9 @@ function Providers(props: { w: Workspace }) {
           </Text>
           <View style={row}>
             <Action text="Save provider" primary on={save} />
+            <If when={editing()}>
+              <Action text="Cancel edit" on={clear} />
+            </If>
           </View>
         </View>
       </If>
@@ -305,7 +409,7 @@ function Nodes(props: { w: Workspace }) {
           <Each of={w.cloud.nodes()}>
             {(node) => (
               <View style={wrap}>
-                <Text style={{ color: ink }}>
+                <Text style={{ color: colors().ink }}>
                   {node().display_name +
                     ' · ' +
                     (node().online ? 'Online' : 'Offline') +
@@ -323,7 +427,9 @@ function Nodes(props: { w: Workspace }) {
             {(ticket) => (
               <View style={{ gap: 6 }}>
                 <View selectable>
-                  <Text style={{ fontSize: 26, fontWeight: 700, color: jade }}>{ticket().code}</Text>
+                  <Text style={{ fontSize: 26, fontWeight: 700, color: colors().jade }}>
+                    {ticket().code}
+                  </Text>
                   <Text style={label}>{command(ticket().code)}</Text>
                 </View>
                 <Action
@@ -399,7 +505,7 @@ function Nodes(props: { w: Workspace }) {
             <Each of={roots()}>
               {(path) => (
                 <View style={wrap}>
-                  <Text style={{ color: ink }}>{path()}</Text>
+                  <Text style={{ color: colors().ink }}>{path()}</Text>
                   <Action
                     danger
                     text="Remove root"
@@ -408,6 +514,16 @@ function Nodes(props: { w: Workspace }) {
                 </View>
               )}
             </Each>
+            <Action
+              text="Browse Folder…"
+              icon="folderOpen"
+              on={() =>
+                w.run(async () => {
+                  const dir = await w.host!.chooseDirectory();
+                  if (dir) root.set(dir);
+                })
+              }
+            />
             <Field title="Absolute directory" id="workspace-root" value={root} />
             <Action
               text="Allow workspace"
@@ -430,25 +546,44 @@ export function SettingsModal(props: { w: Workspace }) {
   return (
     <Sheet title="Settings" close={() => w.settings.set(null)} notice={w.notice()}>
       <View style={wrap}>
+        <Text style={label}>Appearance</Text>
+        <Segments
+          items={['Dark', 'Light', 'System']}
+          value={scheme()[0].toUpperCase() + scheme().slice(1)}
+          set={(v) => appearance(v.toLowerCase() as Scheme)}
+        />
+      </View>
+      <Tabs>
         <Each
-          of={
-            w.account()?.role === 'admin'
-              ? ['Account', 'Providers', 'Nodes', 'Admin']
-              : ['Account', 'Providers', 'Nodes']
-          }
+          of={[
+            'Account',
+            'Providers',
+            'Nodes',
+            'CLI & Recipes',
+            ...(w.account()?.role === 'admin' ? ['Admin'] : []),
+          ]}
         >
           {(t) => (
-            <Action
-              text={t()}
-              active={tab() === t()}
-              on={() => {
+            <Tab
+              testID={t()}
+              accessibilityLabel={t()}
+              selected={tab() === t()}
+              onPress={() => {
                 tab.set(t());
                 w.notice.set('');
               }}
-            />
+              style={{ paddingHorizontal: 9, paddingVertical: 10 }}
+            >
+              <Text style={{ ...label, color: tab() === t() ? colors().jade : colors().secondary }}>
+                {t() === 'Nodes' ? 'Nodes & Workspaces' : t()}
+              </Text>
+            </Tab>
           )}
         </Each>
-      </View>
+      </Tabs>
+      <If when={tab() === 'CLI & Recipes'}>
+        <Definitions w={w} />
+      </If>
       <If when={tab() === 'Account'}>
         <Account w={w} />
       </If>

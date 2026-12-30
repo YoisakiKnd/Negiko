@@ -1,3 +1,4 @@
+import { colors } from '../theme';
 import {
   Clipboard,
   Scroll,
@@ -192,7 +193,7 @@ export function TerminalPane(props: { studio: Studio; pane: Pane }) {
         <Sheet title="Visible terminal" close={() => transcript.set(false)}>
           <Scroll horizontal>
             <View selectable>
-              <Text style={{ color: '#172B28', fontFamily: 'monospace' }}>{contents()}</Text>
+              <Text style={{ color: colors().ink, fontFamily: 'monospace' }}>{contents()}</Text>
             </View>
           </Scroll>
           <Action text="Font licenses" on={() => license.update((v) => !v)} />

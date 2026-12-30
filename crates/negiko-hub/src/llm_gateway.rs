@@ -164,6 +164,7 @@ async fn run(app: &App, turn: &Turn, payload: ControlOp) -> Result<Option<Messag
         messages,
         max_output_tokens: mut limit,
         parse_think_tags,
+        tools,
         system_prompt,
         temperature,
         reasoning_effort,
@@ -224,6 +225,7 @@ async fn run(app: &App, turn: &Turn, payload: ControlOp) -> Result<Option<Messag
     let mut request = LlmRequest::new(model, &thread);
     request.max_output_tokens = limit;
     request.parse_think_tags = parse_think_tags;
+    request.tools = tools.into_iter().map(Into::into).collect();
     request.system_prompt = system_prompt;
     request.temperature = temperature;
     request.reasoning_effort = reasoning_effort;

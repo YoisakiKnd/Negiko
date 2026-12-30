@@ -7,6 +7,7 @@ pub mod local_ops;
 pub mod pty_manager;
 
 mod definitions;
+mod sandbox;
 mod transport;
 use acp_host::AcpHost;
 use anyhow::{Context, Result, bail, ensure};
@@ -200,6 +201,17 @@ impl NodeHandle {
         });
     }
 
+    pub fn provider_endpoint(
+        &self,
+        id: &str,
+    ) -> Result<(String, negiko_protocol::AnthropicAuthStyle)> {
+        let profiles = self.0.providers.lock().unwrap();
+        let p = profiles
+            .iter()
+            .find(|p| p.provider_id == id)
+            .context("unknown provider")?;
+        Ok((p.base_url.clone(), p.auth_style))
+    }
     pub fn public_providers(&self) -> Vec<PublicProviderInfo> {
         self.0
             .providers
@@ -409,6 +421,10 @@ impl NodeHandle {
                     .decide(session_id, &request_id, &chosen_option_id, origin)?;
                 Op::Ack
             }
+            Op::AcpClose { session_id } => {
+                core.acp.close(session_id)?;
+                Op::Ack
+            }
             Op::AcpCancel { session_id } => {
                 core.acp.cancel(session_id)?;
                 Op::Ack
@@ -420,6 +436,7 @@ impl NodeHandle {
                 messages,
                 max_output_tokens,
                 parse_think_tags,
+                tools,
                 system_prompt,
                 temperature,
                 reasoning_effort,
@@ -458,6 +475,7 @@ impl NodeHandle {
                         let mut req = LlmRequest::new(&model, &thread);
                         req.max_output_tokens = max_output_tokens;
                         req.parse_think_tags = parse_think_tags;
+                        req.tools = tools.into_iter().map(Into::into).collect();
                         req.system_prompt = system_prompt;
                         req.temperature = temperature;
                         req.reasoning_effort = reasoning_effort;

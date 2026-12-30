@@ -362,6 +362,45 @@ async fn acp_subprocess_diff_dual_approval_and_session_grants() {
             "before\nedited\nedited\n"
         );
     }
+    assert_eq!(execute(&mut ws, Op::AcpClose { session_id }).await, Op::Ack);
+    assert!(matches!(op(&mut ws).await,Op::AcpClosed{session_id:s,..} if s==session_id));
+    assert!(matches!(
+        execute(&mut ws, Op::AcpCancel { session_id }).await,
+        Op::Error { .. }
+    ));
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn workspace_exec_can_be_cancelled_on_the_same_socket() {
+    if cfg!(target_os = "linux") && !Path::new("/usr/bin/bwrap").exists() {
+        return;
+    }
+    let dir = tempdir().unwrap();
+    let (_, mut ws) = serve(NodeHandle::new(config(&dir)).unwrap()).await;
+    let f = frame(Op::LocalExec {
+        workspace: dir
+            .path()
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned(),
+        command: "echo started > marker; sleep 20".into(),
+        timeout_ms: None,
+    });
+    ws.send(Message::Text(serde_json::to_string(&f).unwrap().into()))
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(4), async {
+        while !dir.path().join("marker").exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    send(&mut ws, Op::LocalExecCancel { request_id: f.id }).await;
+    assert_eq!(op(&mut ws).await, Op::Ack);
+    assert!(matches!(op(&mut ws).await,Op::Error{message,..} if message.contains("Cancelled")));
 }
 
 #[cfg(unix)]

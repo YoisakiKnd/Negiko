@@ -24,12 +24,14 @@ pub(crate) fn routes() -> Router<App> {
         .route("/providers/personal", post(personal))
         .route(
             "/providers/personal/{id}",
-            delete(remove_personal).put(edit_personal),
+            delete(remove_personal)
+                .put(edit_personal)
+                .get(personal_endpoint),
         )
         .route("/admin/providers/shared", post(shared))
         .route(
             "/admin/providers/shared/{id}",
-            delete(remove_shared).put(edit_shared),
+            delete(remove_shared).put(edit_shared).get(shared_endpoint),
         )
         .route("/providers/probe", post(probe))
 }
@@ -312,4 +314,30 @@ async fn probe(
         .await
         .map_err(|_| Error(StatusCode::BAD_GATEWAY, "model_discovery_failed"))?;
     Ok(Json(serde_json::json!({"models":models})))
+}
+
+async fn endpoint(app: &App, id: String, owner: Option<String>) -> Result<Json<(String, String)>> {
+    Ok(Json(
+        sqlx::query_as(
+            "SELECT base_url,auth_style FROM providers WHERE id=? AND owner_user_id IS ?",
+        )
+        .bind(id)
+        .bind(owner)
+        .fetch_one(&app.db)
+        .await?,
+    ))
+}
+async fn personal_endpoint(
+    s: Session,
+    State(app): State<App>,
+    Path(id): Path<String>,
+) -> Result<Json<(String, String)>> {
+    endpoint(&app, id, Some(s.user.id)).await
+}
+async fn shared_endpoint(
+    _: Admin,
+    State(app): State<App>,
+    Path(id): Path<String>,
+) -> Result<Json<(String, String)>> {
+    endpoint(&app, id, None).await
 }
