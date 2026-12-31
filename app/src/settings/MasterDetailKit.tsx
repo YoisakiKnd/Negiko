@@ -1,9 +1,9 @@
 import { Scroll, signal, Text, View, type JSX, type Signal } from 'nsh';
-import { Checkbox, Input, Popover, Switch } from 'nsh/base';
+import { Input, Popover } from 'nsh/base';
 import { colors } from '../theme';
 import { t } from '../i18n';
 import { Icon, type Glyph } from '../components/icons';
-import { Action, card, row, wrap } from '../components/kit';
+import { Action, BoxCheck, PillSwitch, card, row, wrap } from '../components/kit';
 
 export type MasterListItem = {
   id: string;
@@ -620,7 +620,8 @@ export function MasterDetailLayout(p: {
                     when={batchMode()}
                     else={<Icon name="grip" size={13} color={colors().muted} />}
                   >
-                    <Checkbox
+                    <BoxCheck
+                      testID={p.idPrefix + '-batch-check-' + item().id}
                       checked={batchSelected().includes(item().id)}
                       accessibilityLabel={item().title}
                       onChange={() => toggleBatchId(item().id)}
@@ -726,22 +727,23 @@ export function MasterDetailLayout(p: {
                 </View>
                 <If when={hdr().onToggleDisabled}>
                   <View style={{ ...row, gap: 6 }}>
-                    <Switch
-                      accessibilityLabel={t('p1.disabled')}
+                    <PillSwitch
+                      id={p.idPrefix + '-disabled-switch'}
+                      label={t('p1.disabled')}
+                      color={colors().amber}
                       checked={!!hdr().disabled}
-                      onChange={(e) => hdr().onToggleDisabled?.(e.checked)}
-                      checkedStyle={{ backgroundColor: colors().amber }}
+                      set={(next) => hdr().onToggleDisabled?.(next)}
                     />
                     <Text style={{ fontSize: 12, color: colors().secondary }}>{t('p1.disabled')}</Text>
                   </View>
                 </If>
                 <If when={hdr().onTogglePinned}>
                   <View style={{ ...row, gap: 6 }}>
-                    <Switch
-                      accessibilityLabel={t('p1.pinned')}
+                    <PillSwitch
+                      id={p.idPrefix + '-pinned-switch'}
+                      label={t('p1.pinned')}
                       checked={!!hdr().pinned}
-                      onChange={(e) => hdr().onTogglePinned?.(e.checked)}
-                      checkedStyle={{ backgroundColor: colors().accent }}
+                      set={(next) => hdr().onTogglePinned?.(next)}
                     />
                     <Text style={{ fontSize: 12, color: colors().secondary }}>{t('p1.pinned')}</Text>
                   </View>

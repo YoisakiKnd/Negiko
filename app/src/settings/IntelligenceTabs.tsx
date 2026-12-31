@@ -14,7 +14,7 @@ import {
   type WebSearchEngine,
 } from '../types';
 import type { Workspace } from '../workspace';
-import { Action, Field, Flag, Segments, card, label, row, wrap } from '../components/kit';
+import { Action, Field, Flag, PillSwitch, Segments, card, label, row, wrap } from '../components/kit';
 import { Icon } from '../components/icons';
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -173,9 +173,9 @@ export function PromptsAndSkillsTab(props: { w: Workspace }) {
                     .catch(() => previewSkill.set({ name: s().name, content: s().content || s().description }))
                 }
               />
-              <Flag
+              <PillSwitch
                 id={'skill-toggle-' + s().id}
-                text=""
+                label={s().name}
                 checked={s().enabled}
                 set={(enabled) =>
                   void w

@@ -674,7 +674,7 @@ const zhCN = {
   'toksave.title': 'Token 节省账本',
   'toksave.netSaved': '累计净省输入',
   'toksave.toolCompress': '工具输出脱水',
-  'toksave.dedupAndLazy': '重复读取拦截 / 延迟 Schema',
+  'toksave.dedupAndLazy': '重复读 · 延迟 Schema',
   'toksave.cacheHits': 'Prompt Cache 命中',
   'toksave.pill': '已省 %{count}',
   'toksave.dedupHits': '%{hits} 次拦截 · 省 %{lazy}',

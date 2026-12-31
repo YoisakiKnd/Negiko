@@ -2205,6 +2205,17 @@ test('v7 Settings Center: 4-group 13-page search, 10-theme live switch, P1 Maste
   // 2. Providers P1 Master-Detail + Capability Test (Streaming Chat & TTFT Probe)
   await app.press('Providers');
   await app.waitFor('providers-master-detail');
+  await app.press('providers-card-local-p');
+  const disabledSwitch = app.layout('providers-disabled-switch')!;
+  expect(disabledSwitch.width).toBeGreaterThanOrEqual(36);
+  expect(disabledSwitch.height).toBeGreaterThanOrEqual(20);
+  await app.press('providers-batch-btn');
+  const batchCheck = app.layout('providers-batch-check-local-p')!;
+  expect(batchCheck.width).toBeGreaterThanOrEqual(17);
+  expect(batchCheck.height).toBeGreaterThanOrEqual(17);
+  await app.press('providers-batch-check-local-p');
+  expect(app.accessibility('providers-batch-check-local-p')?.checked).toBe('true');
+  await app.press('providers-batch-btn');
   await app.press('providers-test-cap-probe_chat');
   await app.press('providers-run-test');
   await app.waitFor('providers-test-output');
@@ -2224,6 +2235,13 @@ test('v7 Settings Center: 4-group 13-page search, 10-theme live switch, P1 Maste
   await app.press('Token Saver');
   await app.waitFor('settings-page-toksave');
   await app.waitFor('toksave-preview-lab');
+  const tokenSwitch = app.layout('toksave-enabled-switch')!;
+  expect(tokenSwitch.width).toBeGreaterThanOrEqual(36);
+  expect(tokenSwitch.height).toBeGreaterThanOrEqual(20);
+  await app.press('toksave-enabled-switch');
+  await app.waitUntil(() => app.accessibility('toksave-enabled-switch')?.checked === 'false');
+  await app.press('toksave-enabled');
+  await app.waitUntil(() => app.accessibility('toksave-enabled-switch')?.checked === 'true');
   await app.press('run-toksave-preview');
   await app.waitFor('toksave-lab-result');
   expect(app.texts().join(' ')).toContain('[toksave folded]');
@@ -2232,6 +2250,9 @@ test('v7 Settings Center: 4-group 13-page search, 10-theme live switch, P1 Maste
   await app.press('BrowserUse');
   await app.waitFor('settings-page-browser');
   await app.waitFor('browser-relay-panel');
+  const webpSlider = app.layout('browser-webp-slider')!;
+  expect(webpSlider.width).toBeGreaterThanOrEqual(100);
+  expect(webpSlider.height).toBeGreaterThanOrEqual(20);
   await app.press('browser-relay-export');
   await app.waitUntil(() => app.texts().join(' ').includes('~/Negiko/browser-extension'));
   await app.press('browser-run-snapshot');

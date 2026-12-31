@@ -1,10 +1,10 @@
 import { Clipboard, signal, Text, View } from 'nsh';
-import { Checkbox, Input } from 'nsh/base';
+import { Input } from 'nsh/base';
 import { colors } from '../theme';
 import { t, tProtocol, tScope } from '../i18n';
 import { protocols, scopes, uuid, type Provider, type Scope } from '../types';
 import type { Workspace } from '../workspace';
-import { Action, Flag, row, wrap, label } from '../components/kit';
+import { Action, BoxCheck, Flag, row, wrap, label } from '../components/kit';
 import {
   CapabilityTestCard,
   ChipField,
@@ -600,7 +600,7 @@ export function ProvidersMasterDetail(props: { w: Workspace }) {
                 >
                   {(m) => (
                     <View style={row}>
-                      <Checkbox
+                      <BoxCheck
                         checked={selectedModels().includes(m().id)}
                         accessibilityLabel={m().id}
                         onChange={(e) =>

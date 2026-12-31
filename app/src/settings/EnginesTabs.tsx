@@ -1,5 +1,5 @@
 import { Clipboard, signal, Text, View } from 'nsh';
-import { Input, Slider } from 'nsh/base';
+import { Input } from 'nsh/base';
 import { colors } from '../theme';
 import { t } from '../i18n';
 import type {
@@ -14,7 +14,7 @@ import type {
   TokenSavingsSnapshot,
 } from '../types';
 import type { Workspace } from '../workspace';
-import { Action, Field, Flag, Segments, card, label, row, wrap } from '../components/kit';
+import { Action, Field, Flag, Segments, StyledSlider, card, label, row, wrap } from '../components/kit';
 import { Icon } from '../components/icons';
 
 function formatCompactTokens(n: number): string {
@@ -655,7 +655,8 @@ export function BrowserUseTab(props: { w: Workspace }) {
         <Text style={{ fontSize: 12, color: colors().secondary }}>
           {t('browser.webpQuality', { q: config().webp_quality })}
         </Text>
-        <Slider
+        <StyledSlider
+          testID="browser-webp-slider"
           accessibilityLabel="WebP Quality"
           min={30}
           max={95}

@@ -1,11 +1,11 @@
 import { Scroll, signal, Text, View } from 'nsh';
-import { Checkbox, Input } from 'nsh/base';
+import { Input } from 'nsh/base';
 import { colors } from '../theme';
 import { t } from '../i18n';
 import { uuid, type BotRoom, type BotRoomMessage } from '../types';
 import type { Workspace } from '../workspace';
 import { Icon } from './icons';
-import { Action, Field, Sheet, card, label, row, wrap } from './kit';
+import { Action, BoxCheck, Field, Sheet, card, label, row, wrap } from './kit';
 
 export function CreateRoomSheet(props: { w: Workspace; close: () => void }) {
   const { w, close } = props;
@@ -53,7 +53,7 @@ export function CreateRoomSheet(props: { w: Workspace; close: () => void }) {
         <Each of={w.bots()} key={(b) => b.spec().id}>
           {(b) => (
             <View style={{ ...row, gap: 8 }}>
-              <Checkbox
+              <BoxCheck
                 checked={chosenIds().includes(b().spec().id)}
                 accessibilityLabel={b().spec().name}
                 onChange={() => toggleBot(b().spec().id)}

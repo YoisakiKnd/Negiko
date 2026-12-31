@@ -1077,9 +1077,46 @@ export function BotView(props: { w: Workspace }) {
         <Sheet title={t('bot.paletteTitle')} close={() => palette.set(false)}>
           <Command
             items={items()}
+            accessibilityLabel={t('bot.paletteTitle')}
             placeholder={t('bot.palettePlaceholder')}
             autoFocus
-            style={{ height: 320 }}
+            style={{ width: '100%', height: 320, gap: 8 }}
+            searchBarStyle={{
+              height: 36,
+              flexDirection: 'row',
+              alignItems: 'center',
+              paddingHorizontal: 10,
+              borderWidth: 1,
+              borderColor: colors().lineStrong,
+              borderRadius: 8,
+              backgroundColor: colors().subtle,
+            }}
+            searchStyle={{
+              flex: 1,
+              height: 32,
+              fontSize: 13,
+              color: colors().ink,
+              placeholderColor: colors().muted,
+            }}
+            listStyle={{ flex: 1, minHeight: 0 }}
+            itemClass="focus:bg-blue-500/20 hover:bg-blue-500/10"
+            itemStyle={{
+              minHeight: 32,
+              paddingHorizontal: 10,
+              justifyContent: 'center',
+              borderRadius: 7,
+              color: colors().ink,
+              fontSize: 13,
+              cursor: 'pointer',
+            }}
+            groupStyle={{
+              paddingHorizontal: 10,
+              paddingVertical: 6,
+              color: colors().muted,
+              fontSize: 11.5,
+              fontWeight: 600,
+            }}
+            separatorStyle={{ height: 1, backgroundColor: colors().line }}
             onSelect={(e) => choose(e.id)}
             onCancel={() => palette.set(false)}
           />

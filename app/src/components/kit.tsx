@@ -1,5 +1,8 @@
 import { Overlay, Scroll, Text, View, type JSX, type Signal } from 'nsh';
-import { Input, Tooltip, Switch, ToggleGroup, Toggle } from 'nsh/base';
+import {
+  Checkbox, Input, Slider, Switch, Toggle, ToggleGroup, Tooltip,
+  type CheckboxProps, type SliderProps,
+} from 'nsh/base';
 import { colors } from '../theme';
 import { t } from '../i18n';
 import { Icon, type Glyph } from './icons';
@@ -277,21 +280,158 @@ export function Sheet(p: {
   );
 }
 
-export function Flag(p: { text: string; checked: boolean; set: (v: boolean) => void; id?: string }) {
+export function PillSwitch(p: {
+  id?: string;
+  label: string;
+  checked: boolean;
+  set: (v: boolean) => void;
+  color?: string;
+  disabled?: boolean;
+}) {
+  const activeColor = () => p.color ?? colors().accent;
   return (
-    <View style={row}>
-      <Switch
-        accessibilityLabel={p.text}
-        checked={p.checked}
-        onChange={(e) => p.set(e.checked)}
-        checkedStyle={{ backgroundColor: colors().accent }}
-      />
-      <View testID={p.id ?? p.text} onPress={() => p.set(!p.checked)} style={{ cursor: 'pointer' }}>
-        <Text style={{ fontSize: 13, color: colors().ink, fontSmoothing: 'antialiased' }}>
+    <Switch
+      testID={p.id}
+      accessibilityLabel={p.label}
+      checked={p.checked}
+      disabled={p.disabled}
+      onChange={(e) => p.set(e.checked)}
+      style={{
+        cursor: p.disabled ? 'not-allowed' : 'pointer',
+        opacity: p.disabled ? 0.45 : 1,
+        flexShrink: 0,
+      }}
+      trackStyle={{
+        width: 38,
+        height: 22,
+        borderRadius: 11,
+        padding: 2,
+        borderWidth: 1.5,
+        borderColor: p.checked ? activeColor() : colors().lineStrong,
+        backgroundColor: p.checked ? activeColor() : colors().canvas,
+        flexDirection: 'row',
+        alignItems: 'center',
+        transitionProperty: 'colors',
+        transitionDuration: 140,
+      }}
+      thumbStyle={{
+        width: 15,
+        height: 15,
+        borderRadius: 8,
+        backgroundColor: p.checked ? '#FFFFFF' : colors().secondary,
+        boxShadow: colors().shadowSm,
+        transform: [{ translateX: p.checked ? 16 : 0 }],
+        transitionProperty: 'transform, colors',
+        transitionDuration: 140,
+      }}
+    />
+  );
+}
+
+export function Flag(p: {
+  text: string;
+  desc?: string;
+  checked: boolean;
+  set: (v: boolean) => void;
+  id?: string;
+}) {
+  return (
+    <View
+      style={{
+        ...row,
+        width: '100%',
+        minHeight: 38,
+        paddingHorizontal: 12,
+        paddingVertical: 8,
+        borderRadius: 9,
+        borderCurve: 'continuous',
+        backgroundColor: colors().subtle,
+        borderWidth: 1,
+        borderColor: colors().line,
+        justifyContent: 'space-between',
+        gap: 12,
+        cursor: 'pointer',
+      }}
+      hoverStyle={{ backgroundColor: colors().hover }}
+    >
+      <View
+        testID={p.id ?? p.text}
+        onPress={() => p.set(!p.checked)}
+        style={{ flex: 1, minWidth: 0, gap: 2 }}
+      >
+        <Text style={{ fontSize: 13, fontWeight: 500, color: colors().ink, fontSmoothing: 'antialiased' }}>
           {p.text}
         </Text>
+        <If when={p.desc}>
+          <Text style={{ fontSize: 11.5, color: colors().muted }}>{p.desc}</Text>
+        </If>
       </View>
+      <PillSwitch
+        id={p.id ? p.id + '-switch' : undefined}
+        label={p.text}
+        checked={p.checked}
+        set={p.set}
+      />
     </View>
+  );
+}
+
+export function BoxCheck(p: Pick<CheckboxProps, 'testID' | 'accessibilityLabel' | 'checked' | 'onChange'>) {
+  return (
+    <Checkbox
+      testID={p.testID}
+      accessibilityLabel={p.accessibilityLabel}
+      checked={p.checked}
+      onChange={p.onChange}
+      style={{ cursor: 'pointer', flexShrink: 0 }}
+      indicatorStyle={{
+        width: 17,
+        height: 17,
+        borderRadius: 5,
+        borderWidth: 1.5,
+        borderColor: p.checked ? colors().accent : colors().lineStrong,
+        backgroundColor: p.checked ? colors().accent : colors().canvas,
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}
+      indicator={p.checked ? <Icon name="check" size={11} color="#FFFFFF" /> : undefined}
+    />
+  );
+}
+
+export function StyledSlider(p: Pick<
+  SliderProps, 'testID' | 'accessibilityLabel' | 'min' | 'max' | 'step' | 'value' | 'onChange'
+>) {
+  return (
+    <Slider
+      testID={p.testID}
+      accessibilityLabel={p.accessibilityLabel}
+      min={p.min}
+      max={p.max}
+      step={p.step}
+      value={p.value}
+      onChange={p.onChange}
+      style={{ width: '100%', height: 24, justifyContent: 'center' }}
+      trackStyle={{ width: '100%', height: 24, justifyContent: 'center', cursor: 'pointer' }}
+      indicatorStyle={{
+        width: '100%',
+        height: 6,
+        borderRadius: 999,
+        backgroundColor: colors().subtle,
+        borderWidth: 1,
+        borderColor: colors().lineStrong,
+      }}
+      rangeStyle={{ height: 6, borderRadius: 999, backgroundColor: colors().accent }}
+      thumbStyle={{
+        width: 16,
+        height: 16,
+        borderRadius: 8,
+        backgroundColor: '#FFFFFF',
+        borderWidth: 2,
+        borderColor: colors().accent,
+        boxShadow: colors().shadowSm,
+      }}
+    />
   );
 }
 

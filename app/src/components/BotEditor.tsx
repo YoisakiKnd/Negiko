@@ -1,6 +1,6 @@
 import { Text, View, signal, type Signal } from 'nsh';
-import { Input, Slider } from 'nsh/base';
-import { Action, Field, Flag, Segments, Sheet, row, wrap, label, card } from './kit';
+import { Input } from 'nsh/base';
+import { Action, Field, Flag, Segments, Sheet, StyledSlider, row, wrap, label, card } from './kit';
 import { colors } from '../theme';
 import { t } from '../i18n';
 import type { Workspace } from '../workspace';
@@ -165,7 +165,8 @@ export function Tune(props: { spec: Signal<BotSpec>; w?: Workspace }) {
         <Text style={label}>
           {t('editor.temperature', { v: spec().temperature.toFixed(2) })}
         </Text>
-        <Slider
+        <StyledSlider
+          testID="bot-temperature-slider"
           accessibilityLabel={t('editor.temperatureLabel')}
           min={0}
           max={2}
