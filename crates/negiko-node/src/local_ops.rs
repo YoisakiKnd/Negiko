@@ -241,7 +241,12 @@ impl NodeHandle {
 
     async fn recipe(&self, r: &Recipe, cwd: PathBuf, id: &str, origin: Origin) -> Result<Op> {
         let run_id = Uuid::new_v4();
+        let (env, mask) = self.recipe_env(&r.id, origin)?;
         if r.run_in_pty {
+            ensure!(
+                env.is_empty(),
+                "recipe environments require captured output, not PTY"
+            );
             let session = self
                 .0
                 .ptys
@@ -261,6 +266,7 @@ impl NodeHandle {
             });
         }
         let mut child = Command::new(&r.command)
+            .envs(env)
             .args(&r.args)
             .current_dir(cwd)
             .kill_on_drop(true)
@@ -274,12 +280,14 @@ impl NodeHandle {
         let id = id.to_owned();
         tokio::spawn(async move {
             let (status, out, err) = tokio::join!(child.wait(), capture(stdout), capture(stderr));
+            let mut output = out + &err;
+            mask.clean(&mut output);
             bus.emit(
                 &id,
                 Op::LocalRecipeFinished {
                     run_id,
                     exit_code: status.ok().and_then(|s| s.code()),
-                    output: out + &err,
+                    output,
                 },
             );
         });
@@ -404,7 +412,7 @@ impl NodeHandle {
     }
 }
 
-async fn capture(mut reader: impl AsyncRead + Unpin) -> String {
+pub(crate) async fn capture(mut reader: impl AsyncRead + Unpin) -> String {
     let mut bytes = vec![];
     let _ = (&mut reader).take(512 * 1024).read_to_end(&mut bytes).await;
     // Drain even after the preview fills, so verbose jobs cannot deadlock.

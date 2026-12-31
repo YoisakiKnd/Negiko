@@ -15,6 +15,7 @@ pub mod provider;
 pub mod rpc;
 pub mod studio;
 pub mod thread;
+pub mod v7_intelligence;
 
 pub use binary::*;
 pub use cli::*;
@@ -24,3 +25,4 @@ pub use provider::*;
 pub use rpc::*;
 pub use studio::*;
 pub use thread::*;
+pub use v7_intelligence::*;

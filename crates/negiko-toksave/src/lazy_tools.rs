@@ -24,7 +24,7 @@ fn group(name: &str) -> String {
                 .unwrap_or(mcp)
         );
     }
-    for group in ["web", "browser", "computer"] {
+    for group in ["web", "browser", "computer", "memory"] {
         if name == group
             || name
                 .strip_prefix(group)
@@ -134,7 +134,12 @@ pub fn project_tools(
         tools.retain(|t| group(&t.name) != "computer");
         tools.extend(negiko_protocol::computer_tools());
     }
-    if !computer && !browser && !tools.iter().any(|t| t.name == ACTIVATE) {
+    let memory = tools.iter().any(|t| t.name == "memory");
+    if memory {
+        tools.retain(|t| group(&t.name) != "memory");
+        tools.extend(negiko_protocol::memory_tools());
+    }
+    if !computer && !browser && !memory && !tools.iter().any(|t| t.name == ACTIVATE) {
         return (tools, 0);
     }
     tools.retain(|t| t.name != ACTIVATE);

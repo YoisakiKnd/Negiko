@@ -36,6 +36,14 @@ fn background_request(origin: Origin, op: &Op) -> bool {
         || matches!(
             op,
             Op::LocalExec { .. }
+                | Op::LocalWebSearch { .. }
+                | Op::LocalWebFetch { .. }
+                | Op::SearchGlobal { .. }
+                | Op::CronRunNow { .. }
+                | Op::ProbeCliAgent { .. }
+                | Op::ProbeWebSearch { .. }
+                | Op::ProbeActivePorts
+                | Op::ProbeSshHost { .. }
                 | Op::ComputerDoctor
                 | Op::ComputerListApps
                 | Op::ComputerLaunchApp { .. }
@@ -84,6 +92,7 @@ impl NodeHandle {
     /// Native loopback clients only. Reject browser-origin requests and DNS
     /// rebinding hosts: the loopback endpoint carries local operator privileges.
     pub async fn serve(&self, listener: TcpListener) -> Result<()> {
+        self.start_scheduler();
         ensure!(
             listener.local_addr()?.ip().is_loopback(),
             "listen address must be loopback"
