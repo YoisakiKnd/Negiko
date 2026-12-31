@@ -32,6 +32,10 @@ uuid = { workspace = true, features = ["v4"] }
 cap-std = "4.0.3"
 sha2 = "0.10"
 zeroize = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+chacha20poly1305 = "0.10"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+serde_yaml_ng = "0.10"
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["process"] }

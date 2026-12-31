@@ -1,5 +1,6 @@
 //! Stdio and HTTP MCP JSON-RPC 2.0 client for tool discovery and execution.
 use crate::config::enriched_path;
+use crate::secrets_vault::{Redactions, SecretsVault, variables};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use negiko_protocol::{McpServerDefinition, McpToolSpec, McpTransport};
 use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
@@ -14,7 +15,7 @@ const MCP_TIMEOUT: Duration = Duration::from_secs(30);
 const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 
 #[cfg(unix)]
-struct Group(rustix::process::Pid);
+pub(crate) struct Group(pub(crate) rustix::process::Pid);
 #[cfg(unix)]
 impl Drop for Group {
     fn drop(&mut self) {
@@ -104,10 +105,11 @@ use std::{
 };
 const MAX_RESPONSE: usize = 8 * 1024 * 1024;
 type Slot = Arc<tokio::sync::Mutex<Session>>;
-#[derive(Default)]
-pub(crate) struct Clients(Mutex<HashMap<(String, bool), Slot>>);
+pub(crate) struct Clients(Mutex<HashMap<(String, bool), Slot>>, SecretsVault);
 #[derive(Default)]
 pub(crate) struct Session {
+    vault: Option<SecretsVault>,
+    mask: Redactions,
     process: Option<Process>,
     http: Option<HttpSession>,
     transport: Option<McpTransport>,
@@ -125,6 +127,12 @@ struct Process {
     next: u64,
 }
 impl Clients {
+    pub fn new(vault: SecretsVault) -> Self {
+        Self(Mutex::default(), vault)
+    }
+    pub fn clear(&self) {
+        self.0.lock().unwrap().clear();
+    }
     pub fn reset(&self, id: &str) {
         self.0.lock().unwrap().retain(|(key, _), _| key != id);
     }
@@ -133,7 +141,12 @@ impl Clients {
             .lock()
             .unwrap()
             .entry((id.into(), origin == Origin::Hub))
-            .or_default()
+            .or_insert_with(|| {
+                Arc::new(tokio::sync::Mutex::new(Session {
+                    vault: (origin == Origin::Local).then(|| self.1.clone()),
+                    ..Session::default()
+                }))
+            })
             .clone()
     }
 }
@@ -152,8 +165,12 @@ impl Session {
         method: &str,
         params: Value,
     ) -> Result<Value> {
-        if self.transport.as_ref() != Some(&server.transport) {
+        let mut transport = server.transport.clone();
+        let mask = Redactions::resolve(variables(&mut transport), self.vault.as_ref())?;
+        if self.transport.as_ref() != Some(&server.transport) || self.mask != mask {
             *self = Self {
+                vault: self.vault.clone(),
+                mask,
                 transport: Some(server.transport.clone()),
                 ..Default::default()
             };
@@ -167,7 +184,7 @@ impl Session {
             self.failures = 0;
         }
         let work = async {
-            match &server.transport {
+            match &transport {
                 McpTransport::Http { url, headers } => {
                     if self.http.is_none() {
                         self.http = Some(http_session(url, headers).await?);
@@ -218,7 +235,17 @@ impl Session {
         } else {
             self.failures = 0;
         }
-        result
+        match result {
+            Ok(mut value) => {
+                self.mask.json(&mut value);
+                Ok(value)
+            }
+            Err(e) => {
+                let mut message = e.to_string();
+                self.mask.clean(&mut message);
+                bail!("{message}")
+            }
+        }
     }
     async fn list(&mut self, server: &McpServerDefinition, key: &str) -> Result<Vec<Value>> {
         let mut params = json!({});
@@ -272,7 +299,10 @@ impl NodeHandle {
         match op {
             Op::LocalMcpProbe { .. } => {
                 // Reset only this origin, serialized with its existing calls.
-                *client = Session::default();
+                *client = Session {
+                    vault: client.vault.clone(),
+                    ..Default::default()
+                };
                 client.request(&server, "ping", json!({})).await?;
                 Ok(Op::Ack)
             }

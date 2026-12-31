@@ -14,14 +14,21 @@ pub mod ssh;
 mod acp_terminal;
 mod askpass;
 mod cli_host;
+pub mod cron_scheduler;
 mod definitions;
 mod git_ops;
 mod mcp;
+mod memory_fts;
 mod orchestrator;
 mod pi_host;
 mod pi_tools;
+mod probes;
 mod pty_foreground;
 mod sandbox;
+mod search_engines;
+mod secrets_vault;
+mod settings_store;
+mod skills_manager;
 mod studio;
 mod transport;
 use anyhow::{Context, Result, bail, ensure};
@@ -160,6 +167,7 @@ struct Policy {
 }
 
 struct Core {
+    intel: settings_store::Intelligence,
     computers: computer::ComputerSessionManager,
     browsers: browser::BrowserSessionManager,
     mcp: mcp::Clients,
@@ -223,7 +231,10 @@ impl NodeHandle {
             local: broadcast::channel(EVENT_CAPACITY).0,
             hub: Some(broadcast::channel(EVENT_CAPACITY).0),
         };
-        Ok(Self(Arc::new(Core {
+        let intel = settings_store::Intelligence::new(&config)?;
+        let node = Self(Arc::new(Core {
+            mcp: mcp::Clients::new(intel.vault.clone()),
+            intel,
             computers: computer::ComputerSessionManager::new(
                 config
                     .paths
@@ -236,7 +247,6 @@ impl NodeHandle {
                     .as_ref()
                     .map(|p| p.directory.join("browser_config.json")),
             )?,
-            mcp: Default::default(),
             auth: Default::default(),
             transfers: sftp::SftpTransferService::new()?,
             savings: bus.savings.clone(),
@@ -264,7 +274,9 @@ impl NodeHandle {
             client: LlmClient::new()?,
             web,
             turns: Arc::default(),
-        })))
+        }));
+        node.start_scheduler();
+        Ok(node)
     }
     pub fn subscribe(&self) -> broadcast::Receiver<Packet> {
         self.0.bus.local.subscribe()
@@ -474,6 +486,45 @@ impl NodeHandle {
         self.authorize(origin)?;
         let core = &self.0;
         let reply = match op {
+            Op::SettingsGet
+            | Op::SettingsPatch { .. }
+            | Op::SkillsList { .. }
+            | Op::SkillsRead { .. }
+            | Op::SkillsToggle { .. }
+            | Op::SkillsUpsert { .. }
+            | Op::SkillsDelete { .. }
+            | Op::PromptsList
+            | Op::PromptsUpsert { .. }
+            | Op::PromptsDelete { .. }
+            | Op::MemoryList { .. }
+            | Op::MemoryUpsert { .. }
+            | Op::MemoryDelete { .. }
+            | Op::MemoryClear
+            | Op::BotMemoryToolCall { .. }
+            | Op::SearchGlobal { .. }
+            | Op::SecretsList
+            | Op::SecretsSet { .. }
+            | Op::SecretsDelete { .. } => {
+                ensure!(
+                    origin == Origin::Local,
+                    "local intelligence requires a local client"
+                );
+                self.intelligence_request(op).await?
+            }
+            Op::ProbeCliAgent { .. }
+            | Op::ProbeSshHost { .. }
+            | Op::ProbeWebSearch { .. }
+            | Op::ProbeActivePorts => {
+                ensure!(origin == Origin::Local, "probes require a local client");
+                self.probe(op).await?
+            }
+            Op::CronList
+            | Op::CronUpsert { .. }
+            | Op::CronDelete { .. }
+            | Op::CronRunNow { .. } => {
+                ensure!(origin == Origin::Local, "cron requires a local client");
+                self.cron(op).await?
+            }
             op @ (Op::ComputerConfigGet
             | Op::ComputerConfigSet { .. }
             | Op::ComputerApprovalGrant { .. }
@@ -1114,7 +1165,12 @@ impl NodeHandle {
             | Op::LocalRecipeUpsert { .. }
             | Op::LocalRecipeRemove { .. }
             | Op::LocalMcpUpsert { .. }
-            | Op::LocalMcpRemove { .. } => self.edit_definitions(origin, op).await?,
+            | Op::LocalMcpRemove { .. } => {
+                if origin == Origin::Hub {
+                    self.check_vault_edit(&op)?;
+                }
+                self.edit_definitions(origin, op).await?
+            }
             op @ (Op::LocalMcpResourcesList { .. }
             | Op::LocalMcpResourceRead { .. }
             | Op::LocalMcpPromptsList { .. }
@@ -1197,7 +1253,9 @@ impl NodeHandle {
                 }
             }
             Op::LocalWebSearch { query, max_results } => {
-                let results = core.web.web_search(&query, max_results).await?;
+                let results = self
+                    .web_search(&query, max_results, None, None, None)
+                    .await?;
                 Op::LocalWebSearchResults { results }
             }
             other => self.local(other, id, origin).await?,

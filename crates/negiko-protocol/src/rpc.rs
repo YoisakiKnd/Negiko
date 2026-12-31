@@ -149,6 +149,140 @@ pub enum ControlOp {
         height: u32,
         png_base64: String,
     },
+    #[serde(rename = "settings.get")]
+    SettingsGet,
+    #[serde(rename = "settings.patch")]
+    SettingsPatch { patch: serde_json::Value },
+    #[serde(rename = "settings.state")]
+    SettingsState { settings: serde_json::Value },
+    #[serde(rename = "skills.list")]
+    SkillsList {
+        #[serde(default)]
+        workspace: Option<String>,
+    },
+    #[serde(rename = "skills.entries")]
+    SkillsEntries {
+        skills: Vec<crate::SkillEntry>,
+        personal_dir: String,
+    },
+    #[serde(rename = "skills.read")]
+    SkillsRead {
+        id: String,
+        #[serde(default)]
+        workspace: Option<String>,
+    },
+    #[serde(rename = "skills.content")]
+    SkillsContent {
+        id: String,
+        content: String,
+        path: String,
+    },
+    #[serde(rename = "skills.toggle")]
+    SkillsToggle { id: String, enabled: bool },
+    #[serde(rename = "skills.upsert")]
+    SkillsUpsert {
+        name: String,
+        description: String,
+        body: String,
+    },
+    #[serde(rename = "skills.delete")]
+    SkillsDelete { name: String },
+    #[serde(rename = "prompts.list")]
+    PromptsList,
+    #[serde(rename = "prompts.entries")]
+    PromptsEntries {
+        templates: Vec<crate::PromptTemplate>,
+    },
+    #[serde(rename = "prompts.upsert")]
+    PromptsUpsert { template: crate::PromptTemplate },
+    #[serde(rename = "prompts.delete")]
+    PromptsDelete { id: String },
+    #[serde(rename = "memory.list")]
+    MemoryList {
+        #[serde(default)]
+        query: Option<String>,
+        #[serde(default)]
+        workspace: Option<String>,
+        #[serde(default)]
+        limit: Option<u32>,
+    },
+    #[serde(rename = "memory.entries")]
+    MemoryEntries {
+        items: Vec<crate::MemoryItem>,
+        total: u32,
+    },
+    #[serde(rename = "memory.upsert")]
+    MemoryUpsert {
+        #[serde(default)]
+        id: Option<String>,
+        content: String,
+        #[serde(default)]
+        workspace: Option<String>,
+        #[serde(default)]
+        tags: Vec<String>,
+    },
+    #[serde(rename = "memory.delete")]
+    MemoryDelete { id: String },
+    #[serde(rename = "memory.clear")]
+    MemoryClear,
+    #[serde(rename = "bot.memory_tool_call")]
+    BotMemoryToolCall {
+        thread_id: Uuid,
+        name: String,
+        arguments: serde_json::Value,
+    },
+    #[serde(rename = "memory.tool_output")]
+    MemoryToolOutput { content: String, is_error: bool },
+    #[serde(rename = "search.global")]
+    SearchGlobal {
+        query: String,
+        #[serde(default)]
+        limit: Option<u32>,
+    },
+    #[serde(rename = "search.results")]
+    SearchResults { hits: Vec<crate::GlobalSearchHit> },
+    #[serde(rename = "secrets.list")]
+    SecretsList,
+    #[serde(rename = "secrets.entries")]
+    SecretsEntries { secrets: Vec<crate::SecretMeta> },
+    #[serde(rename = "secrets.set")]
+    SecretsSet { name: String, value: String },
+    #[serde(rename = "secrets.delete")]
+    SecretsDelete { name: String },
+    #[serde(rename = "cron.list")]
+    CronList,
+    #[serde(rename = "cron.entries")]
+    CronEntries { jobs: Vec<crate::CronJobEntry> },
+    #[serde(rename = "cron.upsert")]
+    CronUpsert { job: crate::CronJobEntry },
+    #[serde(rename = "cron.delete")]
+    CronDelete { id: String },
+    #[serde(rename = "cron.run_now")]
+    CronRunNow { id: String },
+    #[serde(rename = "probe.cli_agent")]
+    ProbeCliAgent { agent_id: String },
+    #[serde(rename = "probe.ssh_host")]
+    ProbeSshHost { ssh_host_id: String },
+    #[serde(rename = "probe.web_search")]
+    ProbeWebSearch {
+        engine: String,
+        query: String,
+        #[serde(default)]
+        endpoint: Option<String>,
+        #[serde(default)]
+        secret_name: Option<String>,
+    },
+    #[serde(rename = "probe.result")]
+    ProbeResult {
+        ok: bool,
+        latency_ms: u64,
+        summary: String,
+        details: Vec<String>,
+    },
+    #[serde(rename = "probe.active_ports")]
+    ProbeActivePorts,
+    #[serde(rename = "probe.ports")]
+    ProbePorts { ports: Vec<crate::ActivePortInfo> },
     #[serde(rename = "computer.doctor")]
     ComputerDoctor,
     #[serde(rename = "computer.list_apps")]
