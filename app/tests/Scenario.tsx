@@ -32,8 +32,21 @@ const dial: Dial = async (url) => {
   const files = new Map<string, string>([['/work/lib.rs', 'fn main() {}']]);
   let stagedLib = false,
     committed = false,
+    discardedLib = false,
+    noRepoInited = false,
     currentBranch = 'main';
   const branchList = ['main'];
+  const commitList = [
+    {
+      hash: 'abc1234000000000000000000000000000000000',
+      short_hash: 'abc1234',
+      subject: 'chore: bootstrap workspace',
+      author: 'Negiko',
+      relative_time: '2 hours ago',
+      refs: ['main'],
+    },
+  ];
+  const stashList: { index: number; message: string; relative_time: string }[] = [];
   const worktreeList: {
     path: string;
     branch: string | null;
@@ -52,8 +65,9 @@ const dial: Dial = async (url) => {
   let lastResumedSession = '';
   const folders = new Map<string, string[]>([
     ['/work', ['projects']],
-    ['/work/projects', ['app-a', 'app-ab']],
+    ['/work/projects', ['app-a', 'app-ab', 'norepo']],
     ['/work/projects/app-a', []],
+    ['/work/projects/norepo', []],
     ['/work/main', ['src']],
     ['/work/main/src', []],
   ]);
@@ -354,6 +368,9 @@ const dial: Dial = async (url) => {
             files.delete(p.path);
             return reply({ op: 'ack' });
           case 'local.git_branches':
+            if (p.cwd === '/work/projects/norepo' && !noRepoInited) {
+              throw Error('git: not a git repository');
+            }
             return reply({
               op: 'local.git_branch_list',
               current: currentBranch,
@@ -363,33 +380,101 @@ const dial: Dial = async (url) => {
           case 'local.git_diff':
             return reply({
               op: 'local.git_diff_preview',
-              path: p.path ?? null,
-              unified_diff: `--- a/${p.path || 'lib.rs'} (${p.base_ref || 'HEAD'} @ ${p.cwd})\n+++ b/${p.path || 'lib.rs'}\n@@ -1 +1 @@\n-old line\n+new line\n`,
+              path: p.path ?? p.commit ?? null,
+              unified_diff: p.commit
+                ? `--- a/README.md (${p.commit.slice(0, 7)})\n+++ b/README.md\n@@ -1 +1 @@\n-init\n+commit diff ${p.commit.slice(0, 7)}\n`
+                : `--- a/${p.path || 'lib.rs'} (${p.base_ref || 'HEAD'} @ ${p.cwd})\n+++ b/${p.path || 'lib.rs'}\n@@ -1 +1 @@\n-old line\n+new line\n`,
               truncated: false,
             });
+          case 'local.git_init':
+            if (p.cwd === '/work/projects/norepo') noRepoInited = true;
+            return reply({
+              op: 'local.git_state',
+              is_repo: true,
+              branch: 'main',
+              changes: [],
+              worktrees: [p.cwd],
+            });
+          case 'local.git_discard':
+            discardedLib = true;
+            stagedLib = false;
+            return reply({
+              op: 'local.git_state',
+              is_repo: true,
+              branch: currentBranch,
+              changes: [],
+              worktrees: worktreeList.map((w) => w.path),
+            });
+          case 'local.git_sync':
+            return reply({
+              op: 'local.git_state',
+              is_repo: true,
+              branch: currentBranch,
+              upstream: 'origin/' + currentBranch,
+              ahead: 0,
+              behind: 0,
+              changes:
+                committed || discardedLib
+                  ? []
+                  : [{ path: 'lib.rs', index_status: stagedLib ? 'M' : ' ', worktree_status: stagedLib ? ' ' : 'M' }],
+              worktrees: worktreeList.map((w) => w.path),
+            });
+          case 'local.git_log':
+            return reply({
+              op: 'local.git_commits',
+              commits: [...commitList],
+            });
+          case 'local.git_stash': {
+            if (p.action?.kind === 'push') {
+              stashList.unshift({
+                index: 0,
+                message: p.action.message || 'WIP on ' + currentBranch,
+                relative_time: 'just now',
+              });
+              stashList.forEach((entry, idx) => (entry.index = idx));
+              discardedLib = true;
+            } else if (p.action?.kind === 'pop' || p.action?.kind === 'drop') {
+              stashList.splice(p.action.index ?? 0, 1);
+              stashList.forEach((entry, idx) => (entry.index = idx));
+              if (p.action.kind === 'pop') discardedLib = false;
+            }
+            return reply({ op: 'local.git_stashes', entries: [...stashList] });
+          }
           case 'local.git_stage':
             stagedLib = !!p.stage;
             return reply({
               op: 'local.git_state',
+              is_repo: true,
               branch: currentBranch,
-              changes: committed
-                ? []
-                : [{ path: 'lib.rs', index_status: stagedLib ? 'M' : ' ', worktree_status: stagedLib ? ' ' : 'M' }],
+              changes:
+                committed || discardedLib
+                  ? []
+                  : [{ path: 'lib.rs', index_status: stagedLib ? 'M' : ' ', worktree_status: stagedLib ? ' ' : 'M' }],
               worktrees: worktreeList.map((w) => w.path),
             });
           case 'local.git_commit':
             committed = true;
             stagedLib = false;
+            commitList.unshift({
+              hash: 'c0ffee1000000000000000000000000000000000',
+              short_hash: 'c0ffee1',
+              subject: p.message,
+              author: 'operator',
+              relative_time: 'just now',
+              refs: [currentBranch],
+            });
             return reply({ op: 'local.git_committed', commit_hash: 'c0ffee1', summary: p.message });
           case 'local.git_checkout':
             if (p.create && !branchList.includes(p.branch)) branchList.push(p.branch);
             currentBranch = p.branch;
             return reply({
               op: 'local.git_state',
+              is_repo: true,
               branch: currentBranch,
-              changes: committed
-                ? []
-                : [{ path: 'lib.rs', index_status: stagedLib ? 'M' : ' ', worktree_status: stagedLib ? ' ' : 'M' }],
+              changes:
+                committed || discardedLib
+                  ? []
+                  : [{ path: 'lib.rs', index_status: stagedLib ? 'M' : ' ', worktree_status: stagedLib ? ' ' : 'M' }],
               worktrees: worktreeList.map((w) => w.path),
             });
           case 'local.worktree_create': {
@@ -713,12 +798,26 @@ const dial: Dial = async (url) => {
             return reply({ op: 'pty.closed', session_id: p.session_id, exit_code: 0 });
           case 'local.git_status':
             if (!folders.has(p.cwd) && p.cwd !== '/work/cli') throw Error('Wrong root');
+            if (p.cwd === '/work/projects/norepo' && !noRepoInited) {
+              return reply({
+                op: 'local.git_state',
+                is_repo: false,
+                branch: null,
+                changes: [],
+                worktrees: [],
+              });
+            }
             return reply({
               op: 'local.git_state',
+              is_repo: true,
               branch: currentBranch,
-              changes: committed
-                ? []
-                : [{ path: 'lib.rs', index_status: stagedLib ? 'M' : ' ', worktree_status: stagedLib ? ' ' : 'M' }],
+              upstream: 'origin/' + currentBranch,
+              ahead: 1,
+              behind: 0,
+              changes:
+                committed || discardedLib || p.cwd === '/work/projects/norepo'
+                  ? []
+                  : [{ path: 'lib.rs', index_status: stagedLib ? 'M' : ' ', worktree_status: stagedLib ? ' ' : 'M' }],
               worktrees:
                 worktreeList.length > 1 ? worktreeList.map((w) => w.path) : ['/work', '/work2'],
             });

@@ -206,7 +206,11 @@ export type AgentEvent =
   | { kind: 'permission_resolved'; request_id: string; chosen_option_id: string; decided_by: string };
 export type GitState = {
   op: 'local.git_state';
+  is_repo?: boolean;
   branch: string | null;
+  upstream?: string | null;
+  ahead?: number;
+  behind?: number;
   changes: {
     path: string;
     index_status: string;
@@ -214,6 +218,20 @@ export type GitState = {
     original_path?: string | null;
   }[];
   worktrees: string[];
+};
+export type GitSyncAction = 'fetch' | 'pull' | 'push';
+export type GitCommitEntry = {
+  hash: string;
+  short_hash: string;
+  subject: string;
+  author: string;
+  relative_time: string;
+  refs?: string[];
+};
+export type GitStashEntry = {
+  index: number;
+  message: string;
+  relative_time: string;
 };
 export type FileEntry = { name: string; is_dir: boolean; size_bytes: number | null };
 export type Usage = {
@@ -339,6 +357,8 @@ export type StudioOp =
   | { op: 'local.fs_saved'; sha256: string }
   | { op: 'local.git_diff_preview'; path: string | null; unified_diff: string; truncated: boolean }
   | { op: 'local.git_committed'; commit_hash: string; summary: string }
+  | { op: 'local.git_commits'; commits: GitCommitEntry[] }
+  | { op: 'local.git_stashes'; entries: GitStashEntry[] }
   | { op: 'local.git_branch_list'; current: string | null; branches: string[]; worktrees: WorktreeInfo[] }
   | { op: 'local.worktree_created'; worktree: WorktreeInfo }
   | { op: 'local.worktree_merged'; commit_hash: string; removed: boolean }

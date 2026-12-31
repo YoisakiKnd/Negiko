@@ -137,7 +137,13 @@ impl NodeHandle {
                 path,
                 staged,
                 base_ref,
-            } => self.git_diff(&cwd, path, staged, base_ref).await,
+                commit,
+            } => self.git_diff(&cwd, path, staged, base_ref, commit).await,
+            Op::LocalGitInit { cwd } => self.git_init(origin, &cwd).await,
+            Op::LocalGitDiscard { cwd, paths } => self.git_discard(origin, &cwd, paths).await,
+            Op::LocalGitSync { cwd, action } => self.git_sync(origin, &cwd, action).await,
+            Op::LocalGitLog { cwd, limit } => self.git_log(&cwd, limit).await,
+            Op::LocalGitStash { cwd, action } => self.git_stash(origin, &cwd, action).await,
             Op::LocalGitStage { cwd, paths, stage } => {
                 self.git_stage(origin, &cwd, paths, stage).await
             }

@@ -338,11 +338,23 @@ pub async fn ssh_git_status(profile: &SshHostProfile, cwd: &str) -> Result<Op> {
     )
     .await
     .context("remote git status timed out")??;
-    ensure!(
-        out.status.success(),
-        "remote git: {}",
-        String::from_utf8_lossy(&out.stderr).trim()
-    );
+    if !out.status.success() {
+        if crate::git_ops::is_not_a_git_repo_stderr(&out.stderr) {
+            return Ok(Op::LocalGitState {
+                is_repo: false,
+                branch: None,
+                upstream: None,
+                ahead: 0,
+                behind: 0,
+                changes: vec![],
+                worktrees: vec![],
+            });
+        }
+        bail!(
+            "remote git: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
     parse_porcelain_status(&out.stdout)
 }
 
@@ -411,15 +423,8 @@ pub fn parse_porcelain_status(raw: &[u8]) -> Result<Op> {
         bail!("missing git branch header");
     };
     let header = String::from_utf8_lossy(first);
-    let branch = header
-        .strip_prefix("## ")
-        .context("invalid branch header")?;
-    let branch = branch
-        .strip_prefix("No commits yet on ")
-        .or_else(|| branch.strip_prefix("Initial commit on "))
-        .unwrap_or(branch);
-    let branch = (!branch.starts_with("HEAD ("))
-        .then(|| branch.split("...").next().unwrap_or_default().to_owned());
+    ensure!(header.starts_with("## "), "invalid branch header");
+    let (branch, upstream, ahead, behind) = crate::git_ops::parse_branch_header(&header);
     let mut changes = vec![];
     while let Some(record) = records.next() {
         ensure!(record.len() >= 4 && record[2] == b' ', "invalid git status");
@@ -439,7 +444,11 @@ pub fn parse_porcelain_status(raw: &[u8]) -> Result<Op> {
         });
     }
     Ok(Op::LocalGitState {
+        is_repo: true,
         branch,
+        upstream,
+        ahead,
+        behind,
         changes,
         worktrees: vec![],
     })

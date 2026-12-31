@@ -2,16 +2,21 @@
 use crate::{NodeHandle, Origin, sandbox};
 use anyhow::{Context, Result, bail, ensure};
 use cap_std::{ambient_authority, fs::Dir};
-use negiko_protocol::{ControlOp as Op, GitChange, WorktreeInfo};
+use negiko_protocol::{
+    ControlOp as Op, GitChange, GitCommitEntry, GitStashAction, GitStashEntry, GitSyncAction,
+    WorktreeInfo,
+};
 use similar::TextDiff;
 use std::{
     fs,
     io::Write,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
+    time::Duration,
 };
 use tokio::process::Command;
 
 const MAX_DIFF_BYTES: usize = 512 * 1024;
+const GIT_SYNC_TIMEOUT: Duration = Duration::from_secs(25);
 
 pub(crate) async fn git(cwd: &Path, args: &[&str]) -> Result<Vec<u8>> {
     let out = Command::new("git")
@@ -80,19 +85,69 @@ pub(crate) fn sanitize_slug(name: &str) -> Result<String> {
     Ok(slug)
 }
 
+pub(crate) fn parse_branch_header(header: &str) -> (Option<String>, Option<String>, u32, u32) {
+    let rest = header.strip_prefix("## ").unwrap_or(header).trim();
+    let rest = rest
+        .strip_prefix("No commits yet on ")
+        .or_else(|| rest.strip_prefix("Initial commit on "))
+        .unwrap_or(rest);
+    if rest.starts_with("HEAD (") {
+        return (None, None, 0, 0);
+    }
+    let (names, tracking) = match rest.find(" [") {
+        Some(idx) => (&rest[..idx], Some(&rest[idx + 2..])),
+        None => (rest, None),
+    };
+    let (branch_raw, upstream_raw) = match names.split_once("...") {
+        Some((b, u)) => (b.trim(), Some(u.trim())),
+        None => (names.trim(), None),
+    };
+    let branch = (!branch_raw.is_empty()).then(|| branch_raw.to_owned());
+    let upstream = upstream_raw
+        .filter(|u| !u.is_empty())
+        .map(ToOwned::to_owned);
+    let mut ahead = 0u32;
+    let mut behind = 0u32;
+    if let Some(track) = tracking {
+        let inner = track.trim_end_matches(']');
+        for part in inner.split(',') {
+            let part = part.trim();
+            if let Some(n) = part.strip_prefix("ahead ") {
+                ahead = n.trim().parse().unwrap_or(0);
+            } else if let Some(n) = part.strip_prefix("behind ") {
+                behind = n.trim().parse().unwrap_or(0);
+            }
+        }
+    }
+    (branch, upstream, ahead, behind)
+}
+
+pub(crate) fn is_not_a_git_repo_stderr(stderr: &[u8]) -> bool {
+    let lower = String::from_utf8_lossy(stderr).to_ascii_lowercase();
+    lower.contains("not a git repository")
+}
+
 pub(crate) async fn git_status(cwd: &Path) -> Result<Op> {
-    let raw = git(cwd, &["status", "--porcelain=v1", "-b", "-z"]).await?;
+    let out = git_output(cwd, &["status", "--porcelain=v1", "-b", "-z"]).await?;
+    if !out.status.success() {
+        if is_not_a_git_repo_stderr(&out.stderr) {
+            return Ok(Op::LocalGitState {
+                is_repo: false,
+                branch: None,
+                upstream: None,
+                ahead: 0,
+                behind: 0,
+                changes: vec![],
+                worktrees: vec![],
+            });
+        }
+        bail!("git: {}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    let raw = out.stdout;
     let mut records = raw.split(|b| *b == 0).filter(|r| !r.is_empty());
     let header = String::from_utf8_lossy(records.next().context("missing git branch")?);
-    let branch = header
-        .strip_prefix("## ")
-        .context("invalid branch header")?;
-    let branch = branch
-        .strip_prefix("No commits yet on ")
-        .or_else(|| branch.strip_prefix("Initial commit on "))
-        .unwrap_or(branch);
-    let branch = (!branch.starts_with("HEAD ("))
-        .then(|| branch.split("...").next().unwrap_or_default().to_owned());
+    ensure!(header.starts_with("## "), "invalid branch header");
+    let (branch, upstream, ahead, behind) = parse_branch_header(&header);
     let mut changes = vec![];
     while let Some(record) = records.next() {
         ensure!(record.len() >= 4 && record[2] == b' ', "invalid git status");
@@ -118,7 +173,11 @@ pub(crate) async fn git_status(cwd: &Path) -> Result<Op> {
         .map(|p| String::from_utf8_lossy(p).into_owned())
         .collect();
     Ok(Op::LocalGitState {
+        is_repo: true,
         branch,
+        upstream,
+        ahead,
+        behind,
         changes,
         worktrees,
     })
@@ -250,6 +309,7 @@ impl NodeHandle {
         path: Option<String>,
         staged: bool,
         base_ref: Option<String>,
+        commit: Option<String>,
     ) -> Result<Op> {
         let cwd = self.cwd(cwd)?;
         if let Some(ref base) = base_ref {
@@ -259,6 +319,29 @@ impl NodeHandle {
             .as_deref()
             .map(|p| sandbox::relative(&cwd, p).map(Path::to_path_buf))
             .transpose()?;
+
+        if let Some(ref rev) = commit {
+            let rev = validate_git_ref(rev)?;
+            let mut args: Vec<String> = vec![
+                "show".into(),
+                "--format=".into(),
+                "--patch".into(),
+                "--no-color".into(),
+                rev.to_owned(),
+            ];
+            if let Some(rel_path) = rel {
+                args.push("--".into());
+                args.push(rel_path.to_string_lossy().into_owned());
+            }
+            let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            let raw = git(&cwd, &arg_refs).await?;
+            let (unified_diff, truncated) = bound_diff(raw);
+            return Ok(Op::LocalGitDiffPreview {
+                path: path.or(commit),
+                unified_diff,
+                truncated,
+            });
+        }
 
         // Untracked single-file preview via symlink-safe cap_std read.
         if !staged
@@ -415,6 +498,238 @@ impl NodeHandle {
             git(&cwd, &["checkout", branch]).await?;
         }
         git_status(&cwd).await
+    }
+
+    pub(crate) async fn git_init(&self, origin: Origin, cwd: &str) -> Result<Op> {
+        let cwd = self.cwd(cwd)?;
+        if origin == Origin::Hub {
+            self.confirm_program("git init", &cwd).await?;
+            self.authorize(origin)?;
+        }
+        git(&cwd, &["init"]).await?;
+        git_status(&cwd).await
+    }
+
+    pub(crate) async fn git_discard(
+        &self,
+        origin: Origin,
+        cwd: &str,
+        paths: Vec<String>,
+    ) -> Result<Op> {
+        let cwd = self.cwd(cwd)?;
+        ensure!(!paths.is_empty(), "no paths specified");
+        if origin == Origin::Hub {
+            self.confirm_program("git discard changes", &cwd).await?;
+            self.authorize(origin)?;
+        }
+        let (repo_root, _) = repo_paths(&cwd).await?;
+        // Ensure repo_root is also within allowed_roots so discards stay confined.
+        self.cwd(&repo_root.to_string_lossy())?;
+
+        let mut tracked: Vec<String> = Vec::new();
+        let mut untracked: Vec<PathBuf> = Vec::new();
+
+        for raw in &paths {
+            let trimmed = raw.trim();
+            ensure!(
+                !trimmed.is_empty() && !trimmed.starts_with('-'),
+                "invalid git path"
+            );
+            let rel = sandbox::relative(&cwd, trimmed)?;
+            ensure!(
+                !rel.as_os_str().is_empty()
+                    && !rel
+                        .components()
+                        .any(|c| matches!(c, Component::Normal(name) if name == ".git")),
+                "invalid git path"
+            );
+            let rel_str = rel.to_string_lossy().into_owned();
+            let status_raw = git(&cwd, &["status", "--porcelain=v1", "--", &rel_str]).await?;
+            let status_text = String::from_utf8_lossy(&status_raw);
+            if status_text.starts_with("?? ") {
+                untracked.push(rel.to_path_buf());
+            } else {
+                tracked.push(rel_str);
+            }
+        }
+
+        if !tracked.is_empty() {
+            let mut args = vec!["checkout", "--"];
+            args.extend(tracked.iter().map(String::as_str));
+            git(&cwd, &args).await?;
+        }
+
+        if !untracked.is_empty() {
+            let dir = Dir::open_ambient_dir(&cwd, ambient_authority())?;
+            for rel in untracked {
+                if let Ok(meta) = dir.symlink_metadata(&rel) {
+                    if meta.is_dir() {
+                        dir.remove_dir_all(&rel)?;
+                    } else {
+                        dir.remove_file(&rel)?;
+                    }
+                }
+            }
+        }
+
+        git_status(&cwd).await
+    }
+
+    pub(crate) async fn git_sync(
+        &self,
+        origin: Origin,
+        cwd: &str,
+        action: GitSyncAction,
+    ) -> Result<Op> {
+        let cwd = self.cwd(cwd)?;
+        let (label, args): (&str, &[&str]) = match action {
+            GitSyncAction::Fetch => ("git fetch", &["fetch", "--prune"]),
+            GitSyncAction::Pull => ("git pull", &["pull", "--ff-only"]),
+            GitSyncAction::Push => ("git push", &["push"]),
+        };
+        if origin == Origin::Hub {
+            self.confirm_program(label, &cwd).await?;
+            self.authorize(origin)?;
+        }
+        let out = tokio::time::timeout(
+            GIT_SYNC_TIMEOUT,
+            Command::new("git")
+                .current_dir(&cwd)
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .args(["--no-optional-locks", "-c", "core.fsmonitor=false"])
+                .args(args)
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .context("git sync timed out")??;
+        ensure!(
+            out.status.success(),
+            "git: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+        git_status(&cwd).await
+    }
+
+    pub(crate) async fn git_log(&self, cwd: &str, limit: u32) -> Result<Op> {
+        let cwd = self.cwd(cwd)?;
+        let has_head = git_output(&cwd, &["rev-parse", "--verify", "HEAD"])
+            .await?
+            .status
+            .success();
+        if !has_head {
+            return Ok(Op::LocalGitCommits { commits: vec![] });
+        }
+        let count = if limit == 0 { 20 } else { limit.clamp(1, 30) };
+        let limit_arg = format!("-n{count}");
+        let raw = git(
+            &cwd,
+            &[
+                "log",
+                &limit_arg,
+                "--format=%H%x1f%h%x1f%s%x1f%an%x1f%cr%x1f%D%x1e",
+            ],
+        )
+        .await?;
+        let text = String::from_utf8_lossy(&raw);
+        let mut commits = Vec::new();
+        for record in text.split('\x1e') {
+            let trimmed = record.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let parts: Vec<&str> = trimmed.split('\x1f').collect();
+            if parts.len() < 5 {
+                continue;
+            }
+            let refs = parts
+                .get(5)
+                .map(|r| {
+                    r.split(',')
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.strip_prefix("HEAD -> ").unwrap_or(s).to_owned())
+                        .collect()
+                })
+                .unwrap_or_default();
+            commits.push(GitCommitEntry {
+                hash: parts[0].to_owned(),
+                short_hash: parts[1].to_owned(),
+                subject: parts[2].to_owned(),
+                author: parts[3].to_owned(),
+                relative_time: parts[4].to_owned(),
+                refs,
+            });
+        }
+        Ok(Op::LocalGitCommits { commits })
+    }
+
+    pub(crate) async fn git_stash(
+        &self,
+        origin: Origin,
+        cwd: &str,
+        action: GitStashAction,
+    ) -> Result<Op> {
+        let cwd = self.cwd(cwd)?;
+        match action {
+            GitStashAction::List => {}
+            GitStashAction::Push { message } => {
+                if origin == Origin::Hub {
+                    self.confirm_program("git stash push", &cwd).await?;
+                    self.authorize(origin)?;
+                }
+                let msg = message
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|m| !m.is_empty() && !m.chars().any(char::is_control));
+                if let Some(m) = msg {
+                    git(&cwd, &["stash", "push", "-u", "-m", m]).await?;
+                } else {
+                    git(&cwd, &["stash", "push", "-u"]).await?;
+                }
+            }
+            GitStashAction::Pop { index } => {
+                if origin == Origin::Hub {
+                    self.confirm_program("git stash pop", &cwd).await?;
+                    self.authorize(origin)?;
+                }
+                let spec = format!("stash@{{{index}}}");
+                git(&cwd, &["stash", "pop", &spec]).await?;
+            }
+            GitStashAction::Drop { index } => {
+                if origin == Origin::Hub {
+                    self.confirm_program("git stash drop", &cwd).await?;
+                    self.authorize(origin)?;
+                }
+                let spec = format!("stash@{{{index}}}");
+                git(&cwd, &["stash", "drop", &spec]).await?;
+            }
+        }
+        let raw = git(&cwd, &["stash", "list", "--format=%gd%x1f%gs%x1f%cr%x1e"]).await?;
+        let text = String::from_utf8_lossy(&raw);
+        let mut entries = Vec::new();
+        for (idx, record) in text
+            .split('\x1e')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .enumerate()
+        {
+            let parts: Vec<&str> = record.split('\x1f').collect();
+            if parts.len() < 3 {
+                continue;
+            }
+            let parsed_index = parts[0]
+                .strip_prefix("stash@{")
+                .and_then(|s| s.strip_suffix('}'))
+                .and_then(|s| s.parse::<u32>().ok())
+                .unwrap_or(idx as u32);
+            entries.push(GitStashEntry {
+                index: parsed_index,
+                message: parts[1].to_owned(),
+                relative_time: parts[2].to_owned(),
+            });
+        }
+        Ok(Op::LocalGitStashes { entries })
     }
 
     pub(crate) async fn create_worktree_info(

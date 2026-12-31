@@ -272,6 +272,11 @@ impl Relay {
             | LocalFsRead { .. }
             | LocalGitStatus { .. }
             | LocalGitDiff { .. }
+            | LocalGitInit { .. }
+            | LocalGitDiscard { .. }
+            | LocalGitSync { .. }
+            | LocalGitLog { .. }
+            | LocalGitStash { .. }
             | LocalGitStage { .. }
             | LocalGitCommit { .. }
             | LocalGitBranches { .. }
@@ -409,6 +414,8 @@ impl Relay {
             | LocalFsContent { .. }
             | LocalGitState { .. }
             | LocalGitDiffPreview { .. }
+            | LocalGitCommits { .. }
+            | LocalGitStashes { .. }
             | LocalGitCommitted { .. }
             | LocalGitBranchList { .. }
             | LocalWorktreeCreated { .. }

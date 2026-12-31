@@ -543,6 +543,7 @@ async fn sandbox_git_and_local_only() {
         branch,
         changes,
         worktrees,
+        ..
     } = git_state
     else {
         panic!("{git_state:?}")
@@ -1695,6 +1696,7 @@ async fn git_worktree_lifecycle_and_workspace_file_mutations() {
             path: Some("new.txt".into()),
             staged: false,
             base_ref: None,
+            commit: None,
         },
     )
     .await
@@ -1713,6 +1715,7 @@ async fn git_worktree_lifecycle_and_workspace_file_mutations() {
                 path: None,
                 staged: false,
                 base_ref: Some("--output=/tmp/pwn".into()),
+                commit: None,
             }
         )
         .await,
@@ -1757,6 +1760,7 @@ async fn git_worktree_lifecycle_and_workspace_file_mutations() {
             path: Some("new.txt".into()),
             staged: true,
             base_ref: None,
+            commit: None,
         },
     )
     .await
@@ -1820,6 +1824,7 @@ async fn git_worktree_lifecycle_and_workspace_file_mutations() {
             path: None,
             staged: false,
             base_ref: Some("HEAD~1".into()),
+            commit: None,
         },
     )
     .await

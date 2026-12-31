@@ -1,14 +1,22 @@
 import { cleanup, effect, signal, Scroll, Text, View } from 'nsh';
-import { Editor, Input } from 'nsh/base';
+import { Editor, Input, Popover } from 'nsh/base';
 import { colors } from '../theme';
 import { appLocale, t, type MessageKey } from '../i18n';
 import { joinPath, type Pane, type Studio } from '../studio';
 import { compactAge, leaf } from '../sessions';
 import { useTitleBar } from './Chrome';
+import { Icon } from './icons';
 import { Action, Flag, Segments, card, row, wrap } from './kit';
 import { Patch } from './StreamMessage';
 import type { InspectorTab } from '../workspace';
-import type { FileEntry, MonitorData, WorktreeInfo } from '../types';
+import type {
+  FileEntry,
+  GitCommitEntry,
+  GitStashEntry,
+  GitSyncAction,
+  MonitorData,
+  WorktreeInfo,
+} from '../types';
 
 function formatBytes(bytes: number): string {
   const gib = 1024 * 1024 * 1024;
@@ -121,16 +129,26 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
     renaming = signal(false),
     statusMsg = signal('');
 
-  // Git & Worktrees tab state
+  // Git & Source Control tab state
   const currentBranch = signal<string | null>(null),
     branches = signal<string[]>([]),
     worktrees = signal<WorktreeInfo[]>([]),
+    commits = signal<GitCommitEntry[]>([]),
+    stashes = signal<GitStashEntry[]>([]),
     newBranch = signal(''),
     commitMsg = signal(''),
+    stashMsg = signal(''),
     wtName = signal(''),
     diffPath = signal(''),
     diffPatch = signal(''),
     diffTruncated = signal(false),
+    branchPopoverOpen = signal(false),
+    stashPopoverOpen = signal(false),
+    stagedOpen = signal(true),
+    changesOpen = signal(true),
+    commitsOpen = signal(false),
+    worktreesOpen = signal(false),
+    confirmDiscardPath = signal<string | null>(null),
     busy = signal(false);
 
   const isSsh = () => !!p.sshHostId;
@@ -285,12 +303,41 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
       .catch(s.fail);
   };
 
+  const loadCommits = () => {
+    if (p.sshHostId || p.git()?.is_repo === false) {
+      commits.set([]);
+      return;
+    }
+    void s
+      .request(p.node, { op: 'local.git_log', cwd: p.cwd, limit: 20 })
+      .then((r) => {
+        if (r.op === 'local.git_commits') commits.set(r.commits);
+      })
+      .catch(() => {});
+  };
+
+  const loadStashes = () => {
+    if (p.sshHostId || p.git()?.is_repo === false) {
+      stashes.set([]);
+      return;
+    }
+    void s
+      .request(p.node, { op: 'local.git_stash', cwd: p.cwd, action: { kind: 'list' } })
+      .then((r) => {
+        if (r.op === 'local.git_stashes') stashes.set(r.entries);
+      })
+      .catch(() => {});
+  };
+
   const refreshBranches = () => {
     s.refreshGit(p);
+    confirmDiscardPath.set(null);
     if (p.sshHostId) {
       currentBranch.set(null);
       branches.set([]);
       worktrees.set([]);
+      commits.set([]);
+      stashes.set([]);
       return;
     }
     void s
@@ -302,7 +349,12 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
           worktrees.set(r.worktrees);
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        currentBranch.set(null);
+        branches.set([]);
+        worktrees.set([]);
+      });
+    if (commitsOpen()) loadCommits();
   };
 
   const inspectDiff = (
@@ -310,6 +362,7 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
     staged: boolean,
     baseRef?: string | null,
     cwdOverride?: string,
+    commitHash?: string | null,
   ) => {
     const req = p.sshHostId
       ? { op: 'ssh.git_diff', ssh_host_id: p.sshHostId, cwd: cwdOverride ?? p.cwd, path }
@@ -319,17 +372,35 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
           path,
           staged,
           base_ref: baseRef ?? null,
+          ...(commitHash ? { commit: commitHash } : {}),
         };
     void s
       .request(p.node, req)
       .then((r) => {
         if (r.op === 'local.git_diff_preview') {
-          diffPath.set(path || baseRef || t('inspector.workspaceDiff'));
+          diffPath.set(path || commitHash?.slice(0, 7) || baseRef || t('inspector.workspaceDiff'));
           diffPatch.set(r.unified_diff || t('inspector.noDiff'));
           diffTruncated.set(r.truncated);
         }
       })
       .catch(s.fail);
+  };
+
+  const initRepo = () => {
+    if (busy() || p.sshHostId) return;
+    busy.set(true);
+    void s
+      .request(p.node, { op: 'local.git_init', cwd: p.cwd })
+      .then((r) => {
+        if (r.op === 'local.git_state') {
+          p.git.set(r);
+          p.gitError.set('');
+          s.w.pushToast({ title: t('git.initialized'), tone: 'success' });
+          refreshBranches();
+        }
+      })
+      .catch(s.fail)
+      .finally(() => busy.set(false));
   };
 
   const stageFiles = (paths: string[], stage: boolean) => {
@@ -344,25 +415,100 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
       .finally(() => busy.set(false));
   };
 
-  const commit = () => {
-    const msg = commitMsg().trim();
-    if (!msg || busy()) return;
+  const discardFile = (path: string) => {
+    if (busy() || p.sshHostId) return;
+    busy.set(true);
+    confirmDiscardPath.set(null);
+    void s
+      .request(p.node, { op: 'local.git_discard', cwd: p.cwd, paths: [path] })
+      .then((r) => {
+        if (r.op === 'local.git_state') {
+          p.git.set(r);
+          if (diffPath() === path) {
+            diffPath.set('');
+            diffPatch.set('');
+          }
+          s.w.pushToast({ title: t('git.discarded', { path: leaf(path) }), tone: 'info' });
+        }
+      })
+      .catch(s.fail)
+      .finally(() => busy.set(false));
+  };
+
+  const syncRepo = (action: GitSyncAction) => {
+    if (busy() || p.sshHostId) return;
     busy.set(true);
     void s
-      .request(p.node, { op: 'local.git_commit', cwd: p.cwd, message: msg })
+      .request(p.node, { op: 'local.git_sync', cwd: p.cwd, action })
       .then((r) => {
-        if (r.op === 'local.git_committed') {
-          commitMsg.set('');
-          diffPatch.set('');
-          diffPath.set('');
+        if (r.op === 'local.git_state') {
+          p.git.set(r);
           s.w.pushToast({
-            title: t('inspector.committed', { hash: r.commit_hash }),
-            detail: r.summary,
+            title: t('git.synced', { action: action.toUpperCase() }),
             tone: 'success',
           });
           refreshBranches();
         }
       })
+      .catch(s.fail)
+      .finally(() => busy.set(false));
+  };
+
+  const runStash = (
+    action: { kind: 'push'; message?: string | null } | { kind: 'pop'; index: number } | { kind: 'drop'; index: number },
+  ) => {
+    if (busy() || p.sshHostId) return;
+    busy.set(true);
+    void s
+      .request(p.node, { op: 'local.git_stash', cwd: p.cwd, action })
+      .then((r) => {
+        if (r.op === 'local.git_stashes') {
+          stashes.set(r.entries);
+          if (action.kind === 'push') stashMsg.set('');
+          s.w.pushToast({ title: t('git.stashed'), tone: 'success' });
+          refreshBranches();
+        }
+      })
+      .catch(s.fail)
+      .finally(() => busy.set(false));
+  };
+
+  const openChangedFile = (relPath: string) => {
+    const full = joinPath(p.cwd, relPath);
+    tab.set('Files');
+    openFile(full);
+  };
+
+  const commit = () => {
+    const msg = commitMsg().trim();
+    if (!msg || busy()) return;
+    busy.set(true);
+    const runCommit = async () => {
+      // VS Code convenience: if nothing is staged yet, stage all unstaged changes first.
+      if (stagedChanges().length === 0 && unstagedChanges().length > 0) {
+        const stageReply = await s.request(p.node, {
+          op: 'local.git_stage',
+          cwd: p.cwd,
+          paths: unstagedChanges().map((c) => c.path),
+          stage: true,
+        });
+        if (stageReply.op === 'local.git_state') p.git.set(stageReply);
+      }
+      const r = await s.request(p.node, { op: 'local.git_commit', cwd: p.cwd, message: msg });
+      if (r.op === 'local.git_committed') {
+        commitMsg.set('');
+        diffPatch.set('');
+        diffPath.set('');
+        s.w.pushToast({
+          title: t('inspector.committed', { hash: r.commit_hash }),
+          detail: r.summary,
+          tone: 'success',
+        });
+        refreshBranches();
+        if (commitsOpen()) loadCommits();
+      }
+    };
+    void runCommit()
       .catch(s.fail)
       .finally(() => busy.set(false));
   };
@@ -376,6 +522,7 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
         if (r.op === 'local.git_state') {
           p.git.set(r);
           newBranch.set('');
+          branchPopoverOpen.set(false);
           refreshBranches();
         }
       })
@@ -528,9 +675,15 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
   effect(() => {
     const current = tab();
     stopMonitorPolling();
-    if (current === 'Files') loadDir(p.cwd);
-    else if (current === 'Git & Worktrees') refreshBranches();
-    else if (current === 'Monitor') {
+    if (current === 'Files') {
+      queueMicrotask(() => {
+        if (!disposed && tab() === 'Files') loadDir(p.cwd);
+      });
+    } else if (current === 'Git & Worktrees') {
+      queueMicrotask(() => {
+        if (!disposed && tab() === 'Git & Worktrees') refreshBranches();
+      });
+    } else if (current === 'Monitor') {
       const epoch = pollEpoch;
       let tick = 0;
       const poll = () => {
@@ -538,7 +691,9 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
         tick++;
         queryMonitor(includeDisk, epoch);
       };
-      poll();
+      queueMicrotask(() => {
+        if (!disposed && epoch === pollEpoch) poll();
+      });
       pollTimer = setInterval(poll, p.sshHostId ? 3000 : 1500);
     }
   });
@@ -547,22 +702,23 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
     dir().slice(0, Math.max(p.cwd.length, dir().lastIndexOf('/'), dir().lastIndexOf('\\')));
   const machine = () => s.w.nodes.find((n) => n.node_id === p.node);
   const git = () => p.git();
-  const untrackedCount = () =>
-    git()?.changes.filter((c) => c.index_status === '?' || c.worktree_status === '?').length ?? 0;
-  const gitSummary = () =>
-    git()
-      ? t('inspector.gitSummary', {
-          branch: git()!.branch || t('inspector.detached'),
-          changed: git()!.changes.length - untrackedCount(),
-          untracked: untrackedCount(),
-        })
-      : p.gitError()
-        ? t('inspector.gitUnavailable')
-        : t('inspector.gitStatus');
+  const isNotGitRepo = () =>
+    git()?.is_repo === false || (!git() && p.gitError().toLowerCase().includes('not a git'));
+  const totalChanges = () => git()?.changes.length ?? 0;
   const stagedChanges = () =>
     (p.git()?.changes ?? []).filter((c) => c.index_status !== ' ' && c.index_status !== '?');
   const unstagedChanges = () =>
     (p.git()?.changes ?? []).filter((c) => c.worktree_status !== ' ' || c.index_status === '?');
+  const splitRelPath = (rel: string) => {
+    const slash = rel.lastIndexOf('/');
+    if (slash < 0) return { name: rel, dir: '' };
+    return { name: rel.slice(slash + 1), dir: rel.slice(0, slash) };
+  };
+  const statusBadgeColor = (code: string) => {
+    if (code === 'D') return colors().danger;
+    if (code === 'A' || code === 'U' || code === '?') return colors().jade;
+    return colors().amber;
+  };
 
   const compactInputStyle = () => ({
     flex: 1,
@@ -625,39 +781,23 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
       </View>
 
       <View style={{ flex: 1, minHeight: 0, padding: 10, gap: 8 }}>
-        <View style={{ gap: 6, paddingBottom: 8, borderBottomWidth: 1, borderColor: colors().line }}>
-          <View style={{ ...row, gap: 4 }}>
-            <Text style={{ fontSize: 11, color: colors().muted, numberOfLines: 1, flex: 1 }}>
-              {(isSsh() ? 'ssh://' + s.sshHostLabel(p.node, p.sshHostId) : s.machine(p.node)) +
-                ' · ' +
-                p.cwd}
-            </Text>
-            <If when={!isSsh()}>
-              <Action
-                size="xs"
-                variant="ghost"
-                compact
-                icon="folder"
-                id="reveal-in-finder"
-                text={t('inspector.revealInFinder')}
-                on={() => s.openApp(p, 'finder')}
-              />
-            </If>
-          </View>
-          <View style={{ ...wrap, gap: 4 }}>
+        <View style={{ ...row, gap: 4, paddingBottom: 6, borderBottomWidth: 1, borderColor: colors().line }}>
+          <Text style={{ fontSize: 11, color: colors().muted, numberOfLines: 1, flex: 1 }}>
+            {(isSsh() ? 'ssh://' + s.sshHostLabel(p.node, p.sshHostId) : s.machine(p.node)) +
+              ' · ' +
+              p.cwd}
+          </Text>
+          <If when={!isSsh()}>
             <Action
               size="xs"
-              variant="subtle"
-              id="git-status"
-              icon="gitBranch"
-              text={gitSummary()}
-              active={tab() === 'Git & Worktrees'}
-              on={() => {
-                tab.set('Git & Worktrees');
-                refreshBranches();
-              }}
+              variant="ghost"
+              compact
+              icon="folder"
+              id="reveal-in-finder"
+              text={t('inspector.revealInFinder')}
+              on={() => s.openApp(p, 'finder')}
             />
-          </View>
+          </If>
         </View>
 
         <Segments
@@ -665,7 +805,10 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
           items={['Files', 'Git & Worktrees', 'Monitor', 'Recipes']}
           labels={{
             Files: isSsh() ? t('ssh.sftpFiles') : t('inspector.tab.files'),
-            'Git & Worktrees': t('inspector.tab.git'),
+            'Git & Worktrees':
+              totalChanges() > 0
+                ? `${t('inspector.tab.git')} (${totalChanges()})`
+                : t('inspector.tab.git'),
             Monitor: t('inspector.tab.monitor'),
             Recipes: t('inspector.tab.recipes'),
           }}
@@ -814,258 +957,1050 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
         </If>
 
         <If when={tab() === 'Git & Worktrees'}>
-          <Scroll style={{ flex: 1 }} contentStyle={{ gap: 8, paddingBottom: 12 }}>
-            <View style={{ ...card, padding: 10, gap: 7 }}>
-              <View style={row}>
-                <Text style={{ fontSize: 11, fontWeight: 600, color: colors().muted, flex: 1 }}>
-                  {t('inspector.branchHeader', {
-                    branch: currentBranch() || p.git()?.branch || t('inspector.detached'),
-                  })}
-                </Text>
-                <If when={isSsh()}>
-                  <Text
-                    testID="remote-git-readonly"
-                    style={{
-                      fontSize: 10.5,
-                      fontWeight: 600,
-                      color: colors().amber,
-                      backgroundColor: colors().subtle,
-                      borderWidth: 1,
-                      borderColor: colors().amber,
-                      paddingHorizontal: 6,
-                      paddingVertical: 1,
-                      borderRadius: 5,
-                    }}
+          <If
+            when={isNotGitRepo()}
+            else={
+              <View style={{ flex: 1, minHeight: 0, gap: 8 }}>
+                {/* Compact VS Code Source Control Toolbar */}
+                <View
+                  style={{
+                    ...row,
+                    height: 30,
+                    gap: 4,
+                    paddingBottom: 4,
+                    borderBottomWidth: 1,
+                    borderColor: colors().line,
+                  }}
+                >
+                  <If
+                    when={!isSsh()}
+                    else={
+                      <View style={{ ...row, flex: 1, minWidth: 0, gap: 5 }}>
+                        <Icon name="gitBranch" size={13} color={colors().jade} />
+                        <Text
+                          style={{
+                            fontSize: 12,
+                            fontWeight: 600,
+                            color: colors().ink,
+                            numberOfLines: 1,
+                            flexShrink: 1,
+                          }}
+                        >
+                          {p.git()?.branch || t('inspector.detached')}
+                        </Text>
+                        <Text
+                          testID="remote-git-readonly"
+                          style={{
+                            fontSize: 10,
+                            fontWeight: 600,
+                            color: colors().amber,
+                            backgroundColor: colors().subtle,
+                            borderWidth: 1,
+                            borderColor: colors().amber,
+                            paddingHorizontal: 5,
+                            paddingVertical: 1,
+                            borderRadius: 5,
+                          }}
+                        >
+                          {t('ssh.remoteReadOnly')}
+                        </Text>
+                      </View>
+                    }
                   >
-                    {t('ssh.remoteReadOnly')}
-                  </Text>
-                </If>
-                <Action
-                  size="xs"
-                  compact
-                  icon="refresh"
-                  id="Refresh Git"
-                  text={t('inspector.refreshGit')}
-                  on={refreshBranches}
-                />
-              </View>
-              <If
-                when={!isSsh()}
-                else={
-                  <Text style={{ fontSize: 11, color: colors().muted }}>
-                    {t('ssh.remoteReadOnlyHint')}
-                  </Text>
-                }
-              >
-                <View style={{ ...wrap, gap: 4 }}>
-                  <Each of={branches()} key={(b) => b}>
-                    {(b) => (
-                      <Action
-                        size="xs"
-                        variant="subtle"
-                        text={b()}
-                        active={b() === (currentBranch() || p.git()?.branch)}
-                        on={() => checkout(b(), false)}
-                      />
-                    )}
-                  </Each>
-                </View>
-                <View style={{ ...row, gap: 4 }}>
-                  <Input
-                    testID="git-new-branch"
-                    placeholder={t('inspector.newBranchPlaceholder')}
-                    value={newBranch()}
-                    onChange={(e) => newBranch.set(e.value)}
-                    onSubmit={() => checkout(newBranch(), true)}
-                    style={compactInputStyle()}
-                  />
-                  <Action
-                    size="xs"
-                    variant="subtle"
-                    id="+ Branch"
-                    text={t('inspector.addBranch')}
-                    on={() => checkout(newBranch(), true)}
-                  />
-                </View>
-              </If>
-            </View>
-
-            <View style={{ ...card, padding: 10, gap: 6 }}>
-              <View style={row}>
-                <Text style={{ fontSize: 11, fontWeight: 600, color: colors().muted, flex: 1 }}>
-                  {t('inspector.stagedHeader', { n: stagedChanges().length })}
-                </Text>
-                <If when={!isSsh() && unstagedChanges().length > 0}>
-                  <Action
-                    size="xs"
-                    id="Stage All"
-                    text={t('inspector.stageAll')}
-                    on={() => stageFiles(unstagedChanges().map((c) => c.path), true)}
-                  />
-                </If>
-              </View>
-              <Each of={stagedChanges()} key={(c) => 's:' + c.path}>
-                {(c) => (
-                  <View style={{ ...row, gap: 2, minHeight: 28 }}>
-                    <View style={{ flex: 1 }}>
-                      <Action
-                        size="xs"
-                        text={c().index_status + ' ' + c().path}
-                        on={() => inspectDiff(c().path, true)}
-                      />
-                    </View>
-                    <If when={!isSsh()}>
-                      <Action
-                        size="xs"
-                        id="Unstage"
-                        text={t('inspector.unstage')}
-                        on={() => stageFiles([c().path], false)}
-                      />
-                    </If>
-                  </View>
-                )}
-              </Each>
-              <Text style={{ fontSize: 11, fontWeight: 600, color: colors().muted, paddingTop: 2 }}>
-                {t('inspector.unstagedHeader', { n: unstagedChanges().length })}
-              </Text>
-              <Each of={unstagedChanges()} key={(c) => 'u:' + c.path}>
-                {(c) => (
-                  <View style={{ ...row, gap: 2, minHeight: 28 }}>
-                    <View style={{ flex: 1 }}>
-                      <Action
-                        size="xs"
-                        text={
-                          (c().index_status === '?' ? '??' : c().worktree_status) + ' ' + c().path
-                        }
-                        on={() => inspectDiff(c().path, false)}
-                      />
-                    </View>
-                    <If when={!isSsh()}>
-                      <Action
-                        size="xs"
-                        id="Stage"
-                        text={t('inspector.stage')}
-                        on={() => stageFiles([c().path], true)}
-                      />
-                    </If>
-                  </View>
-                )}
-              </Each>
-              <If when={!isSsh()}>
-                <View style={{ ...row, gap: 4, paddingTop: 2 }}>
-                  <Input
-                    testID="git-commit-msg"
-                    placeholder={t('inspector.commitPlaceholder')}
-                    value={commitMsg()}
-                    onChange={(e) => commitMsg.set(e.value)}
-                    onSubmit={commit}
-                    style={compactInputStyle()}
-                  />
-                  <Action
-                    size="xs"
-                    primary
-                    id="Commit"
-                    text={t('inspector.commit')}
-                    disabled={busy() || !commitMsg().trim()}
-                    on={commit}
-                  />
-                </View>
-              </If>
-            </View>
-
-            <If when={diffPatch()}>
-              <View style={{ ...card, padding: 10, gap: 6 }}>
-                <Text style={{ fontSize: 11, fontWeight: 600, color: colors().muted }}>
-                  {t('inspector.diffHeader', {
-                    path: diffPath(),
-                    trunc: diffTruncated() ? t('inspector.truncated') : '',
-                  })}
-                </Text>
-                <Patch patch={diffPatch()} path={diffPath()} />
-              </View>
-            </If>
-
-            <If when={!isSsh()}>
-              <View style={{ ...card, padding: 10, gap: 6 }}>
-                <Text style={{ fontSize: 11, fontWeight: 600, color: colors().muted }}>
-                  {t('inspector.worktreesHeader', { n: worktrees().length })}
-                </Text>
-                <View style={{ ...row, gap: 4 }}>
-                  <Input
-                    testID="worktree-name"
-                    placeholder={t('inspector.worktreePlaceholder')}
-                    value={wtName()}
-                    onChange={(e) => wtName.set(e.value)}
-                    onSubmit={addWorktree}
-                    style={compactInputStyle()}
-                  />
-                  <Action
-                    size="xs"
-                    variant="subtle"
-                    id="+ Worktree"
-                    text={t('inspector.addWorktree')}
-                    on={addWorktree}
-                  />
-                </View>
-                <Each of={worktrees()} key={(w) => w.path}>
-                  {(wt) => (
-                    <View
-                      style={{
-                        gap: 4,
-                        paddingVertical: 5,
-                        borderTopWidth: 1,
-                        borderColor: colors().line,
+                    <Popover
+                      open={branchPopoverOpen()}
+                      onOpenChange={(e) => branchPopoverOpen.set(e.open)}
+                      placement="bottom"
+                      popupStyle={{
+                        ...card,
+                        width: 248,
+                        padding: 10,
+                        gap: 8,
+                        borderColor: colors().lineStrong,
+                        boxShadow: colors().shadowMd,
                       }}
+                      trigger={
+                        <View
+                          role="button"
+                          testID="git-branch-trigger"
+                          accessibilityLabel={t('git.branchSwitch')}
+                          hoverStyle={{ backgroundColor: colors().hover }}
+                          style={{
+                            ...row,
+                            height: 26,
+                            paddingHorizontal: 7,
+                            gap: 5,
+                            borderRadius: 6,
+                            backgroundColor: colors().subtle,
+                            borderWidth: 1,
+                            borderColor: colors().line,
+                            flexShrink: 1,
+                            minWidth: 0,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          <Icon name="gitBranch" size={12.5} color={colors().jade} />
+                          <Text
+                            style={{
+                              fontSize: 11.5,
+                              fontWeight: 600,
+                              color: colors().ink,
+                              numberOfLines: 1,
+                              flexShrink: 1,
+                            }}
+                          >
+                            {currentBranch() || p.git()?.branch || t('inspector.detached')}
+                          </Text>
+                          <If when={(p.git()?.ahead ?? 0) > 0 || (p.git()?.behind ?? 0) > 0}>
+                            <Text
+                              style={{
+                                fontSize: 10,
+                                fontWeight: 600,
+                                color: colors().jade,
+                                fontVariant: ['tabular-nums'],
+                              }}
+                            >
+                              {((p.git()?.ahead ?? 0) > 0 ? '↑' + p.git()!.ahead : '') +
+                                ((p.git()?.behind ?? 0) > 0 ? ' ↓' + p.git()!.behind : '')}
+                            </Text>
+                          </If>
+                          <Icon name="chevronDown" size={11} color={colors().muted} />
+                        </View>
+                      }
                     >
-                      <Text style={{ fontSize: 12, fontWeight: 600, color: colors().ink }}>
-                        {(wt().branch || t('inspector.detached')) +
-                          (wt().is_main ? t('inspector.mainTag') : '')}
-                      </Text>
-                      <Text style={{ fontSize: 11, color: colors().muted, numberOfLines: 1 }}>
-                        {wt().path}
-                      </Text>
-                      <If when={!wt().is_main}>
-                        <View style={{ ...wrap, gap: 4 }}>
+                      <View testID="git-branch-popover" style={{ gap: 8 }}>
+                        <View style={{ ...row, gap: 4 }}>
+                          <Input
+                            testID="git-new-branch"
+                            placeholder={t('inspector.newBranchPlaceholder')}
+                            value={newBranch()}
+                            onChange={(e) => newBranch.set(e.value)}
+                            onSubmit={() => checkout(newBranch(), true)}
+                            style={compactInputStyle()}
+                          />
                           <Action
                             size="xs"
                             variant="subtle"
-                            id="Diff vs Base"
-                            text={t('inspector.diffVsBase')}
-                            on={() =>
-                              inspectDiff(
-                                null,
-                                false,
-                                worktrees().find((w) => w.is_main)?.branch ||
-                                  currentBranch() ||
-                                  'main',
-                                wt().path,
-                              )
-                            }
+                            id="+ Branch"
+                            text={t('inspector.addBranch')}
+                            on={() => checkout(newBranch(), true)}
+                          />
+                        </View>
+                        <Scroll style={{ maxHeight: 170 }} contentStyle={{ gap: 2 }}>
+                          <Each of={branches()} key={(b) => b}>
+                            {(b) => {
+                              const isCur = () => b() === (currentBranch() || p.git()?.branch);
+                              return (
+                                <View
+                                  role="button"
+                                  accessibilityLabel={b()}
+                                  onPress={() => checkout(b(), false)}
+                                  hoverStyle={{ backgroundColor: colors().hover }}
+                                  style={{
+                                    ...row,
+                                    height: 26,
+                                    paddingHorizontal: 7,
+                                    borderRadius: 6,
+                                    gap: 6,
+                                    backgroundColor: isCur() ? colors().activeRow : 'transparent',
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  <Icon
+                                    name={isCur() ? 'check' : 'gitBranch'}
+                                    size={12}
+                                    color={isCur() ? colors().jade : colors().muted}
+                                  />
+                                  <Text
+                                    style={{
+                                      flex: 1,
+                                      fontSize: 12,
+                                      fontWeight: isCur() ? 600 : 400,
+                                      color: isCur() ? colors().ink : colors().secondary,
+                                      numberOfLines: 1,
+                                    }}
+                                  >
+                                    {b()}
+                                  </Text>
+                                </View>
+                              );
+                            }}
+                          </Each>
+                        </Scroll>
+                      </View>
+                    </Popover>
+                    <View style={{ flex: 1 }} />
+                    <Action
+                      size="xs"
+                      variant="ghost"
+                      compact
+                      icon="arrowDown"
+                      id="git-pull"
+                      text={t('git.pull')}
+                      disabled={busy()}
+                      on={() => syncRepo('pull')}
+                    />
+                    <Action
+                      size="xs"
+                      variant="ghost"
+                      compact
+                      icon="arrowUp"
+                      id="git-push"
+                      text={t('git.push')}
+                      disabled={busy()}
+                      on={() => syncRepo('push')}
+                    />
+                    <Action
+                      size="xs"
+                      variant="ghost"
+                      compact
+                      icon="refresh"
+                      id="git-fetch"
+                      text={t('git.fetch')}
+                      disabled={busy()}
+                      on={() => syncRepo('fetch')}
+                    />
+                    <Popover
+                      open={stashPopoverOpen()}
+                      onOpenChange={(e) => {
+                        stashPopoverOpen.set(e.open);
+                        if (e.open) loadStashes();
+                      }}
+                      placement="bottom"
+                      popupStyle={{
+                        ...card,
+                        width: 260,
+                        padding: 10,
+                        gap: 8,
+                        borderColor: colors().lineStrong,
+                        boxShadow: colors().shadowMd,
+                      }}
+                      trigger={
+                        <View
+                          role="button"
+                          testID="git-stash-trigger"
+                          accessibilityLabel={t('git.stash')}
+                          hoverStyle={{ backgroundColor: colors().hover }}
+                          style={{
+                            width: 26,
+                            height: 24,
+                            borderRadius: 6,
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          <Icon name="archive" size={13} color={colors().secondary} />
+                        </View>
+                      }
+                    >
+                      <View testID="git-stash-popover" style={{ gap: 8 }}>
+                        <View style={{ ...row, gap: 4 }}>
+                          <Input
+                            testID="git-stash-msg"
+                            placeholder={t('git.stashPlaceholder')}
+                            value={stashMsg()}
+                            onChange={(e) => stashMsg.set(e.value)}
+                            onSubmit={() => runStash({ kind: 'push', message: stashMsg() || null })}
+                            style={compactInputStyle()}
                           />
                           <Action
                             size="xs"
-                            active
-                            id="Merge & Remove"
-                            text={t('inspector.mergeRemove')}
+                            primary
+                            id="git-stash-push"
+                            text={t('git.stashPush')}
                             disabled={busy()}
-                            on={() => mergeWorktree(wt())}
+                            on={() => runStash({ kind: 'push', message: stashMsg() || null })}
                           />
+                        </View>
+                        <If
+                          when={stashes().length > 0}
+                          else={
+                            <Text style={{ fontSize: 11.5, color: colors().muted }}>
+                              {t('git.stashEmpty')}
+                            </Text>
+                          }
+                        >
+                          <Scroll style={{ maxHeight: 160 }} contentStyle={{ gap: 4 }}>
+                            <Each of={stashes()} key={(entry) => String(entry.index)}>
+                              {(entry) => (
+                                <View
+                                  style={{
+                                    ...row,
+                                    gap: 4,
+                                    paddingVertical: 4,
+                                    borderTopWidth: 1,
+                                    borderColor: colors().line,
+                                  }}
+                                >
+                                  <View style={{ flex: 1, minWidth: 0 }}>
+                                    <Text
+                                      style={{
+                                        fontSize: 11.5,
+                                        color: colors().ink,
+                                        numberOfLines: 1,
+                                      }}
+                                    >
+                                      {entry().message}
+                                    </Text>
+                                    <Text style={{ fontSize: 10, color: colors().muted }}>
+                                      {'stash@{' + entry().index + '} · ' + entry().relative_time}
+                                    </Text>
+                                  </View>
+                                  <Action
+                                    size="xs"
+                                    variant="subtle"
+                                    id={'stash-pop-' + entry().index}
+                                    text={t('git.stashPop')}
+                                    on={() => runStash({ kind: 'pop', index: entry().index })}
+                                  />
+                                  <Action
+                                    size="xs"
+                                    danger
+                                    id={'stash-drop-' + entry().index}
+                                    text={t('git.stashDrop')}
+                                    on={() => runStash({ kind: 'drop', index: entry().index })}
+                                  />
+                                </View>
+                              )}
+                            </Each>
+                          </Scroll>
+                        </If>
+                      </View>
+                    </Popover>
+                  </If>
+                  <Action
+                    size="xs"
+                    variant="ghost"
+                    compact
+                    icon="refresh"
+                    id="Refresh Git"
+                    text={t('inspector.refreshGit')}
+                    on={refreshBranches}
+                  />
+                </View>
+
+                {/* VS Code Top Commit Box (Local only) */}
+                <If
+                  when={!isSsh()}
+                  else={
+                    <Text style={{ fontSize: 11, color: colors().muted }}>
+                      {t('ssh.remoteReadOnlyHint')}
+                    </Text>
+                  }
+                >
+                  <View style={{ ...row, gap: 5 }}>
+                    <Input
+                      testID="git-commit-msg"
+                      placeholder={t('inspector.commitPlaceholder')}
+                      value={commitMsg()}
+                      onChange={(e) => commitMsg.set(e.value)}
+                      onSubmit={commit}
+                      style={compactInputStyle()}
+                    />
+                    <Action
+                      size="xs"
+                      primary
+                      icon="check"
+                      id="Commit"
+                      text={t('inspector.commit')}
+                      disabled={busy() || !commitMsg().trim()}
+                      on={commit}
+                    />
+                  </View>
+                </If>
+
+                {/* Unified Collapsible VS Code Accordion Sections */}
+                <Scroll style={{ flex: 1, minHeight: 0 }} contentStyle={{ gap: 2, paddingBottom: 14 }}>
+                  {/* 1. Staged Changes */}
+                  <If when={stagedChanges().length > 0}>
+                    <View style={{ borderTopWidth: 1, borderColor: colors().line, paddingTop: 4 }}>
+                      <View style={{ ...row, height: 26, gap: 4 }}>
+                        <View
+                          role="button"
+                          onPress={() => stagedOpen.set(!stagedOpen())}
+                          style={{ ...row, flex: 1, gap: 5, cursor: 'pointer' }}
+                        >
+                          <Icon
+                            name={stagedOpen() ? 'chevronDown' : 'chevronRight'}
+                            size={11}
+                            color={colors().muted}
+                          />
+                          <Text
+                            style={{
+                              fontSize: 11,
+                              fontWeight: 600,
+                              color: colors().secondary,
+                              flexShrink: 1,
+                            }}
+                          >
+                            {t('git.stagedChanges')}
+                          </Text>
+                          <View
+                            style={{
+                              paddingHorizontal: 5,
+                              paddingVertical: 0.5,
+                              borderRadius: 8,
+                              backgroundColor: colors().subtle,
+                            }}
+                          >
+                            <Text
+                              style={{
+                                fontSize: 10,
+                                fontWeight: 600,
+                                color: colors().jade,
+                                fontVariant: ['tabular-nums'],
+                              }}
+                            >
+                              {String(stagedChanges().length)}
+                            </Text>
+                          </View>
+                        </View>
+                        <If when={!isSsh()}>
                           <Action
                             size="xs"
-                            danger
-                            id="Remove worktree"
-                            text={t('inspector.removeWorktree')}
-                            disabled={busy()}
-                            on={() => removeWorktree(wt())}
+                            variant="ghost"
+                            compact
+                            icon="minus"
+                            id="Unstage All"
+                            text={t('git.unstageAll')}
+                            on={() => stageFiles(stagedChanges().map((c) => c.path), false)}
                           />
+                        </If>
+                      </View>
+                      <If when={stagedOpen()}>
+                        <View style={{ gap: 1, paddingBottom: 4 }}>
+                          <Each of={stagedChanges()} key={(c) => 's:' + c.path}>
+                            {(c) => {
+                              const parts = () => splitRelPath(c().path);
+                              const code = () => c().index_status;
+                              return (
+                                <View
+                                  hoverStyle={{ backgroundColor: colors().hover }}
+                                  style={{
+                                    ...row,
+                                    height: 26,
+                                    paddingLeft: 14,
+                                    paddingRight: 2,
+                                    borderRadius: 6,
+                                    gap: 4,
+                                  }}
+                                >
+                                  <View
+                                    role="button"
+                                    testID={'git-staged-' + c().path}
+                                    accessibilityLabel={code() + ' ' + c().path}
+                                    onPress={() => inspectDiff(c().path, true)}
+                                    style={{ ...row, flex: 1, minWidth: 0, gap: 5, cursor: 'pointer' }}
+                                  >
+                                    <Text
+                                      style={{
+                                        fontSize: 12,
+                                        color: colors().ink,
+                                        numberOfLines: 1,
+                                        flexShrink: 1,
+                                      }}
+                                    >
+                                      {parts().name}
+                                    </Text>
+                                    <If when={parts().dir}>
+                                      <Text
+                                        style={{
+                                          fontSize: 10.5,
+                                          color: colors().muted,
+                                          numberOfLines: 1,
+                                          flex: 1,
+                                        }}
+                                      >
+                                        {parts().dir}
+                                      </Text>
+                                    </If>
+                                  </View>
+                                  <Action
+                                    size="xs"
+                                    variant="ghost"
+                                    compact
+                                    icon="fileText"
+                                    id={'Open ' + c().path}
+                                    text={t('git.openFile')}
+                                    on={() => openChangedFile(c().path)}
+                                  />
+                                  <If when={!isSsh()}>
+                                    <Action
+                                      size="xs"
+                                      variant="ghost"
+                                      compact
+                                      icon="minus"
+                                      id="Unstage"
+                                      text={t('inspector.unstage')}
+                                      on={() => stageFiles([c().path], false)}
+                                    />
+                                  </If>
+                                  <Text
+                                    style={{
+                                      fontFamily: 'monospace',
+                                      fontSize: 11,
+                                      fontWeight: 700,
+                                      color: statusBadgeColor(code()),
+                                      minWidth: 14,
+                                      textAlign: 'center',
+                                    }}
+                                  >
+                                    {code()}
+                                  </Text>
+                                </View>
+                              );
+                            }}
+                          </Each>
                         </View>
                       </If>
                     </View>
-                  )}
-                </Each>
+                  </If>
+
+                  {/* 2. Unstaged / Untracked Changes */}
+                  <View style={{ borderTopWidth: 1, borderColor: colors().line, paddingTop: 4 }}>
+                    <View style={{ ...row, height: 26, gap: 4 }}>
+                      <View
+                        role="button"
+                        onPress={() => changesOpen.set(!changesOpen())}
+                        style={{ ...row, flex: 1, gap: 5, cursor: 'pointer' }}
+                      >
+                        <Icon
+                          name={changesOpen() ? 'chevronDown' : 'chevronRight'}
+                          size={11}
+                          color={colors().muted}
+                        />
+                        <Text
+                          style={{
+                            fontSize: 11,
+                            fontWeight: 600,
+                            color: colors().secondary,
+                            flexShrink: 1,
+                          }}
+                        >
+                          {t('git.changes')}
+                        </Text>
+                        <View
+                          style={{
+                            paddingHorizontal: 5,
+                            paddingVertical: 0.5,
+                            borderRadius: 8,
+                            backgroundColor: colors().subtle,
+                          }}
+                        >
+                          <Text
+                            style={{
+                              fontSize: 10,
+                              fontWeight: 600,
+                              color:
+                                unstagedChanges().length > 0 ? colors().amber : colors().muted,
+                              fontVariant: ['tabular-nums'],
+                            }}
+                          >
+                            {String(unstagedChanges().length)}
+                          </Text>
+                        </View>
+                      </View>
+                      <If when={!isSsh() && unstagedChanges().length > 0}>
+                        <Action
+                          size="xs"
+                          variant="ghost"
+                          compact
+                          icon="plus"
+                          id="Stage All"
+                          text={t('inspector.stageAll')}
+                          on={() => stageFiles(unstagedChanges().map((c) => c.path), true)}
+                        />
+                      </If>
+                    </View>
+                    <If when={changesOpen()}>
+                      <View style={{ gap: 1, paddingBottom: 4 }}>
+                        <If when={unstagedChanges().length === 0 && stagedChanges().length === 0}>
+                          <Text
+                            style={{
+                              fontSize: 11.5,
+                              color: colors().muted,
+                              paddingLeft: 16,
+                              paddingVertical: 6,
+                            }}
+                          >
+                            {t('git.noChanges')}
+                          </Text>
+                        </If>
+                        <Each of={unstagedChanges()} key={(c) => 'u:' + c.path}>
+                          {(c) => {
+                            const parts = () => splitRelPath(c().path);
+                            const badge = () =>
+                              c().index_status === '?' ? 'U' : c().worktree_status;
+                            const isArmed = () => confirmDiscardPath() === c().path;
+                            return (
+                              <View
+                                hoverStyle={{ backgroundColor: colors().hover }}
+                                style={{
+                                  ...row,
+                                  height: 26,
+                                  paddingLeft: 14,
+                                  paddingRight: 2,
+                                  borderRadius: 6,
+                                  gap: 3,
+                                }}
+                              >
+                                <View
+                                  role="button"
+                                  testID={'git-change-' + c().path}
+                                  accessibilityLabel={badge() + ' ' + c().path}
+                                  onPress={() => inspectDiff(c().path, false)}
+                                  style={{ ...row, flex: 1, minWidth: 0, gap: 5, cursor: 'pointer' }}
+                                >
+                                  <Text
+                                    style={{
+                                      fontSize: 12,
+                                      color: colors().ink,
+                                      numberOfLines: 1,
+                                      flexShrink: 1,
+                                    }}
+                                  >
+                                    {parts().name}
+                                  </Text>
+                                  <If when={parts().dir}>
+                                    <Text
+                                      style={{
+                                        fontSize: 10.5,
+                                        color: colors().muted,
+                                        numberOfLines: 1,
+                                        flex: 1,
+                                      }}
+                                    >
+                                      {parts().dir}
+                                    </Text>
+                                  </If>
+                                </View>
+                                <Action
+                                  size="xs"
+                                  variant="ghost"
+                                  compact
+                                  icon="fileText"
+                                  id={'Open ' + c().path}
+                                  text={t('git.openFile')}
+                                  on={() => openChangedFile(c().path)}
+                                />
+                                <If when={!isSsh()}>
+                                  <If
+                                    when={isArmed()}
+                                    else={
+                                      <Action
+                                        size="xs"
+                                        variant="ghost"
+                                        compact
+                                        icon="rotateCcw"
+                                        id={'Discard ' + c().path}
+                                        text={t('git.discard')}
+                                        on={() => confirmDiscardPath.set(c().path)}
+                                      />
+                                    }
+                                  >
+                                    <Action
+                                      size="xs"
+                                      danger
+                                      id={'Confirm discard ' + c().path}
+                                      text={t('git.discardConfirm')}
+                                      on={() => discardFile(c().path)}
+                                    />
+                                  </If>
+                                  <Action
+                                    size="xs"
+                                    variant="ghost"
+                                    compact
+                                    icon="plus"
+                                    id="Stage"
+                                    text={t('inspector.stage')}
+                                    on={() => stageFiles([c().path], true)}
+                                  />
+                                </If>
+                                <Text
+                                  style={{
+                                    fontFamily: 'monospace',
+                                    fontSize: 11,
+                                    fontWeight: 700,
+                                    color: statusBadgeColor(badge()),
+                                    minWidth: 14,
+                                    textAlign: 'center',
+                                  }}
+                                >
+                                  {badge()}
+                                </Text>
+                              </View>
+                            );
+                          }}
+                        </Each>
+                      </View>
+                    </If>
+                  </View>
+
+                  {/* 3. Inline Diff Preview */}
+                  <If when={diffPatch()}>
+                    <View
+                      style={{
+                        borderTopWidth: 1,
+                        borderColor: colors().line,
+                        paddingTop: 6,
+                        paddingBottom: 6,
+                        gap: 5,
+                      }}
+                    >
+                      <View style={{ ...row, gap: 6 }}>
+                        <Text
+                          style={{
+                            fontSize: 11,
+                            fontWeight: 600,
+                            color: colors().muted,
+                            flex: 1,
+                            numberOfLines: 1,
+                          }}
+                        >
+                          {t('inspector.diffHeader', {
+                            path: diffPath(),
+                            trunc: diffTruncated() ? t('inspector.truncated') : '',
+                          })}
+                        </Text>
+                        <Action
+                          size="xs"
+                          variant="ghost"
+                          compact
+                          icon="close"
+                          id="close-git-diff"
+                          text={t('git.closeDiff')}
+                          on={() => {
+                            diffPath.set('');
+                            diffPatch.set('');
+                          }}
+                        />
+                      </View>
+                      <Patch patch={diffPatch()} path={diffPath()} />
+                    </View>
+                  </If>
+
+                  {/* 4. Commits History (Collapsible Accordion) */}
+                  <If when={!isSsh()}>
+                    <View
+                      testID="git-section-commits"
+                      style={{ borderTopWidth: 1, borderColor: colors().line, paddingTop: 4 }}
+                    >
+                      <View
+                        role="button"
+                        testID="toggle-git-commits"
+                        accessibilityLabel={t('git.commits')}
+                        onPress={() => {
+                          const next = !commitsOpen();
+                          commitsOpen.set(next);
+                          if (next) loadCommits();
+                        }}
+                        style={{ ...row, height: 26, gap: 5, cursor: 'pointer' }}
+                      >
+                        <Icon
+                          name={commitsOpen() ? 'chevronDown' : 'chevronRight'}
+                          size={11}
+                          color={colors().muted}
+                        />
+                        <Icon name="gitCommit" size={12} color={colors().secondary} />
+                        <Text
+                          style={{
+                            fontSize: 11,
+                            fontWeight: 600,
+                            color: colors().secondary,
+                            flex: 1,
+                          }}
+                        >
+                          {t('git.commits')}
+                        </Text>
+                        <If when={commits().length > 0}>
+                          <Text
+                            style={{
+                              fontSize: 10,
+                              color: colors().muted,
+                              fontVariant: ['tabular-nums'],
+                            }}
+                          >
+                            {String(commits().length)}
+                          </Text>
+                        </If>
+                      </View>
+                      <If when={commitsOpen()}>
+                        <View style={{ gap: 2, paddingBottom: 4 }}>
+                          <If
+                            when={commits().length > 0}
+                            else={
+                              <Text
+                                style={{
+                                  fontSize: 11.5,
+                                  color: colors().muted,
+                                  paddingLeft: 16,
+                                  paddingVertical: 4,
+                                }}
+                              >
+                                {t('git.noCommits')}
+                              </Text>
+                            }
+                          >
+                            <Each of={commits()} key={(item) => item.hash}>
+                              {(item) => (
+                                <View
+                                  role="button"
+                                  testID={'git-commit-' + item().short_hash}
+                                  accessibilityLabel={item().subject}
+                                  onPress={() =>
+                                    inspectDiff(null, false, null, undefined, item().hash)
+                                  }
+                                  hoverStyle={{ backgroundColor: colors().hover }}
+                                  style={{
+                                    paddingLeft: 14,
+                                    paddingRight: 6,
+                                    paddingVertical: 4,
+                                    borderRadius: 6,
+                                    gap: 2,
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  <View style={{ ...row, gap: 5 }}>
+                                    <Text
+                                      style={{
+                                        fontFamily: 'monospace',
+                                        fontSize: 10.5,
+                                        color: colors().jade,
+                                        fontWeight: 600,
+                                      }}
+                                    >
+                                      {item().short_hash}
+                                    </Text>
+                                    <Text
+                                      style={{
+                                        flex: 1,
+                                        fontSize: 11.5,
+                                        color: colors().ink,
+                                        numberOfLines: 1,
+                                      }}
+                                    >
+                                      {item().subject}
+                                    </Text>
+                                    <Text
+                                      style={{
+                                        fontSize: 10,
+                                        color: colors().muted,
+                                        fontVariant: ['tabular-nums'],
+                                      }}
+                                    >
+                                      {item().relative_time}
+                                    </Text>
+                                  </View>
+                                  <If when={(item().refs?.length ?? 0) > 0}>
+                                    <View style={{ ...wrap, gap: 3 }}>
+                                      <Each of={item().refs ?? []} key={(r) => r}>
+                                        {(r) => (
+                                          <Text
+                                            style={{
+                                              fontSize: 9.5,
+                                              fontWeight: 600,
+                                              color: colors().jade,
+                                              backgroundColor: colors().soft,
+                                              paddingHorizontal: 5,
+                                              paddingVertical: 0.5,
+                                              borderRadius: 4,
+                                            }}
+                                          >
+                                            {r()}
+                                          </Text>
+                                        )}
+                                      </Each>
+                                    </View>
+                                  </If>
+                                </View>
+                              )}
+                            </Each>
+                          </If>
+                        </View>
+                      </If>
+                    </View>
+                  </If>
+
+                  {/* 5. Parallel Worktrees (Collapsible Accordion) */}
+                  <If when={!isSsh()}>
+                    <View
+                      testID="git-section-worktrees"
+                      style={{ borderTopWidth: 1, borderColor: colors().line, paddingTop: 4 }}
+                    >
+                      <View
+                        role="button"
+                        testID="toggle-git-worktrees"
+                        accessibilityLabel={t('git.worktrees')}
+                        onPress={() => worktreesOpen.set(!worktreesOpen())}
+                        style={{ ...row, height: 26, gap: 5, cursor: 'pointer' }}
+                      >
+                        <Icon
+                          name={worktreesOpen() ? 'chevronDown' : 'chevronRight'}
+                          size={11}
+                          color={colors().muted}
+                        />
+                        <Icon name="folder" size={12} color={colors().secondary} />
+                        <Text
+                          style={{
+                            fontSize: 11,
+                            fontWeight: 600,
+                            color: colors().secondary,
+                            flex: 1,
+                          }}
+                        >
+                          {t('git.worktrees')}
+                        </Text>
+                        <Text
+                          style={{
+                            fontSize: 10,
+                            color: colors().muted,
+                            fontVariant: ['tabular-nums'],
+                          }}
+                        >
+                          {String(worktrees().length)}
+                        </Text>
+                      </View>
+                      <If when={worktreesOpen()}>
+                        <View style={{ gap: 6, paddingLeft: 12, paddingTop: 4, paddingBottom: 4 }}>
+                          <View style={{ ...row, gap: 4 }}>
+                            <Input
+                              testID="worktree-name"
+                              placeholder={t('inspector.worktreePlaceholder')}
+                              value={wtName()}
+                              onChange={(e) => wtName.set(e.value)}
+                              onSubmit={addWorktree}
+                              style={compactInputStyle()}
+                            />
+                            <Action
+                              size="xs"
+                              variant="subtle"
+                              id="+ Worktree"
+                              text={t('inspector.addWorktree')}
+                              on={addWorktree}
+                            />
+                          </View>
+                          <Each of={worktrees()} key={(w) => w.path}>
+                            {(wt) => (
+                              <View
+                                style={{
+                                  gap: 4,
+                                  paddingVertical: 5,
+                                  borderTopWidth: 1,
+                                  borderColor: colors().line,
+                                }}
+                              >
+                                <Text style={{ fontSize: 12, fontWeight: 600, color: colors().ink }}>
+                                  {(wt().branch || t('inspector.detached')) +
+                                    (wt().is_main ? t('inspector.mainTag') : '')}
+                                </Text>
+                                <Text style={{ fontSize: 10.5, color: colors().muted, numberOfLines: 1 }}>
+                                  {wt().path}
+                                </Text>
+                                <If when={!wt().is_main}>
+                                  <View style={{ ...wrap, gap: 4 }}>
+                                    <Action
+                                      size="xs"
+                                      variant="subtle"
+                                      id="Diff vs Base"
+                                      text={t('inspector.diffVsBase')}
+                                      on={() =>
+                                        inspectDiff(
+                                          null,
+                                          false,
+                                          worktrees().find((w) => w.is_main)?.branch ||
+                                            currentBranch() ||
+                                            'main',
+                                          wt().path,
+                                        )
+                                      }
+                                    />
+                                    <Action
+                                      size="xs"
+                                      active
+                                      id="Merge & Remove"
+                                      text={t('inspector.mergeRemove')}
+                                      disabled={busy()}
+                                      on={() => mergeWorktree(wt())}
+                                    />
+                                    <Action
+                                      size="xs"
+                                      danger
+                                      id="Remove worktree"
+                                      text={t('inspector.removeWorktree')}
+                                      disabled={busy()}
+                                      on={() => removeWorktree(wt())}
+                                    />
+                                  </View>
+                                </If>
+                              </View>
+                            )}
+                          </Each>
+                        </View>
+                      </If>
+                    </View>
+                  </If>
+                </Scroll>
               </View>
-            </If>
-          </Scroll>
+            }
+          >
+            {/* Empty Non-Git Repository State (VS Code style) */}
+            <View
+              testID="git-empty-repo"
+              style={{
+                flex: 1,
+                alignItems: 'center',
+                justifyContent: 'center',
+                paddingHorizontal: 20,
+                gap: 10,
+              }}
+            >
+              <View
+                style={{
+                  width: 44,
+                  height: 44,
+                  borderRadius: 12,
+                  backgroundColor: colors().subtle,
+                  borderWidth: 1,
+                  borderColor: colors().line,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <Icon name="gitBranch" size={20} color={colors().muted} />
+              </View>
+              <Text
+                style={{
+                  fontSize: 13.5,
+                  fontWeight: 600,
+                  color: colors().ink,
+                  textAlign: 'center',
+                }}
+              >
+                {t('git.emptyRepoTitle')}
+              </Text>
+              <Text
+                style={{
+                  fontSize: 11.5,
+                  color: colors().muted,
+                  textAlign: 'center',
+                  lineHeight: 17,
+                }}
+              >
+                {t('git.emptyRepoHint')}
+              </Text>
+              <If when={!isSsh()}>
+                <Action
+                  size="sm"
+                  primary
+                  id="Initialize Repository"
+                  text={t('git.initRepo')}
+                  disabled={busy()}
+                  on={initRepo}
+                />
+              </If>
+            </View>
+          </If>
         </If>
 
         <If when={tab() === 'Monitor'}>

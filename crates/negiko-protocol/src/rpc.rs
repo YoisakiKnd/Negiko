@@ -1,15 +1,21 @@
 //! JSON text frames. Responses echo the request ID; session events are routed
 //! by session UUID. Security policy announcements originate at the node only.
 use crate::{
-    AgentDriver, CanonicalMessage, ContentBlock, McpServerDefinition, McpToolSpec, MonitorData,
-    PromptDelivery, SshHostProfile, StudioSessionRecord, SubagentReport, UnifiedEvent,
-    WebSearchResult, WorktreeInfo,
+    AgentDriver, CanonicalMessage, ContentBlock, GitCommitEntry, GitStashAction, GitStashEntry,
+    GitSyncAction, McpServerDefinition, McpToolSpec, MonitorData, PromptDelivery, SshHostProfile,
+    StudioSessionRecord, SubagentReport, UnifiedEvent, WebSearchResult, WorktreeInfo,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     value == &T::default()
+}
+fn default_true() -> bool {
+    true
+}
+fn is_true(value: &bool) -> bool {
+    *value
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolSpec {
@@ -396,6 +402,8 @@ pub enum ControlOp {
         #[serde(default)]
         staged: bool,
         base_ref: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        commit: Option<String>,
     },
     #[serde(rename = "local.git_diff_preview")]
     LocalGitDiffPreview {
@@ -403,6 +411,24 @@ pub enum ControlOp {
         unified_diff: String,
         truncated: bool,
     },
+    #[serde(rename = "local.git_init")]
+    LocalGitInit { cwd: String },
+    #[serde(rename = "local.git_discard")]
+    LocalGitDiscard { cwd: String, paths: Vec<String> },
+    #[serde(rename = "local.git_sync")]
+    LocalGitSync { cwd: String, action: GitSyncAction },
+    #[serde(rename = "local.git_log")]
+    LocalGitLog {
+        cwd: String,
+        #[serde(default)]
+        limit: u32,
+    },
+    #[serde(rename = "local.git_commits")]
+    LocalGitCommits { commits: Vec<GitCommitEntry> },
+    #[serde(rename = "local.git_stash")]
+    LocalGitStash { cwd: String, action: GitStashAction },
+    #[serde(rename = "local.git_stashes")]
+    LocalGitStashes { entries: Vec<GitStashEntry> },
     #[serde(rename = "local.git_stage")]
     LocalGitStage {
         cwd: String,
@@ -543,7 +569,15 @@ pub enum ControlOp {
     LocalGitStatus { cwd: String },
     #[serde(rename = "local.git_state")]
     LocalGitState {
+        #[serde(default = "default_true", skip_serializing_if = "is_true")]
+        is_repo: bool,
         branch: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        upstream: Option<String>,
+        #[serde(default, skip_serializing_if = "is_default")]
+        ahead: u32,
+        #[serde(default, skip_serializing_if = "is_default")]
+        behind: u32,
         changes: Vec<GitChange>,
         worktrees: Vec<String>,
     },

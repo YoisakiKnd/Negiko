@@ -22,26 +22,6 @@ export function useTitleBar() {
   };
 }
 
-export function BrandMark() {
-  return (
-    <View
-      style={{
-        width: 24,
-        height: 24,
-        borderRadius: 7,
-        borderCurve: 'continuous',
-        backgroundColor: colors().soft,
-        borderWidth: 1,
-        borderColor: colors().focusRing,
-        alignItems: 'center',
-        justifyContent: 'center',
-      }}
-    >
-      <Icon name="negiko" size={16} color={colors().jade} strokeWidth={1.85} />
-    </View>
-  );
-}
-
 export function ModeSwitch(props: { w: Workspace }) {
   const { w } = props;
   const active = (mode: 'Bot' | 'Studio') => w.view() === mode;
@@ -109,14 +89,13 @@ export function SidebarHeader(props: { w: Workspace }) {
       style={{
         ...row,
         height: 42,
-        paddingLeft: Math.max(12, (tb().left ?? 0) + 10),
+        paddingLeft: Math.max(12, (tb().left ?? 0) + 8),
         paddingRight: 10,
         borderBottomWidth: 1,
         borderColor: colors().line,
         gap: 8,
       }}
     >
-      <BrandMark />
       <View style={{ flex: 1 }} />
       <ModeSwitch w={props.w} />
     </View>
@@ -134,7 +113,6 @@ export function CompactNavPrefix(props: { w: Workspace }) {
         paddingLeft: Math.max(0, (tb().left ?? 0) + 4),
       }}
     >
-      <BrandMark />
       <ModeSwitch w={w} />
       <Action
         size="xs"

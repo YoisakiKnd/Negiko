@@ -365,9 +365,12 @@ test('Focused workspace Git, editor, files and recipe', async () => {
   expect(app.layout('workspace-inspector')).toBeNull();
   await app.press('toggle-inspector');
   await app.waitFor('workspace-inspector');
-  await app.press('git-status');
-  await app.waitFor('M lib.rs');
-  expect(app.texts().join(' ')).toContain('main · 1 changed');
+  // Redundant top git-status button row was removed in favor of Source Control tab badge
+  expect(app.layout('git-status')).toBeNull();
+  await app.press('Git & Worktrees');
+  await app.waitFor('git-branch-trigger');
+  await app.waitFor('git-change-lib.rs');
+  expect(app.texts()).toContain('main');
   await app.press('Files');
   await app.press('lib.rs');
   await app.waitFor('inspector-editor');
@@ -465,6 +468,8 @@ test('Production App seeds a sandboxed Bot and switches Obsidian, Light and Syst
   expect(data[0].workspace_dir).toContain('workspaces');
   expect(app.viewStyle('app-shell')!.backgroundColor).toBe('#16161bff');
   await app.press('Settings');
+  await app.waitFor('settings-sidebar');
+  await app.press('General');
   await app.press('Light');
   await app.waitUntil(() => app.storage()['negiko.theme'] === 'light');
   expect(app.viewStyle('app-shell')!.backgroundColor).toBe('#ffffffff');
@@ -1163,18 +1168,20 @@ test('Stage 3 Studio WorkspaceInspector Files Editor/Save, Git Diff/Stage/Commit
   await app.press('Save file');
   await app.waitUntil(() => app.texts().join(' ').includes('Saved'));
 
-  // Git & Worktrees tab: inspect diff, Stage, Commit, + Worktree, Diff vs Base, Merge & Remove
+  // Source Control tab: inspect diff, Stage, Commit, + Worktree, Diff vs Base, Merge & Remove
   await app.press('Git & Worktrees');
-  await app.waitFor('M lib.rs');
-  await app.press('M lib.rs');
+  await app.waitFor('git-change-lib.rs');
+  await app.press('git-change-lib.rs');
   await app.waitFor('workspace-diff');
   expect(app.texts().join(' ')).toContain('new line');
   await app.press('Stage');
-  await app.waitFor('STAGED (1)');
+  await app.waitFor('Staged Changes');
   await app.type('git-commit-msg', 'feat: inspector commit');
   await app.press('Commit');
   await app.waitUntil(() => app.texts().join(' ').includes('Committed c0ffee1'));
 
+  await app.press('toggle-git-worktrees');
+  await app.waitFor('worktree-name');
   await app.type('worktree-name', 'wt-alpha');
   await app.press('+ Worktree');
   await app.waitFor('negiko/wt-alpha');
@@ -1287,10 +1294,7 @@ test('Default zh-CN launch, 1-click provider presets & live language toggle', as
   expect(initialTexts).toContain('本机');
 
   await app.press('Settings');
-  await app.waitFor('界面语言');
-  expect(app.texts()).toContain('简体中文');
-  expect(app.texts()).toContain('English');
-  expect(app.texts()).toContain('外观主题');
+  await app.waitFor('settings-sidebar');
   expect(app.texts()).toContain('一键预设模板');
   expect(app.texts()).toContain('新建供应商');
 
@@ -1301,19 +1305,29 @@ test('Default zh-CN launch, 1-click provider presets & live language toggle', as
   await app.waitFor('deepseek-chat');
   expect(app.texts().join(' ')).toContain('本机私有  /  Completions 对话');
 
+  // Switch to General in 2-column sidebar -> Language & Theme controls
+  await app.press('General');
+  await app.waitFor('界面语言');
+  expect(app.texts()).toContain('简体中文');
+  expect(app.texts()).toContain('English');
+  expect(app.texts()).toContain('外观主题');
+
   // Live toggle to English
   await app.press('English');
   await app.waitFor('Language');
   expect(app.texts()).toContain('Appearance');
-  expect(app.texts()).toContain('Save provider');
+  await app.press('Providers');
+  await app.waitFor('Save provider');
   expect(app.texts()).toContain('Quick Presets');
   await app.waitUntil(() => app.storage()['negiko.locale'] === 'en');
 
   // Live toggle back to Simplified Chinese
+  await app.press('General');
   await app.press('简体中文');
   await app.waitFor('界面语言');
   expect(app.texts()).toContain('外观主题');
-  expect(app.texts()).toContain('保存供应商');
+  await app.press('Providers');
+  await app.waitFor('保存供应商');
   await app.waitUntil(() => app.storage()['negiko.locale'] === 'zh-CN');
 });
 
@@ -1579,11 +1593,11 @@ test('Stage M2: Unified SSH/SFTP channel across Studio projects, SFTP Inspector,
   await app.press('Save file');
   await app.waitFor('train.py · 已保存');
 
-  // Switch Inspector to Git tab -> verify Remote Read-Only badge & diff preview without Commit button
-  await app.press('Git 与工作树');
+  // Switch Inspector to Source Control tab -> verify Remote Read-Only badge & diff preview without Commit button
+  await app.press('Git & Worktrees');
   await app.waitFor('remote-git-readonly');
   expect(app.layout('Commit')).toBeFalsy();
-  await app.press('M train.py');
+  await app.press('git-change-train.py');
   await app.waitFor('print("epoch 2")');
 
   // 4. Switch to Bot view and create a Bot borrowing the SSH/SFTP channel
@@ -1916,4 +1930,82 @@ test('Congminal UI polish: zero legacy terminal toolbar, collapsed clean Inspect
     expect(box).toBeTruthy();
     expect(box!.width).toBeGreaterThanOrEqual(100);
   }
+});
+
+test('VS Code Source Control (empty repo init, branch popover, commits, stash, discard) & 2-column Sidebar Settings', async () => {
+  await using app = await signedIn('macos', { 'negiko.locale': 'zh-CN' }, 1280);
+  // 1. Verify 2-column left-sidebar Settings window switches cleanly across categories
+  await app.waitFor('settings-sidebar');
+  await app.press('General');
+  await app.waitFor('系统资源监控告警');
+  await app.press('85%');
+  await app.press('Providers');
+  await app.waitFor('已配置模型库');
+  await app.press('Nodes');
+  await app.waitFor('当前账号已绑定设备');
+  await app.press('CLI & Recipes');
+  await app.waitFor('config-id');
+  await app.press('Account');
+  await app.waitFor('operator · admin');
+  await app.press('Close');
+
+  await app.press('Studio');
+
+  // 2. Open terminal in non-git folder /work/projects/norepo -> clean empty-repo state + Initialize Repository
+  await app.press('+ Terminal');
+  await app.press('浏览子目录');
+  await app.press('id:workspace-picker >> projects');
+  await app.press('norepo');
+  await app.waitFor('当前已选：/work/projects/norepo');
+  await app.press('打开终端');
+  await app.waitFor('terminal-grid');
+
+  await app.press('toggle-inspector');
+  await app.waitFor('workspace-inspector');
+  await app.press('Git & Worktrees');
+  await app.waitFor('git-empty-repo');
+  expect(app.texts()).toContain('当前目录尚无 Git 仓库');
+  expect(app.layout('git-commit-msg')).toBeNull();
+  await app.press('Initialize Repository');
+  await app.waitFor('git-branch-trigger');
+  await app.waitFor('git-commit-msg');
+
+  // 3. Open terminal in /work repo -> verify Branch Popover, Commits accordion + diff, Stash, and 2-step Discard
+  await app.press('launch-pty-in-n1-/work');
+  await app.press('打开终端');
+  await app.waitFor('git-branch-trigger');
+  expect(app.texts()).toContain('源代码管理 (1)');
+
+  // Branch Switcher Popover: create & switch to feat-sc
+  await app.press('git-branch-trigger');
+  await app.waitFor('git-branch-popover');
+  await app.type('git-new-branch', 'feat-sc');
+  await app.press('+ Branch');
+  await app.waitUntil(() => app.texts().includes('feat-sc'));
+
+  // Commits accordion: expand, click commit -> previews commit diff, then close diff
+  await app.press('toggle-git-commits');
+  await app.waitFor('git-commit-abc1234');
+  await app.press('git-commit-abc1234');
+  await app.waitFor('workspace-diff');
+  expect(app.texts().join(' ')).toContain('commit diff abc1234');
+  await app.press('close-git-diff');
+  await app.waitUntil(() => !app.layout('workspace-diff'));
+
+  // Stash popover: push & pop
+  await app.press('git-stash-trigger');
+  await app.waitFor('git-stash-popover');
+  await app.type('git-stash-msg', 'wip stash');
+  await app.press('git-stash-push');
+  await app.waitFor('stash-pop-0');
+  await app.press('stash-pop-0');
+  await app.waitFor('暂无贮藏记录');
+  await app.press('git-stash-trigger');
+
+  // 2-step Discard clears lib.rs change
+  await app.waitFor('Discard lib.rs');
+  await app.press('Discard lib.rs');
+  await app.waitFor('Confirm discard lib.rs');
+  await app.press('Confirm discard lib.rs');
+  await app.waitFor('工作区干净，暂无未提交更改');
 });

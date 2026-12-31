@@ -1,4 +1,4 @@
-import { Tabs, Tab, Checkbox } from 'nsh/base';
+import { Checkbox } from 'nsh/base';
 import { Definitions } from './Definitions';
 import { colors, scheme, appearance, type Scheme } from '../theme';
 import {
@@ -10,7 +10,7 @@ import {
   tScope,
   type AppLocale,
 } from '../i18n';
-import { Clipboard, signal, Text, View } from 'nsh';
+import { Clipboard, Overlay, Scroll, signal, Text, View } from 'nsh';
 import {
   policies,
   protocols,
@@ -22,8 +22,9 @@ import {
   type User,
 } from '../types';
 import { hubOrigin } from '../Transport';
-import type { Workspace } from '../workspace';
-import { Action, Field, Flag, Sheet, Segments, card, label, row, wrap } from './kit';
+import type { SettingsCategory, Workspace } from '../workspace';
+import { Icon, type Glyph } from './icons';
+import { Action, Field, Flag, Segments, card, label, row, wrap } from './kit';
 
 const scopePath = (scope: Scope) =>
   scope === 'shared' ? 'admin/providers/shared' : 'providers/personal';
@@ -688,30 +689,14 @@ function Nodes(props: { w: Workspace }) {
   );
 }
 
-export function SettingsModal(props: { w: Workspace }) {
+function General(props: { w: Workspace }) {
   const { w } = props;
-  const tab = signal<string>(w.settings() ?? 'Account');
-  const tabLabel = (id: string) => {
-    switch (id) {
-      case 'Account':
-        return t('settings.tab.account');
-      case 'Providers':
-        return t('settings.tab.providers');
-      case 'Nodes':
-        return t('settings.tab.nodes');
-      case 'CLI & Recipes':
-        return t('settings.tab.definitions');
-      case 'Admin':
-        return t('settings.tab.admin');
-      default:
-        return id;
-    }
-  };
+  const thresholds = ['80', '85', '90', '95'];
   return (
-    <Sheet title={t('settings.title')} close={() => w.settings.set(null)} notice={w.notice()}>
-      <View style={{ ...wrap, gap: 12 }}>
-        <View style={{ ...row, gap: 6 }}>
-          <Text style={label}>{t('settings.language')}</Text>
+    <View style={{ gap: 12 }}>
+      <View style={card}>
+        <Text style={label}>{t('settings.language')}</Text>
+        <View style={{ ...row, gap: 8 }}>
           <Segments
             items={['zh-CN', 'en']}
             labels={{ 'zh-CN': '简体中文', en: 'English' }}
@@ -719,8 +704,11 @@ export function SettingsModal(props: { w: Workspace }) {
             set={(v) => setAppLocale(v as AppLocale)}
           />
         </View>
-        <View style={{ ...row, gap: 6 }}>
-          <Text style={label}>{t('settings.appearance')}</Text>
+      </View>
+
+      <View style={card}>
+        <Text style={label}>{t('settings.appearance')}</Text>
+        <View style={{ ...row, gap: 8 }}>
           <Segments
             items={['Dark', 'Light', 'System']}
             labels={{
@@ -733,62 +721,345 @@ export function SettingsModal(props: { w: Workspace }) {
           />
         </View>
       </View>
-      <Tabs style={{ borderBottomWidth: 1, borderColor: colors().line }}>
-        <Each
-          of={[
-            'Account',
-            'Providers',
-            'Nodes',
-            'CLI & Recipes',
-            ...(w.account()?.role === 'admin' ? ['Admin'] : []),
-          ]}
-        >
-          {(tabId) => (
-            <Tab
-              testID={tabId()}
-              accessibilityLabel={tabLabel(tabId())}
-              selected={tab() === tabId()}
-              onPress={() => {
-                tab.set(tabId());
-                w.notice.set('');
-              }}
+
+      <View style={card}>
+        <Text style={label}>{t('settings.monitorSection')}</Text>
+        <Flag
+          id="settings-monitor-alert-toggle"
+          text={t('monitor.alertToggle', { pct: w.monitorAlertThreshold() })}
+          checked={w.monitorAlertsEnabled()}
+          set={(v) => w.monitorAlertsEnabled.set(v)}
+        />
+        <View style={{ ...row, gap: 8, paddingTop: 4 }}>
+          <Text style={{ fontSize: 12, color: colors().secondary }}>
+            {t('settings.monitorThreshold')}
+          </Text>
+          <Segments
+            size="xs"
+            items={thresholds}
+            labels={{ '80': '80%', '85': '85%', '90': '90%', '95': '95%' }}
+            value={String(w.monitorAlertThreshold())}
+            set={(v) => w.monitorAlertThreshold.set(Number(v))}
+          />
+        </View>
+      </View>
+    </View>
+  );
+}
+
+type CategoryMeta = {
+  id: SettingsCategory;
+  icon: Glyph;
+  label: () => string;
+  subtitle: () => string;
+};
+
+export function SettingsModal(props: { w: Workspace }) {
+  const { w } = props;
+  const tab = signal<SettingsCategory>(w.settings() ?? 'General');
+  const compact = signal(false);
+  const close = () => {
+    w.notice.set('');
+    w.settings.set(null);
+  };
+  const categories = (): CategoryMeta[] => [
+    {
+      id: 'General',
+      icon: 'sliders',
+      label: () => t('settings.tab.general'),
+      subtitle: () => t('settings.sub.general'),
+    },
+    {
+      id: 'Providers',
+      icon: 'sparkles',
+      label: () => t('settings.tab.providers'),
+      subtitle: () => t('settings.sub.providers'),
+    },
+    {
+      id: 'Nodes',
+      icon: 'cpu',
+      label: () => t('settings.tab.nodes'),
+      subtitle: () => t('settings.sub.nodes'),
+    },
+    {
+      id: 'CLI & Recipes',
+      icon: 'harness',
+      label: () => t('settings.tab.definitions'),
+      subtitle: () => t('settings.sub.definitions'),
+    },
+    {
+      id: 'Account',
+      icon: 'globe',
+      label: () => t('settings.tab.account'),
+      subtitle: () => t('settings.sub.account'),
+    },
+    ...(w.account()?.role === 'admin'
+      ? [
+          {
+            id: 'Admin' as const,
+            icon: 'shield' as const,
+            label: () => t('settings.tab.admin'),
+            subtitle: () => t('settings.sub.admin'),
+          },
+        ]
+      : []),
+  ];
+  const activeMeta = () => categories().find((c) => c.id === tab()) ?? categories()[0];
+
+  return (
+    <Overlay
+      onCancel={close}
+      style={{
+        top: 0,
+        bottom: 0,
+        left: 0,
+        right: 0,
+        backgroundColor: '#00000088',
+        backdropFilter: 'blur(8px)',
+        alignItems: 'center',
+        justifyContent: 'center',
+        padding: 18,
+      }}
+    >
+      <View
+        testID="settings-modal"
+        onLayout={(e) => compact.set(e.bounds.size.width < 640)}
+        style={{
+          width: '94%',
+          maxWidth: 880,
+          height: '84%',
+          maxHeight: 660,
+          borderRadius: 14,
+          borderCurve: 'continuous',
+          backgroundColor: colors().canvas,
+          borderWidth: 1,
+          borderColor: colors().lineStrong,
+          boxShadow: colors().shadowLg,
+          overflow: 'hidden',
+          flexDirection: compact() ? 'column' : 'row',
+        }}
+      >
+          {/* Left Category Sidebar (or horizontal strip on narrow < 680px screens) */}
+          <If
+            when={!compact()}
+            else={
+              <Scroll
+                horizontal
+                style={{
+                  flexShrink: 0,
+                  height: 46,
+                  backgroundColor: colors().sidebar,
+                  borderBottomWidth: 1,
+                  borderColor: colors().line,
+                }}
+                contentStyle={{ ...row, paddingHorizontal: 10, gap: 4, height: 46 }}
+              >
+                <Each of={categories()} key={(c) => c.id}>
+                  {(cat) => {
+                    const active = () => tab() === cat().id;
+                    return (
+                      <View
+                        role="button"
+                        testID={cat().id}
+                        accessibilityLabel={cat().label()}
+                        onPress={() => {
+                          tab.set(cat().id);
+                          w.notice.set('');
+                        }}
+                        style={{
+                          ...row,
+                          height: 30,
+                          paddingHorizontal: 10,
+                          gap: 6,
+                          borderRadius: 7,
+                          backgroundColor: active() ? colors().activeRow : 'transparent',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <Icon
+                          name={cat().icon}
+                          size={13.5}
+                          color={active() ? colors().jade : colors().secondary}
+                        />
+                        <Text
+                          style={{
+                            fontSize: 12,
+                            fontWeight: active() ? 600 : 500,
+                            color: active() ? colors().ink : colors().secondary,
+                          }}
+                        >
+                          {cat().label()}
+                        </Text>
+                      </View>
+                    );
+                  }}
+                </Each>
+              </Scroll>
+            }
+          >
+            <View
+              testID="settings-sidebar"
               style={{
-                paddingHorizontal: 10,
-                paddingVertical: 8,
-                borderBottomWidth: 2,
-                borderColor: tab() === tabId() ? colors().accent : 'transparent',
-                cursor: 'pointer',
+                width: 210,
+                backgroundColor: colors().sidebar,
+                borderRightWidth: 1,
+                borderColor: colors().line,
+                padding: 12,
+                gap: 4,
               }}
             >
               <Text
                 style={{
-                  fontSize: 12.5,
-                  fontWeight: tab() === tabId() ? 600 : 500,
-                  color: tab() === tabId() ? colors().ink : colors().secondary,
+                  fontSize: 14,
+                  fontWeight: 700,
+                  color: colors().ink,
+                  paddingHorizontal: 10,
+                  paddingTop: 4,
+                  paddingBottom: 10,
                   fontSmoothing: 'antialiased',
                 }}
               >
-                {tabLabel(tabId())}
+                {t('settings.title')}
               </Text>
-            </Tab>
-          )}
-        </Each>
-      </Tabs>
-      <If when={tab() === 'CLI & Recipes'}>
-        <Definitions w={w} />
-      </If>
-      <If when={tab() === 'Account'}>
-        <Account w={w} />
-      </If>
-      <If when={tab() === 'Providers'}>
-        <Providers w={w} />
-      </If>
-      <If when={tab() === 'Nodes'}>
-        <Nodes w={w} />
-      </If>
-      <If when={tab() === 'Admin' && w.account()?.role === 'admin'}>
-        <Admin w={w} />
-      </If>
-    </Sheet>
+              <Each of={categories()} key={(c) => c.id}>
+                {(cat) => {
+                  const active = () => tab() === cat().id;
+                  return (
+                    <View
+                      role="button"
+                      testID={cat().id}
+                      accessibilityLabel={cat().label()}
+                      onPress={() => {
+                        tab.set(cat().id);
+                        w.notice.set('');
+                      }}
+                      hoverStyle={{
+                        backgroundColor: active() ? colors().activeRow : colors().hover,
+                      }}
+                      style={{
+                        ...row,
+                        height: 34,
+                        paddingHorizontal: 10,
+                        gap: 9,
+                        borderRadius: 8,
+                        borderCurve: 'continuous',
+                        backgroundColor: active() ? colors().activeRow : 'transparent',
+                        cursor: 'pointer',
+                        transitionProperty: 'colors',
+                        transitionDuration: 120,
+                      }}
+                    >
+                      <Icon
+                        name={cat().icon}
+                        size={14.5}
+                        color={active() ? colors().jade : colors().secondary}
+                      />
+                      <Text
+                        style={{
+                          flex: 1,
+                          fontSize: 13,
+                          fontWeight: active() ? 600 : 500,
+                          color: active() ? colors().ink : colors().secondary,
+                          numberOfLines: 1,
+                          fontSmoothing: 'antialiased',
+                        }}
+                      >
+                        {cat().label()}
+                      </Text>
+                    </View>
+                  );
+                }}
+              </Each>
+            </View>
+          </If>
+
+          {/* Right Content Stage */}
+          <View style={{ flex: 1, minWidth: 0, minHeight: 0, backgroundColor: colors().canvas }}>
+            <View
+              style={{
+                ...row,
+                minHeight: 48,
+                paddingHorizontal: 20,
+                paddingVertical: 10,
+                borderBottomWidth: 1,
+                borderColor: colors().line,
+                gap: 10,
+              }}
+            >
+              <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                <Text
+                  style={{
+                    fontSize: 15,
+                    fontWeight: 700,
+                    color: colors().ink,
+                    fontSmoothing: 'antialiased',
+                  }}
+                >
+                  {activeMeta().label()}
+                </Text>
+                <Text style={{ fontSize: 11.5, color: colors().muted, numberOfLines: 1 }}>
+                  {activeMeta().subtitle()}
+                </Text>
+              </View>
+              <Action
+                size="xs"
+                compact
+                icon="close"
+                id="Close"
+                text={t('common.close')}
+                on={close}
+              />
+            </View>
+
+            <If when={w.notice()}>
+              <View
+                style={{
+                  ...row,
+                  marginHorizontal: 20,
+                  marginTop: 12,
+                  paddingHorizontal: 12,
+                  paddingVertical: 8,
+                  borderRadius: 9,
+                  backgroundColor: colors().dangerSoft,
+                  borderWidth: 1,
+                  borderColor: colors().danger,
+                  gap: 8,
+                }}
+              >
+                <Text style={{ flex: 1, fontSize: 12.5, color: colors().danger }}>
+                  {w.notice()}
+                </Text>
+                <Action
+                  size="xs"
+                  id="Dismiss"
+                  text={t('common.dismiss')}
+                  on={() => w.notice.set('')}
+                />
+              </View>
+            </If>
+
+            <Scroll style={{ flex: 1, minHeight: 0 }} contentStyle={{ padding: 20, gap: 14 }}>
+              <If when={tab() === 'General'}>
+                <General w={w} />
+              </If>
+              <If when={tab() === 'CLI & Recipes'}>
+                <Definitions w={w} />
+              </If>
+              <If when={tab() === 'Account'}>
+                <Account w={w} />
+              </If>
+              <If when={tab() === 'Providers'}>
+                <Providers w={w} />
+              </If>
+              <If when={tab() === 'Nodes'}>
+                <Nodes w={w} />
+              </If>
+              <If when={tab() === 'Admin' && w.account()?.role === 'admin'}>
+                <Admin w={w} />
+              </If>
+            </Scroll>
+          </View>
+        </View>
+    </Overlay>
   );
 }

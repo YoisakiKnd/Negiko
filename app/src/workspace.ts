@@ -18,6 +18,13 @@ import {
 } from './types';
 
 export type InspectorTab = 'Files' | 'Git & Worktrees' | 'Monitor' | 'Recipes';
+export type SettingsCategory =
+  | 'General'
+  | 'Providers'
+  | 'Nodes'
+  | 'CLI & Recipes'
+  | 'Account'
+  | 'Admin';
 
 export type ToastItem = {
   id: string;
@@ -52,7 +59,7 @@ export type Detail = {
 export type Draft = Detail & { reason: string; text: string; since?: number; model: string };
 export class Workspace {
   readonly view = signal<'Bot' | 'Studio'>('Bot');
-  readonly settings = signal<'Providers' | 'Account' | 'Nodes' | null>(null);
+  readonly settings = signal<SettingsCategory | null>(null);
   readonly commandPalette = signal(false);
   readonly sidebarVisible = signal(true);
   readonly studioInspector = signal(false);
