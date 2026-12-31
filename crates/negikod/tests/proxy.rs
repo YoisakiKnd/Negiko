@@ -104,10 +104,30 @@ async fn actual_proxy_session_and_breaker() {
             "browser_open",
             "browser_screenshot",
             "browser_snapshot",
+            "computer_batch",
+            "computer_close",
+            "computer_doctor",
+            "computer_list_apps",
+            "computer_screenshot",
+            "computer_snapshot",
             "toksave_exec",
             "toksave_read",
             "toksave_stats"
         ]
+    );
+    let doctor: Value =
+        serde_json::from_str(&tool(&node, "computer_doctor", json!({}), false).await).unwrap();
+    assert_eq!(doctor["platform"], std::env::consts::OS);
+    assert!(doctor["ax_trusted"].is_boolean());
+    assert!(
+        tool(
+            &node,
+            "computer_batch",
+            json!({"allow":true,"steps":[]}),
+            true
+        )
+        .await
+        .contains("unknown computer tool field")
     );
     assert!(
         tool(

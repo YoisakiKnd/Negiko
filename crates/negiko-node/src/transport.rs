@@ -36,6 +36,16 @@ fn background_request(origin: Origin, op: &Op) -> bool {
         || matches!(
             op,
             Op::LocalExec { .. }
+                | Op::ComputerDoctor
+                | Op::ComputerListApps
+                | Op::ComputerLaunchApp { .. }
+                | Op::ComputerSnapshot { .. }
+                | Op::ComputerAct { .. }
+                | Op::ComputerBatch { .. }
+                | Op::ComputerScreenshot { .. }
+                | Op::ComputerClose { .. }
+                | Op::BotComputerToolCall { .. }
+                | Op::ComputerDecide { .. }
                 | Op::BrowserOpen { .. }
                 | Op::BrowserSnapshot { .. }
                 | Op::BrowserAct { .. }

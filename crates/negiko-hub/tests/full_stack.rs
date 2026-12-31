@@ -660,6 +660,11 @@ async fn hub_subagent_relay_web_ssrf_and_account_usage_telemetry() {
     let task = tokio::spawn(async move { bridge.connect_hub(creds).await });
     presence(&mut web, &nid, true).await;
 
+    send(&mut web, &nid, "doctor", Op::ComputerDoctor).await;
+    let doctor = control(&mut web).await;
+    assert_eq!(doctor.target_node_id.as_deref(), Some(nid.as_str()));
+    assert!(matches!(doctor.payload,Op::ComputerOutput{output,..} if output.doctor.is_some()));
+
     // Even a FullTrust Hub client cannot enable a private-network browser.
     send(
         &mut web,

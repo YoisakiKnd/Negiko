@@ -2,6 +2,10 @@
 //! Transport-neutral wire contracts. IDs and timestamps are supplied by the host.
 
 pub mod binary;
+mod computer;
+mod computer_tools;
+pub use computer::*;
+pub use computer_tools::computer_tools;
 mod browser_tools;
 pub use browser_tools::browser_tools;
 pub mod cli;

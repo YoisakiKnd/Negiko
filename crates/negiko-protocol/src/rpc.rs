@@ -79,6 +79,60 @@ pub struct ControlFrame {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", deny_unknown_fields)]
 pub enum ControlOp {
+    #[serde(rename = "computer.doctor")]
+    ComputerDoctor,
+    #[serde(rename = "computer.list_apps")]
+    ComputerListApps,
+    #[serde(rename = "computer.launch_app")]
+    ComputerLaunchApp { bundle_id: String },
+    #[serde(rename = "computer.snapshot")]
+    ComputerSnapshot {
+        pid: u32,
+        window_id: u32,
+        #[serde(default)]
+        full: bool,
+    },
+    #[serde(rename = "computer.act")]
+    ComputerAct {
+        session_id: Uuid,
+        step: crate::ComputerStep,
+        #[serde(default)]
+        full: bool,
+    },
+    #[serde(rename = "computer.batch")]
+    ComputerBatch {
+        session_id: Uuid,
+        steps: Vec<crate::ComputerStep>,
+        #[serde(default)]
+        full: bool,
+    },
+    #[serde(rename = "computer.screenshot")]
+    ComputerScreenshot {
+        session_id: Uuid,
+        #[serde(default)]
+        target_ref: Option<String>,
+        #[serde(default)]
+        roi: Option<crate::ComputerRect>,
+    },
+    #[serde(rename = "computer.decide")]
+    ComputerDecide {
+        session_id: Uuid,
+        request_id: Uuid,
+        allow: bool,
+    },
+    #[serde(rename = "computer.close")]
+    ComputerClose { session_id: Uuid },
+    #[serde(rename = "computer.output")]
+    ComputerOutput {
+        session_id: Option<Uuid>,
+        output: Box<crate::ComputerReport>,
+    },
+    #[serde(rename = "bot.computer_tool_call")]
+    BotComputerToolCall {
+        thread_id: Uuid,
+        name: String,
+        arguments: serde_json::Value,
+    },
     #[serde(rename = "browser.open")]
     BrowserOpen {
         url: String,

@@ -2,6 +2,7 @@
 //! Local middleware shared by the desktop app and headless daemon.
 pub mod acp_host;
 pub mod browser;
+pub mod computer;
 pub mod config;
 pub mod hub_connector;
 pub mod local_ops;
@@ -128,9 +129,11 @@ struct Policy {
     mode: SecurityMode,
     // Even a quick LocalOnly -> FullTrust must invalidate the previous socket.
     disconnect_epoch: u64,
+    computer_epoch: u64,
 }
 
 struct Core {
+    computers: computer::ComputerSessionManager,
     browsers: browser::BrowserSessionManager,
     mcp: mcp::Clients,
     auth: askpass::Broker,
@@ -194,6 +197,7 @@ impl NodeHandle {
             hub: Some(broadcast::channel(EVENT_CAPACITY).0),
         };
         Ok(Self(Arc::new(Core {
+            computers: Default::default(),
             browsers: Default::default(),
             mcp: Default::default(),
             auth: Default::default(),
@@ -202,6 +206,7 @@ impl NodeHandle {
             policy: watch::channel(Policy {
                 mode: config.security_mode,
                 disconnect_epoch: 0,
+                computer_epoch: 0,
             })
             .0,
             catalog_changed: watch::channel(()).0,
@@ -237,6 +242,7 @@ impl NodeHandle {
                 return false;
             }
             let previous = state.mode;
+            state.computer_epoch += 1;
             state.mode = security_mode;
             if security_mode == SecurityMode::LocalOnly {
                 self.0.browsers.clear_shared();
@@ -431,6 +437,16 @@ impl NodeHandle {
         self.authorize(origin)?;
         let core = &self.0;
         let reply = match op {
+            op @ (Op::ComputerDoctor
+            | Op::ComputerListApps
+            | Op::ComputerLaunchApp { .. }
+            | Op::ComputerSnapshot { .. }
+            | Op::ComputerAct { .. }
+            | Op::ComputerBatch { .. }
+            | Op::ComputerScreenshot { .. }
+            | Op::ComputerClose { .. }
+            | Op::BotComputerToolCall { .. }
+            | Op::ComputerDecide { .. }) => self.computer_request(origin, id, op).await?,
             op @ (Op::BrowserOpen { .. }
             | Op::BrowserSnapshot { .. }
             | Op::BrowserAct { .. }
@@ -1056,6 +1072,16 @@ impl NodeHandle {
                 tool_name,
                 arguments,
             } => {
+                ensure!(
+                    tool_name != "computer_decide",
+                    "computer decisions require a local operator"
+                );
+                if origin == Origin::Hub && tool_name.starts_with("computer_") {
+                    ensure!(
+                        self.security_mode() == SecurityMode::FullTrust,
+                        "computer tools require FullTrust"
+                    );
+                }
                 let server = core
                     .definitions
                     .lock()

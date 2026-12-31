@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/negiko-computer",
     "crates/negiko-browser",
     "crates/negiko-toksave",
     "crates/negiko-protocol", "crates/negiko-llm",
@@ -14,6 +15,7 @@ license = "GPL-3.0-only"
 publish = false
 
 [workspace.dependencies]
+negiko-computer = { path = "crates/negiko-computer" }
 negiko-browser = { path = "crates/negiko-browser" }
 negiko-toksave = { path = "crates/negiko-toksave" }
 negiko-llm = { path = "crates/negiko-llm" }

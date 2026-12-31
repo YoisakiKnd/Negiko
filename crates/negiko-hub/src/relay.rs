@@ -294,6 +294,15 @@ impl Relay {
             | PtySnapshotRequest { session_id }
             | PtyForegroundQuery { session_id } => Some((session_id, Kind::Pty)),
             NodePing { .. }
+            | ComputerDoctor
+            | ComputerListApps
+            | ComputerLaunchApp { .. }
+            | ComputerSnapshot { .. }
+            | ComputerAct { .. }
+            | ComputerBatch { .. }
+            | ComputerScreenshot { .. }
+            | ComputerClose { .. }
+            | BotComputerToolCall { .. }
             | BrowserOpen { .. }
             | BrowserSnapshot { .. }
             | BrowserAct { .. }
@@ -482,6 +491,7 @@ impl Relay {
                 self.routes.remove(run_id);
             }
             Ack
+            | ComputerOutput { .. }
             | BrowserSessionOutput { .. }
             | Error { .. }
             | NodePong { .. }

@@ -12,6 +12,7 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufRead
 const LIMIT: u64 = 8 * 1024 * 1024;
 #[derive(Default)]
 struct Session {
+    computers: negiko_node::computer::ComputerSessionManager,
     browsers: negiko_node::browser::BrowserSessionManager,
     files: SessionFileTracker,
     ledger: TokenSavingsLedger,
@@ -26,6 +27,11 @@ fn tools() -> Value {
     catalog["tools"].as_array_mut().unwrap().extend(
         negiko_protocol::browser_tools()
             .into_iter()
+            .chain(
+                negiko_protocol::computer_tools()
+                    .into_iter()
+                    .filter(|t| !matches!(t.name.as_str(), "computer_launch_app" | "computer_act")),
+            )
             .map(|t| json!({"name":t.name,"description":t.description,"inputSchema":t.parameters})),
     );
     catalog
@@ -49,6 +55,33 @@ fn positive(args: &Value, key: &str, default: u64) -> Result<u64> {
     }
 }
 impl Session {
+    async fn computer(&mut self, dir: &Path, name: &str, args: Value) -> Result<Value> {
+        let (session_id, out) = self.computers.tool(name, args).await?;
+        if let Some(data) = out.png_base64 {
+            return Ok(json!({"content":[{"type":"image","mimeType":"image/png","data":data}]}));
+        }
+        let failed = out.error.is_some() || out.gate.is_some();
+        let mut text = if let Some(report) = out.doctor {
+            serde_json::to_string(&report)?
+        } else if let Some(apps) = out.apps {
+            serde_json::to_string(&apps)?
+        } else {
+            out.text
+        };
+        if name == "computer_snapshot"
+            && let Some(id) = session_id
+        {
+            text = format!("session_id={id}\n{text}");
+        }
+        if failed {
+            text.push_str(&format!(
+                "\n{}",
+                json!({"gate":out.gate,"error":out.error,"completed_steps":out.completed_steps})
+            ));
+        }
+        self.credit(dir, out.raw_ax_tokens, &text);
+        Ok(json!({"content":[{"type":"text","text":text}],"isError":failed}))
+    }
     async fn browser(&mut self, dir: &Path, name: &str, args: Value) -> Result<Value> {
         let (id, out) = self.browsers.tool(name, args).await?;
         if let Some(data) = out.webp_base64 {
@@ -65,15 +98,18 @@ impl Session {
                 json!({"gate":out.gate,"error":out.error,"completed_steps":out.completed_steps})
             ));
         }
-        if out.raw_tokens != 0 {
+        self.credit(dir, out.raw_tokens, &text);
+        Ok(json!({"content":[{"type":"text","text":text}],"isError":failed}))
+    }
+    fn credit(&self, dir: &Path, raw: u64, text: &str) {
+        if raw != 0 {
             let delta = TokenSavingsLedger::default();
-            delta.record_tool(out.raw_tokens, estimate_tokens(&text), false);
+            delta.record_tool(raw, estimate_tokens(text), false);
             self.ledger.merge(delta.snapshot());
             if let Err(e) = savings::append(dir, delta.snapshot()) {
                 eprintln!("ledger: {e}");
             }
         }
-        Ok(json!({"content":[{"type":"text","text":text}],"isError":failed}))
     }
     async fn call(&mut self, dir: &Path, name: &str, args: &Value) -> Result<(String, bool)> {
         let delta = TokenSavingsLedger::default();
@@ -244,13 +280,19 @@ pub async fn run(dir: &Path) -> Result<()> {
                         error(id.clone(), -32602, "invalid tool or arguments")
                     }
                     "tools/call"
-                        if r["params"]["name"]
-                            .as_str()
-                            .is_some_and(|s| s.starts_with("browser_")) =>
+                        if r["params"]["name"].as_str().is_some_and(|s| {
+                            s.starts_with("browser_") || s.starts_with("computer_")
+                        }) =>
                     {
                         let params = &r["params"];
-                        let result=session.browser(dir,params["name"].as_str().unwrap(),params["arguments"].clone()).await.unwrap_or_else(|e|json!({"content":[{"type":"text","text":e.to_string()}],"isError":true}));
-                        success(result)
+                        let name = params["name"].as_str().unwrap();
+                        let args = params["arguments"].clone();
+                        let result = if name.starts_with("computer_") {
+                            session.computer(dir, name, args).await
+                        } else {
+                            session.browser(dir, name, args).await
+                        };
+                        success(result.unwrap_or_else(|e|json!({"content":[{"type":"text","text":e.to_string()}],"isError":true})))
                     }
                     "tools/call" => {
                         let params = &r["params"];

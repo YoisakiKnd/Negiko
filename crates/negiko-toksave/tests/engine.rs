@@ -308,6 +308,29 @@ fn acknowledged_activation_only_and_stable_hashmaps() {
 }
 
 #[test]
+fn computer_group_requires_activation_and_never_exports_decisions() {
+    let marker = vec![ToolSpec {
+        name: "computer".into(),
+        description: String::new(),
+        parameters: json!({}),
+    }];
+    let mut h = history(1);
+    h[0].blocks[0] = ContentBlock::ToolUse {
+        call_id: "1".into(),
+        name: "activate_tool_group".into(),
+        input_json: json!({"group":"computer"}).to_string(),
+    };
+    let (before, saved) = project_tools(marker.clone(), &h[..1]);
+    assert_eq!(before.len(), 1);
+    assert!(saved > 0);
+    assert_eq!(before[0].name, "activate_tool_group");
+    let (after, _) = project_tools(marker.clone(), &h);
+    assert_eq!(after, project_tools(marker, &h).0);
+    assert!(after.starts_with(&before) && after.iter().any(|s| s.name == "computer_batch"));
+    assert!(!after.iter().any(|s| s.name == "computer_decide"));
+    assert_eq!(project_tools(vec![], &h), (vec![], 0));
+}
+#[test]
 fn diagnostic_spans_and_repeated_stack_frames() {
     let diagnostic = "warning: see src/main.rs:21:1\nerror[E0001]: bad input\n  --> src/main.rs:1:2\n  |\n1 | let bad = 3;\n  |     ^^^\n-expected\n+actual\nFAILED\n";
     for command in [
