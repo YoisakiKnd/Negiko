@@ -36,6 +36,7 @@ fn background_request(origin: Origin, op: &Op) -> bool {
         || matches!(
             op,
             Op::LocalExec { .. }
+                | Op::AiAssist { .. }
                 | Op::TokenSavingsReset
                 | Op::TokenPreviewCompress { .. }
                 | Op::ComputerConfigGet

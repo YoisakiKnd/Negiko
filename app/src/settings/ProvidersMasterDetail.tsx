@@ -112,8 +112,8 @@ export function ProvidersMasterDetail(props: { w: Workspace }) {
 
   const selectedId = signal<string | null>(null);
   const sortMode = signal<'pinned' | 'name'>('pinned');
-  const pinnedIds = signal<string[]>([]);
-  const disabledIds = signal<string[]>([]);
+  const pinnedIds = signal(w.providers.filter((p) => p.pinned).map((p) => p.provider_id));
+  const disabledIds = signal(w.providers.filter((p) => p.disabled).map((p) => p.provider_id));
 
   const scope = signal<Scope>(w.mode() === 'Local' ? 'local' : 'personal');
   const protocol = signal<Provider['protocol']>('openai_responses');
@@ -152,8 +152,7 @@ export function ProvidersMasterDetail(props: { w: Workspace }) {
   };
 
   const applyPreset = (preset: ProviderPreset) => {
-    selectedId.set(null);
-    editing.set('');
+    clear();
     name.set(preset.name);
     url.set(preset.url);
     protocol.set(preset.protocol);
@@ -167,6 +166,14 @@ export function ProvidersMasterDetail(props: { w: Workspace }) {
       selectedId.set(p.provider_id);
       editing.set(p.provider_id);
       scope.set(p.badge);
+      url.set('');
+      bearer.set(false);
+      timeoutSec.set(String(p.timeout_secs ?? ''));
+      keyRoutes.set((p.key_routes ?? []).map((route) => route.pattern + '=••••••••').join('\n'));
+      const bot = w.selected()?.spec();
+      fallbackChain.set(bot?.provider_id === p.provider_id
+        ? (bot.fallback_targets ?? []).map((ft) => ft.provider_id + ':' + ft.model).join(', ')
+        : '');
       name.set(p.display_name);
       protocol.set(p.protocol);
       models.set(p.models.map((x) => x.id).join(', '));
@@ -178,6 +185,7 @@ export function ProvidersMasterDetail(props: { w: Workspace }) {
           p.badge === 'local'
             ? JSON.parse(w.host!.providerEndpoint(p.provider_id))
             : await w.hub.api(scopePath(p.badge) + '/' + encodeURIComponent(p.provider_id));
+        if (editing() !== p.provider_id) return;
         url.set(endpoint[0]);
         bearer.set(endpoint[1] === 'bearer');
       } catch {
@@ -225,18 +233,14 @@ export function ProvidersMasterDetail(props: { w: Workspace }) {
     const started = Date.now();
     void (async () => {
       try {
-        const r = await w.requestNode({
-          op: 'ai.assist',
-          kind: 'provider_probe',
-          provider_id: editing() || undefined,
-          model: selectedModels()[0] || undefined,
-          prompt: testInput().trim() || 'Hello',
-        });
+        const target = editing() ? { provider_id: editing(), model: selectedModels()[0] } : undefined;
+        const r = await w.assist('provider_probe', testInput().trim() || 'Hello', target);
         if (r.op === 'ai.assist_result') {
+          const elapsed = r.ttft_ms ?? r.duration_ms ?? Date.now() - started;
           testResult.set({
-            ok: r.ok !== false,
-            latencyMs: r.ttft_ms ?? r.latency_ms ?? Date.now() - started,
-            summary: `TTFT ${r.ttft_ms ?? r.latency_ms ?? 42}ms`,
+            ok: true,
+            latencyMs: elapsed,
+            summary: 'TTFT ' + elapsed + 'ms',
             output: r.text,
           });
         }
@@ -271,8 +275,35 @@ export function ProvidersMasterDetail(props: { w: Workspace }) {
         endpoint.hash
       )
         throw Error('Use an HTTP(S) base URL without credentials or query');
+      const timeout = timeoutSec() ? Number(timeoutSec()) : null;
+      if (timeout != null && (!Number.isInteger(timeout) || timeout < 1 || timeout > 600))
+        throw Error('Timeout must be 1–600 seconds');
+      const existing = activeProvider();
+      const patterns = new Set<string>();
+      const routes = keyRoutes().split('\n').filter((line) => line.trim()).map((line) => {
+        const eq = line.indexOf('=');
+        const pattern = line.slice(0, eq).trim();
+        const value = line.slice(eq + 1).trim();
+        const saved = existing?.key_routes?.find((route) => route.pattern === pattern);
+        const masked = !value || value === '••••••••';
+        if (eq < 1 || !pattern || patterns.has(pattern) || (!saved && masked))
+          throw Error('Use a unique pattern=key per line');
+        patterns.add(pattern);
+        return { id: saved?.id ?? uuid(), pattern, api_key: masked ? undefined : value };
+      });
+      const bot = w.selected();
+      const editFallbacks = bot && editing() === bot.spec().provider_id && !!editing();
+      const fallbacks = fallbackChain().split(',').map((entry) => entry.trim()).filter(Boolean).map((entry) => {
+        const choice = w.choices.find((c) => c.provider.provider_id + ':' + c.model === entry);
+        if (!choice) throw Error('Unknown fallback: ' + entry);
+        return { provider_id: choice.provider.provider_id, model: choice.model };
+      });
       const profile = {
         provider_id: editing() || uuid(),
+        timeout_secs: timeout,
+        key_routes: routes,
+        pinned: pinnedIds().includes(editing()),
+        disabled: disabledIds().includes(editing()),
         display_name: name().trim(),
         protocol: protocol(),
         base_url: url().trim(),
@@ -294,6 +325,10 @@ export function ProvidersMasterDetail(props: { w: Workspace }) {
           editing() ? 'PUT' : 'POST',
           profile,
         );
+      if (editFallbacks && bot) {
+        bot.spec.set({ ...bot.spec(), fallback_targets: fallbacks });
+        await w.persist(bot);
+      }
       clear();
       await w.refreshProviders();
     });
@@ -620,17 +655,20 @@ export function ProvidersMasterDetail(props: { w: Workspace }) {
                   id="provider-key-routes"
                   label={t('p1.keyRoutes')}
                   value={keyRoutes()}
+                  secret
                   multiline
                   placeholder="gpt-4o*=sk-..."
                   onChange={(v) => keyRoutes.set(v)}
                 />
-                <FilledField
-                  id="provider-fallback-chain"
-                  label={t('p1.fallbackChain')}
-                  value={fallbackChain()}
-                  placeholder="openai:gpt-4o-mini, deepseek:deepseek-chat"
-                  onChange={(v) => fallbackChain.set(v)}
-                />
+                <If when={!!editing() && editing() === w.selected()?.spec().provider_id}>
+                  <FilledField
+                    id="provider-fallback-chain"
+                    label={t('p1.fallbackChain')}
+                    value={fallbackChain()}
+                    placeholder="openai:gpt-4o-mini, deepseek:deepseek-chat"
+                    onChange={(v) => fallbackChain.set(v)}
+                  />
+                </If>
               </View>
             </If>
 

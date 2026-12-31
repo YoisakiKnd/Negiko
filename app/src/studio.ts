@@ -30,7 +30,7 @@ import {
 type Reply = Frame['payload'];
 type Pending = {
   mode: Mode;
-  node: string;
+  node: string | null;
   timer: number;
   resolve: (reply: Reply) => void;
   reject: (err: Error) => void;
@@ -1509,8 +1509,9 @@ export class Studio {
         this.refreshGit(p);
       }
   }
-  request(node: string, payload: object, id: string = uuid()): Promise<Reply> {
-    const { link, target } = this.w.route(node);
+  request(node: string | null, payload: object, id: string = uuid()): Promise<Reply> {
+    // A null target is a Hub model request, never a request to a paired node.
+    const { link, target } = node === null ? { link: this.w.cloud, target: null } : this.w.route(node);
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         if (this.pending.delete(id)) reject(Error('Node request timed out'));
@@ -1551,7 +1552,7 @@ export class Studio {
     if (
       reply &&
       reply.mode === mode &&
-      (node === reply.node || (!node && p.op === 'error')) &&
+      ((node ?? null) === reply.node || (!node && p.op === 'error')) &&
       ![
         'acp.event',
         'acp.closed',

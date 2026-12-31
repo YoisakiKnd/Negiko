@@ -576,29 +576,20 @@ export function NodesAndCliMasterDetail(props: { w: Workspace }) {
       try {
         const kind = activeKind();
         if (kind === 'cli') {
-          const r = await w.studio.request(nid, {
+          const r = await w.requestLocal({
             op: 'probe.cli_agent',
-            agent_id: defId().trim() || undefined,
-            command: defCmd().trim() || undefined,
-            driver: defDriver(),
+            agent_id: defId().trim(),
           });
           if (r.op === 'probe.result') {
             testResult.set({
               ok: r.ok,
               latencyMs: r.latency_ms,
               summary: r.summary,
-              output: [
-                r.binary_path ? `Binary: ${r.binary_path}` : '',
-                r.version ? `Version: ${r.version}` : '',
-                r.models?.length ? `Models: ${r.models.join(', ')}` : '',
-                r.detail || '',
-              ]
-                .filter(Boolean)
-                .join('\n'),
+              output: r.details.join('\n'),
             });
           }
         } else if (kind === 'ssh') {
-          const r = await w.studio.request(nid, {
+          const r = await w.requestLocal({
             op: 'probe.ssh_host',
             ssh_host_id: sshId().trim() || sshHost().trim(),
           });
@@ -607,7 +598,7 @@ export function NodesAndCliMasterDetail(props: { w: Workspace }) {
               ok: r.ok,
               latencyMs: r.latency_ms,
               summary: r.summary,
-              output: r.detail || '',
+              output: r.details.join('\n'),
             });
           }
         } else if (kind === 'mcp') {

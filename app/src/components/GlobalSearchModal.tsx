@@ -22,7 +22,7 @@ export function GlobalSearchModal(props: { w: Workspace; close: () => void }) {
     }
     loading.set(true);
     void w
-      .requestNode({ op: 'search.global', query: clean, limit: 25 })
+      .requestLocal({ op: 'search.global', query: clean, limit: 25 })
       .then((r) => {
         if (r.op === 'search.results') remoteHits.set(r.hits);
       })
@@ -44,7 +44,7 @@ export function GlobalSearchModal(props: { w: Workspace; close: () => void }) {
             title: `${bot.spec().name} · ${bot.thread().title || t('bot.newThread')}`,
             snippet: txt.slice(0, 140),
             target_id: bot.spec().id,
-            timestamp_ms: m.created_at_ms,
+            updated_at_ms: m.created_at_ms,
             workspace: bot.spec().workspace_dir,
           });
           break;
@@ -72,10 +72,12 @@ export function GlobalSearchModal(props: { w: Workspace; close: () => void }) {
       w.activeRoom.set(null);
       const b = w.bots().find((x) => x.spec().id === hit.target_id);
       if (b) void w.select(b);
-    } else if (hit.kind === 'studio' || hit.kind === 'terminal') {
+    } else if (hit.kind === 'studio' || hit.kind === 'studio_session' || hit.kind === 'terminal') {
       w.view.set('Studio');
-      const pane = w.studio.panes().find((p) => p.id === hit.target_id);
+      const pane = w.studio.panes().find((p) => p.id === (hit.target_id ?? hit.id));
       if (pane) w.studio.focus(pane);
+    } else if (hit.kind === 'skill') {
+      w.openSettings('Prompts & Skills');
     } else if (hit.kind === 'memory') {
       w.openSettings('Memory');
     }

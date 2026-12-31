@@ -40,11 +40,12 @@ export function Browser(props: BrowserProps) {
     skillsList = signal<SkillSummary[]>([]);
   const workspace = session?.pane.cwd ?? bot!.spec().workspace_dir;
   const sshHostId = session?.pane.sshHostId ?? bot?.spec().ssh_host_id ?? null;
+  const project = !sshHostId && (session?.pane.node ?? bot?.spec().node_id) === 'local' ? workspace : undefined;
   const loadSkills = () => {
     void w
-      .requestNode({ op: 'skills.list' })
+      .requestLocal({ op: 'skills.list', workspace: project })
       .then((r) => {
-        if (r.op === 'skills.state' || r.op === 'skills.entries')
+        if (r.op === 'skills.entries')
           skillsList.set(r.skills.filter((s) => s.enabled));
       })
       .catch(() => {});
@@ -90,7 +91,7 @@ export function Browser(props: BrowserProps) {
     void w.run(async () => {
       let body = skill.content || skill.description;
       try {
-        const r = await w.requestNode({ op: 'skills.read', id: skill.id });
+        const r = await w.requestLocal({ op: 'skills.read', id: skill.id, workspace: project });
         if (r.op === 'skills.content' && r.content) body = r.content;
       } catch {
         /* use summary description */
@@ -406,7 +407,7 @@ export function WindowCaptureButton(props: {
   const loadApps = () => {
     loading.set(true);
     void props.w
-      .requestNode({ op: 'computer.list_apps' })
+      .requestLocal({ op: 'computer.list_apps' })
       .then((r) => {
         if (r.op === 'computer.output' && r.output.apps) {
           apps.set(r.output.apps);
@@ -419,7 +420,7 @@ export function WindowCaptureButton(props: {
   const capture = (pid: number, windowId: number, labelText: string) => {
     open.set(false);
     void props.w.run(async () => {
-      const r = await props.w.requestNode({
+      const r = await props.w.requestLocal({
         op: 'computer.capture_window_quick',
         pid,
         window_id: windowId,

@@ -9,6 +9,7 @@ async function signedIn(
   storage: Record<string, string> = {},
   width = 1120,
   extraNetwork: Record<string, unknown> = {},
+  withLocalNode = false,
 ) {
   const summary = {
     id: 'f8080eee-c424-4ef2-8546-1df6d582bf77',
@@ -50,6 +51,9 @@ async function signedIn(
       badge: 'personal',
       provider_id: 'byok',
       protocol: 'anthropic_messages',
+      timeout_secs: 45,
+      pinned: true,
+      key_routes: [{ id: 'beta', pattern: 'Beta*' }],
       models: [{ id: 'Beta' }],
     },
   ];
@@ -57,6 +61,7 @@ async function signedIn(
     width,
     height: 1000,
     platform,
+    host: { params: { withLocalNode } },
     storage: { 'negiko.locale': 'en', ...storage },
     network: {
       ['POST ' + base + 'auth/login']: { body: { user, token: 'session' } },
@@ -549,6 +554,9 @@ test('Settings edits a provider, probes models and manages CLI and recipes', asy
   expect(JSON.parse(req.body!)).toMatchObject({
     provider_id: 'byok',
     api_key: null,
+    timeout_secs: 45,
+    pinned: true,
+    key_routes: [{ id: 'beta', pattern: 'Beta*' }],
     models: [{ id: 'Beta' }, { id: 'Delta' }],
   });
   await app.press('Nodes & CLI');
@@ -1279,7 +1287,8 @@ test('Stage 3 BotView multi-topic, 1/N branching, Web/Rules/MCP tools, Definitio
   await app.press('Save MCP server');
   await app.waitFor('nodes-cli-card-mcp-demo');
   await app.press('nodes-cli-run-test');
-  await app.waitFor('Tools: ping');
+  await app.waitFor('✓ Tools: ping');
+  await app.waitFor('• ping: Ping MCP probe');
 });
 
 test('Default zh-CN launch, 1-click provider presets & live language toggle', async () => {
@@ -2225,6 +2234,8 @@ test('v7 Settings Center: 4-group 13-page search, 10-theme live switch, P1 Maste
   await app.waitFor('browser-relay-panel');
   await app.press('browser-relay-export');
   await app.waitUntil(() => app.texts().join(' ').includes('~/Negiko/browser-extension'));
+  await app.press('browser-run-snapshot');
+  await app.waitUntil(() => app.texts().join(' ').includes('600 → 80 tokens'));
   await app.press('browser-copy-ext-url');
   expect(app.clipboard()).toBe('chrome://extensions');
 
@@ -2237,6 +2248,8 @@ test('v7 Settings Center: 4-group 13-page search, 10-theme live switch, P1 Maste
   await app.type('grant-app-bundle', 'com.apple.Music');
   await app.press('grant-app-btn');
   await app.waitFor('revoke-app-com.apple.Music');
+  await app.press('revoke-app-com.apple.Music');
+  await app.waitUntil(() => !app.layout('revoke-app-com.apple.Music'));
 
   // 7. Group 4: Prompts & Skills, Memory, Search & Cron, Secrets & Data
   await app.press('Prompts & Skills');
@@ -2262,7 +2275,7 @@ test('v7 Settings Center: 4-group 13-page search, 10-theme live switch, P1 Maste
 });
 
 test('v7 Productivity Suite: Artifacts, Window Capture, Universal @Mention, In-flight Queue + Goal Loop, AI Commit, Active Ports, Global Search & Bot Rooms', async () => {
-  await using app = await signedIn('macos', { 'negiko.locale': 'zh-CN' }, 1280);
+  await using app = await signedIn('macos', { 'negiko.locale': 'zh-CN' }, 1280, {}, true);
   await app.press('Close');
 
   // 1. Artifacts live preview + Quote chip + Telemetry Popover in BotView
@@ -2340,6 +2353,6 @@ test('v7 Productivity Suite: Artifacts, Window Capture, Universal @Mention, In-f
   await app.waitFor('git-ai-commit-btn');
   await app.press('git-ai-commit-btn');
   await app.waitUntil(() =>
-    app.texts().join(' ').includes('feat(v7): update lib.rs with clean commit summary'),
+    app.value('git-commit-msg') === 'feat(v7): update lib.rs with clean commit summary',
   );
 });

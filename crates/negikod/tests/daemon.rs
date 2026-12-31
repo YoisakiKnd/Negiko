@@ -23,7 +23,7 @@ async fn exec_dehydrates_both_streams_and_preserves_failure() {
     );
     let s = negiko_node::savings::cumulative(dir.path()).unwrap();
     assert!(s.saved_tool_tokens > 1000);
-    negiko_node::savings::append(dir.path(), s).unwrap();
+    negiko_node::savings::append(dir.path(), s.clone()).unwrap();
     let stats = cli(dir.path()).arg("tok-stats").output().await.unwrap();
     assert!(
         String::from_utf8(stats.stdout)

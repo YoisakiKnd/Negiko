@@ -78,10 +78,10 @@ export const DEFAULT_V7_SETTINGS: NegikoSettings = {
     enabled: true,
     auto_inject: true,
   },
-  search: {
+  web_search: {
     engine: 'duckduckgo',
-    api_key_secret: '',
-    searxng_url: '',
+    secret_name: null,
+    endpoint: null,
   },
   proxy: {
     http_proxy: '',
@@ -262,6 +262,26 @@ export class Workspace {
     if (!nodeId) throw Error('No online node available');
     return this.studio.request(nodeId, payload);
   }
+  async requestLocal(payload: object) {
+    if (!this.local.nodes().some((n) => n.online)) throw Error('Local node required');
+    return this.studio.request('local', payload);
+  }
+  async assist(kind: 'room_turn' | 'goal_verdict' | 'provider_probe', input: string,
+    target?: { provider_id: string; model: string }, condition?: string) {
+    const stored = this.v7Settings().general.tool_model;
+    const current = this.selected()?.spec();
+    const choice = target ? this.providers.find((p) => p.provider_id === target.provider_id &&
+      (kind === 'provider_probe' || (p.badge === 'local') === (this.mode() === 'Local'))) : undefined;
+    const selected = this.choices.find((c) => c.provider.provider_id + ':' + c.model === stored)
+      ?? this.choices.find((c) => c.provider.provider_id === current?.provider_id && c.model === current.model)
+      ?? this.choices[0];
+    const provider = target ? choice : selected?.provider;
+    const model = target ? target.model : selected?.model;
+    if (!provider || !model) throw Error('Choose a configured provider and model');
+    return this.studio.request(provider.badge === 'local' ? 'local' : null, {
+      op: 'ai.assist', kind, input, condition, provider_id: provider.provider_id, model,
+    });
+  }
   async loadV7Settings() {
     if (this.closed) return;
     try {
@@ -273,10 +293,8 @@ export class Workspace {
     } catch {
       /* ignore local settings parse error */
     }
-    const nodeId = this.activeNodeId();
-    if (!nodeId) return;
     try {
-      const r = await this.studio.request(nodeId, { op: 'settings.get' });
+      const r = await this.requestLocal({ op: 'settings.get' });
       if (!this.closed && r.op === 'settings.state') {
         this.mergeV7Settings(r.settings);
       }
@@ -291,7 +309,7 @@ export class Workspace {
       chat: { ...cur.chat, ...(patch.chat ?? {}) },
       toksave: { ...cur.toksave, ...(patch.toksave ?? {}) },
       memory: { ...cur.memory, ...(patch.memory ?? {}) },
-      search: { ...cur.search, ...(patch.search ?? {}) },
+      web_search: { ...cur.web_search, ...(patch.web_search ?? {}) },
       proxy: { ...cur.proxy, ...(patch.proxy ?? {}) },
     };
     this.v7Settings.set(next);
@@ -302,14 +320,12 @@ export class Workspace {
     chat?: Partial<NegikoSettings['chat']>;
     toksave?: Partial<NegikoSettings['toksave']>;
     memory?: Partial<NegikoSettings['memory']>;
-    search?: Partial<NegikoSettings['search']>;
+    web_search?: Partial<NegikoSettings['web_search']>;
     proxy?: Partial<NegikoSettings['proxy']>;
   }) {
     this.mergeV7Settings(patch as Partial<NegikoSettings>);
-    const nodeId = this.activeNodeId();
-    if (!nodeId) return;
     try {
-      const r = await this.studio.request(nodeId, { op: 'settings.patch', patch });
+      const r = await this.requestLocal({ op: 'settings.patch', patch });
       if (!this.closed && r.op === 'settings.state') {
         this.mergeV7Settings(r.settings);
       }
@@ -344,26 +360,37 @@ export class Workspace {
     this.pinnedBotIds.set(next);
     void Storage.setItem('negiko.pinned.bots', JSON.stringify(next));
   }
+  // Never reuse a local room's history as cloud model input (or vice versa).
+  private roomNode() {
+    return this.link.nodes().find((node) => node.online)?.node_id;
+  }
+  private roomKey() {
+    const owner = this.mode() === 'Cloud' ? [this.origin(), this.account()?.id] : ['local'];
+    return 'negiko.bot.rooms.' + JSON.stringify([...owner, this.roomNode()]);
+  }
+  private roomScope = '';
   async refreshBotRooms() {
     if (this.closed) return;
-    try {
-      const saved = await Storage.getItem('negiko.bot.rooms');
-      if (saved && !this.botRooms().length) {
-        this.botRooms.set(JSON.parse(saved) as BotRoom[]);
-      }
-    } catch {
-      /* ignore */
+    const nodeId = this.roomNode();
+    const key = this.roomKey();
+    if (key !== this.roomScope) {
+      this.roomScope = key;
+      this.activeRoom.set(null);
+      this.botRooms.set([]);
     }
-    const nodeId = this.activeNodeId();
     if (!nodeId) return;
     try {
       const r = await this.studio.request(nodeId, { op: 'rooms.list' });
-      if (!this.closed && (r.op === 'rooms.state' || r.op === 'rooms.entries')) {
+      if (!this.closed && this.roomScope === key && r.op === 'rooms.entries') {
         this.botRooms.set(r.rooms);
-        void Storage.setItem('negiko.bot.rooms', JSON.stringify(r.rooms));
+        void Storage.setItem(key, JSON.stringify(r.rooms));
       }
     } catch {
-      /* Optional in older nodes */
+      try {
+        const saved = await Storage.getItem(key);
+        if (!this.closed && this.roomScope === key && saved && !this.botRooms().length)
+          this.botRooms.set(JSON.parse(saved) as BotRoom[]);
+      } catch { /* Missing or invalid cache. */ }
     }
   }
   async upsertBotRoom(room: BotRoom) {
@@ -377,12 +404,13 @@ export class Workspace {
     const next = idx >= 0 ? list.map((r) => (r.id === normalized.id ? normalized : r)) : [normalized, ...list];
     this.botRooms.set(next);
     if (this.activeRoom()?.id === normalized.id) this.activeRoom.set(normalized);
-    void Storage.setItem('negiko.bot.rooms', JSON.stringify(next));
-    const nodeId = this.activeNodeId();
+    const key = this.roomKey();
+    void Storage.setItem(key, JSON.stringify(next));
+    const nodeId = this.roomNode();
     if (!nodeId) return;
     try {
       const r = await this.studio.request(nodeId, { op: 'rooms.upsert', room: normalized });
-      if (!this.closed && (r.op === 'rooms.state' || r.op === 'rooms.entries')) {
+      if (!this.closed && this.roomScope === key && r.op === 'rooms.entries') {
         this.botRooms.set(r.rooms);
         const updated = r.rooms.find((x) => x.id === normalized.id);
         if (updated && this.activeRoom()?.id === normalized.id) this.activeRoom.set(updated);
@@ -395,22 +423,21 @@ export class Workspace {
     const next = this.botRooms().filter((r) => r.id !== roomId);
     this.botRooms.set(next);
     if (this.activeRoom()?.id === roomId) this.activeRoom.set(null);
-    void Storage.setItem('negiko.bot.rooms', JSON.stringify(next));
-    const nodeId = this.activeNodeId();
+    const key = this.roomKey();
+    void Storage.setItem(key, JSON.stringify(next));
+    const nodeId = this.roomNode();
     if (!nodeId) return;
     try {
-      await this.studio.request(nodeId, { op: 'rooms.delete', room_id: roomId });
+      await this.studio.request(nodeId, { op: 'rooms.delete', id: roomId });
     } catch {
       /* ignore */
     }
   }
   async refreshActivePorts() {
     if (this.closed) return;
-    const nodeId = this.activeNodeId();
-    if (!nodeId) return;
     try {
-      const r = await this.studio.request(nodeId, { op: 'probe.active_ports' });
-      if (!this.closed && (r.op === 'probe.active_ports_state' || r.op === 'probe.ports')) {
+      const r = await this.requestLocal({ op: 'probe.active_ports' });
+      if (!this.closed && r.op === 'probe.ports') {
         this.activePorts.set(r.ports);
       }
     } catch {
@@ -471,16 +498,14 @@ export class Workspace {
     if (this.closed) return;
     if (this.startupError) this.fail(this.startupError);
     try {
-      const [kbRaw, pinsRaw, settingsRaw, roomsRaw] = await Promise.all([
+      const [kbRaw, pinsRaw, settingsRaw] = await Promise.all([
         Storage.getItem('negiko.keybindings'),
         Storage.getItem('negiko.pinned.bots'),
         Storage.getItem('negiko.v7.settings'),
-        Storage.getItem('negiko.bot.rooms'),
       ]);
       if (kbRaw) this.keybindings.set(JSON.parse(kbRaw));
       if (pinsRaw) this.pinnedBotIds.set(JSON.parse(pinsRaw));
       if (settingsRaw) this.mergeV7Settings(JSON.parse(settingsRaw));
-      if (roomsRaw) this.botRooms.set(JSON.parse(roomsRaw));
     } catch {
       /* ignore storage restore errors */
     }
@@ -610,7 +635,8 @@ export class Workspace {
   // separate history, never silently uploads a local prompt or its context.
   get choices(): Choice[] {
     const list = this.mode() === 'Local' ? this.localProviders() : this.remoteProviders();
-    return list.flatMap((provider) => provider.models.map((m) => ({ provider, model: m.id })));
+    return list.filter((provider) => !provider.disabled)
+      .flatMap((provider) => provider.models.map((m) => ({ provider, model: m.id })));
   }
   get nodes() {
     return [...this.local.nodes(), ...this.cloud.nodes()].filter((n) => n.online);
@@ -682,6 +708,9 @@ export class Workspace {
     if (this.bots().some((b) => b.running())) throw Error('Stop running Bots first');
   }
   private resetRoster() {
+    this.roomScope = '';
+    this.botRooms.set([]);
+    this.activeRoom.set(null);
     for (const b of this.bots()) b.dispose();
     this.bots.set([]);
     this.selected.set(null);
@@ -702,6 +731,7 @@ export class Workspace {
     await this.writes;
     this.resetRoster();
     this.mode.set(mode);
+    void this.refreshBotRooms();
     if (mode === 'Local') {
       await this.loadLocal();
       this.refreshLocal();
@@ -863,7 +893,7 @@ export class Workspace {
       if (p.nodes.some((n) => n.online)) {
         void this.refreshTokenSavings();
         void this.loadV7Settings();
-        void this.refreshBotRooms();
+        if (mode === this.mode()) void this.refreshBotRooms();
       }
     }
     if (p.op === 'ssh.auth_prompt') {

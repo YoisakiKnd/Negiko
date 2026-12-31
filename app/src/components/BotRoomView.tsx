@@ -117,27 +117,25 @@ export function BotRoomView(props: { w: Workspace; room: BotRoom; onLeave: () =>
       const targets = mentioned.length ? mentioned : allMembers;
       let acc = updated;
       for (const bot of targets) {
+        if (w.activeRoom()?.id !== room.id || acc.paused || acc.max_rounds < 1) break;
+        if (acc.budget_tokens != null && (acc.used_tokens ?? 0) >= acc.budget_tokens) break;
         let replyText = '';
         try {
-          const r = await w.requestNode({
-            op: 'ai.assist',
-            kind: 'room_turn',
-            room_id: acc.id,
-            goal: acc.goal,
-            bot_name: bot.spec().name,
-            model: bot.spec().model || bot.spec().agent,
-            prompt: text,
-            history: acc.messages
-              .slice(-6)
-              .map((m) => `${m.author_name ?? m.sender_name ?? 'Member'}: ${m.text}`)
-              .join('\n'),
+          const spec = bot.spec();
+          const input = JSON.stringify({
+            goal: acc.goal, bot_name: spec.name, prompt: text,
+            history: acc.messages.filter((m) => m.id !== userMsg.id).slice(-6)
+              .map((m) => ({ author: m.author_name, text: m.text })),
           });
-          if (r.op === 'ai.assist_result' && r.text) replyText = r.text;
-        } catch {
-          /* fallback below */
-        }
-        if (!replyText) {
-          replyText = `[${bot.spec().name}] Reviewed "${text.slice(0, 60)}" against goal: ${acc.goal}`;
+          const r = await w.assist('room_turn', input, { provider_id: spec.provider_id, model: spec.model });
+          if (r.op !== 'ai.assist_result' || !r.text) throw Error('No room response');
+          if (w.activeRoom()?.id !== room.id) break;
+          replyText = r.text;
+          const used = (r.usage?.input_tokens ?? 0) + (r.usage?.output_tokens ?? 0);
+          acc = { ...acc, used_tokens: (acc.used_tokens ?? 0) + used };
+        } catch (e) {
+          w.fail(e);
+          continue;
         }
         const botMsg: BotRoomMessage = {
           id: uuid(),

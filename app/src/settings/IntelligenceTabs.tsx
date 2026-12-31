@@ -39,16 +39,15 @@ export function PromptsAndSkillsTab(props: { w: Workspace }) {
 
   const load = () => {
     void w
-      .requestNode({ op: 'skills.list' })
+      .requestLocal({ op: 'skills.list', workspace: w.mode() === 'Local' ? w.selected()?.spec().workspace_dir || undefined : undefined })
       .then((r) => {
-        if (r.op === 'skills.state' || r.op === 'skills.entries') skills.set(r.skills);
+        if (r.op === 'skills.entries') skills.set(r.skills);
       })
       .catch(() => {});
     void w
-      .requestNode({ op: 'prompts.list' })
+      .requestLocal({ op: 'prompts.list' })
       .then((r) => {
-        if (r.op === 'prompts.state') prompts.set(r.prompts);
-        else if (r.op === 'prompts.entries') prompts.set(r.templates);
+        if (r.op === 'prompts.entries') prompts.set(r.templates);
       })
       .catch(() => {});
   };
@@ -129,18 +128,13 @@ export function PromptsAndSkillsTab(props: { w: Workspace }) {
               text={t('common.save')}
               on={() =>
                 void w.run(async () => {
-                  const r = await w.requestNode({
+                  const r = await w.requestLocal({
                     op: 'skills.upsert',
-                    skill: {
-                      id: newSkillName().trim().toLowerCase().replace(/\s+/g, '-') || uuid(),
-                      name: newSkillName().trim(),
-                      description: newSkillDesc().trim(),
-                      source: 'personal',
-                      enabled: true,
-                      content: newSkillContent(),
-                    },
+                    name: newSkillName().trim(),
+                    description: newSkillDesc().trim(),
+                    body: newSkillContent(),
                   });
-                  if (r.op === 'skills.state' || r.op === 'skills.entries') skills.set(r.skills);
+                  if (r.op === 'skills.entries') skills.set(r.skills);
                   addingSkill.set(false);
                   newSkillName.set('');
                   newSkillDesc.set('');
@@ -171,7 +165,7 @@ export function PromptsAndSkillsTab(props: { w: Workspace }) {
                 text="SKILL.md"
                 on={() =>
                   void w
-                    .requestNode({ op: 'skills.read', id: s().id })
+                    .requestLocal({ op: 'skills.read', id: s().id, workspace: s().source === 'project' ? w.selected()?.spec().workspace_dir : undefined })
                     .then((r) => {
                       if (r.op === 'skills.content')
                         previewSkill.set({ name: s().name, content: r.content });
@@ -185,9 +179,10 @@ export function PromptsAndSkillsTab(props: { w: Workspace }) {
                 checked={s().enabled}
                 set={(enabled) =>
                   void w
-                    .requestNode({ op: 'skills.toggle', id: s().id, enabled })
+                    .requestLocal({ op: 'skills.toggle', id: s().id, enabled })
                     .then((r) => {
-                      if (r.op === 'skills.state' || r.op === 'skills.entries') skills.set(r.skills);
+                      if (r.op === 'skills.entries') skills.set(r.skills);
+                      else load();
                     })
                     .catch(() => {})
                 }
@@ -242,18 +237,16 @@ export function PromptsAndSkillsTab(props: { w: Workspace }) {
               text={t('common.save')}
               on={() =>
                 void w.run(async () => {
-                  const r = await w.requestNode({
+                  const r = await w.requestLocal({
                     op: 'prompts.upsert',
-                    prompt: {
+                    template: {
                       id: uuid(),
-                      name: newPromptName().trim(),
                       title: newPromptName().trim(),
                       category: newPromptCat().trim() || 'General',
                       content: newPromptContent().trim(),
                     },
                   });
-                  if (r.op === 'prompts.state') prompts.set(r.prompts);
-        else if (r.op === 'prompts.entries') prompts.set(r.templates);
+                  if (r.op === 'prompts.entries') prompts.set(r.templates);
                   addingPrompt.set(false);
                   newPromptName.set('');
                   newPromptContent.set('');
@@ -281,10 +274,9 @@ export function PromptsAndSkillsTab(props: { w: Workspace }) {
                 text={t('common.delete')}
                 on={() =>
                   void w
-                    .requestNode({ op: 'prompts.delete', id: pt().id })
+                    .requestLocal({ op: 'prompts.delete', id: pt().id })
                     .then((r) => {
-                      if (r.op === 'prompts.state') prompts.set(r.prompts);
-        else if (r.op === 'prompts.entries') prompts.set(r.templates);
+                      if (r.op === 'prompts.entries') prompts.set(r.templates);
                     })
                     .catch(() => {})
                 }
@@ -310,9 +302,9 @@ export function MemoryTab(props: { w: Workspace }) {
 
   const load = (q = '') => {
     void w
-      .requestNode({ op: 'memory.list', query: q || undefined })
+      .requestLocal({ op: 'memory.list', query: q || undefined })
       .then((r) => {
-        if (r.op === 'memory.state' || r.op === 'memory.entries') items.set(r.items);
+        if (r.op === 'memory.entries') items.set(r.items);
       })
       .catch(() => {});
   };
@@ -365,9 +357,9 @@ export function MemoryTab(props: { w: Workspace }) {
             text={t('memory.clearAll')}
             on={() =>
               void w
-                .requestNode({ op: 'memory.clear' })
+                .requestLocal({ op: 'memory.clear' })
                 .then((r) => {
-                  if (r.op === 'memory.state' || r.op === 'memory.entries') items.set(r.items);
+                  if (r.op === 'memory.entries') items.set(r.items);
                 })
                 .catch(() => {})
             }
@@ -400,16 +392,13 @@ export function MemoryTab(props: { w: Workspace }) {
             on={() =>
               void w.run(async () => {
                 if (!newContent().trim()) return;
-                const r = await w.requestNode({
+                const r = await w.requestLocal({
                   op: 'memory.upsert',
-                  item: {
-                    id: uuid(),
-                    content: newContent().trim(),
-                    tags: [],
-                    workspace: w.selected()?.spec().workspace_dir ?? null,
-                  },
+                  content: newContent().trim(),
+                  tags: [],
+                  workspace: w.selected()?.spec().workspace_dir ?? null,
                 });
-                if (r.op === 'memory.state' || r.op === 'memory.entries') items.set(r.items);
+                if (r.op === 'memory.entries') items.set(r.items);
                 newContent.set('');
               })
             }
@@ -437,9 +426,9 @@ export function MemoryTab(props: { w: Workspace }) {
                   text={t('common.delete')}
                   on={() =>
                     void w
-                      .requestNode({ op: 'memory.delete', id: m().id })
+                      .requestLocal({ op: 'memory.delete', id: m().id })
                       .then((r) => {
-                        if (r.op === 'memory.state' || r.op === 'memory.entries') items.set(r.items);
+                        if (r.op === 'memory.entries') items.set(r.items);
                       })
                       .catch(() => {})
                   }
@@ -459,9 +448,9 @@ export function MemoryTab(props: { w: Workspace }) {
 
 export function SearchAndCronTab(props: { w: Workspace }) {
   const { w } = props;
-  const searchCfg = () => w.v7Settings().search;
-  const searxUrl = signal(searchCfg().searxng_url);
-  const keySecret = signal(searchCfg().api_key_secret);
+  const searchCfg = () => w.v7Settings().web_search;
+  const searxUrl = signal(searchCfg().endpoint ?? '');
+  const keySecret = signal(searchCfg().secret_name ?? '');
   const testQuery = signal('Negiko desktop IDE');
   const testResult = signal('');
   const jobs = signal<CronJob[]>([]);
@@ -472,9 +461,9 @@ export function SearchAndCronTab(props: { w: Workspace }) {
 
   const loadJobs = () => {
     void w
-      .requestNode({ op: 'cron.list' })
+      .requestLocal({ op: 'cron.list' })
       .then((r) => {
-        if (r.op === 'cron.state' || r.op === 'cron.entries') jobs.set(r.jobs);
+        if (r.op === 'cron.entries') jobs.set(r.jobs);
       })
       .catch(() => {});
   };
@@ -494,15 +483,19 @@ export function SearchAndCronTab(props: { w: Workspace }) {
             searxng: t('search.engine.searxng'),
           }}
           value={searchCfg().engine}
-          set={(v) => void w.patchV7Settings({ search: { engine: v as WebSearchEngine } })}
+          set={(v) => void w.patchV7Settings({ web_search: { engine: v as WebSearchEngine } })}
         />
         <If when={searchCfg().engine === 'brave' || searchCfg().engine === 'tavily'}>
           <Field
             id="search-api-secret"
-            title="API Key / ${SECRET:NAME}"
+            title="${SECRET:NAME}"
             value={keySecret}
             placeholder="${SECRET:BRAVE_API_KEY}"
-            submit={() => void w.patchV7Settings({ search: { api_key_secret: keySecret().trim() } })}
+            submit={() => void w.run(async () => {
+              const ref = keySecret().trim();
+              if (ref && !/^\$\{SECRET:[A-Z0-9_]{1,64}\}$/.test(ref)) throw Error('Use a vault reference: ${SECRET:NAME}');
+              await w.patchV7Settings({ web_search: { secret_name: ref || null } });
+            })}
           />
         </If>
         <If when={searchCfg().engine === 'searxng'}>
@@ -511,7 +504,7 @@ export function SearchAndCronTab(props: { w: Workspace }) {
             title="SearXNG URL"
             value={searxUrl}
             placeholder="http://127.0.0.1:8080"
-            submit={() => void w.patchV7Settings({ search: { searxng_url: searxUrl().trim() } })}
+            submit={() => void w.patchV7Settings({ web_search: { endpoint: searxUrl().trim() || null } })}
           />
         </If>
         <View style={{ ...row, gap: 6 }}>
@@ -526,13 +519,15 @@ export function SearchAndCronTab(props: { w: Workspace }) {
             text={t('search.testRun')}
             on={() =>
               void w
-                .requestNode({
+                .requestLocal({
                   op: 'probe.web_search',
                   query: testQuery().trim(),
                   engine: searchCfg().engine,
+                  endpoint: searchCfg().engine === 'searxng' ? searchCfg().endpoint : undefined,
+                  secret_name: searchCfg().secret_name,
                 })
                 .then((r) => {
-                  if (r.op === 'probe.result') testResult.set(`${r.summary}\n${r.detail || ''}`);
+                  if (r.op === 'probe.result') testResult.set(`${r.summary}\n${r.details.join('\n')}`);
                   else if (r.op === 'local.web_search_results')
                     testResult.set(r.results.map((x) => `• ${x.title} (${x.url})`).join('\n'));
                 })
@@ -570,7 +565,7 @@ export function SearchAndCronTab(props: { w: Workspace }) {
                 )}
               </Each>
             </View>
-            <Field id="cron-prompt-input" title={t('cron.prompt')} value={jobPrompt} placeholder="Run git status & summarize changes" />
+            <Field id="cron-prompt-input" title={t('cron.prompt')} value={jobPrompt} placeholder="git status" />
             <Action
               size="xs"
               primary
@@ -578,21 +573,19 @@ export function SearchAndCronTab(props: { w: Workspace }) {
               text={t('common.save')}
               on={() =>
                 void w.run(async () => {
-                  const r = await w.requestNode({
+                  const r = await w.requestLocal({
                     op: 'cron.upsert',
                     job: {
                       id: uuid(),
                       name: jobName().trim() || 'Routine',
                       schedule: jobSchedule().trim() || '0 9 * * *',
                       enabled: true,
-                      target_kind: 'bot',
-                      target_id: w.selected()?.spec().id ?? 'default',
-                      prompt: jobPrompt().trim(),
-                      prompt_or_cmd: jobPrompt().trim(),
-                      cwd: w.selected()?.spec().workspace_dir ?? null,
+                      kind: 'command',
+                      command: jobPrompt().trim(),
+                      cwd: w.selected()?.spec().workspace_dir ?? '',
                     },
                   });
-                  if (r.op === 'cron.state' || r.op === 'cron.entries') jobs.set(r.jobs);
+                  if (r.op === 'cron.entries') jobs.set(r.jobs);
                   addingJob.set(false);
                   jobName.set('');
                   jobPrompt.set('');
@@ -613,7 +606,7 @@ export function SearchAndCronTab(props: { w: Workspace }) {
                     {`${j().name} · ${j().schedule}`}
                   </Text>
                   <Text style={{ fontSize: 11.5, color: colors().muted, numberOfLines: 1 }}>
-                    {j().prompt_or_cmd ?? j().prompt ?? ''}
+                    {j().command ?? j().recipe_id ?? ''}
                   </Text>
                 </View>
                 <Action
@@ -624,7 +617,7 @@ export function SearchAndCronTab(props: { w: Workspace }) {
                   text={t('cron.runNow')}
                   on={() =>
                     void w
-                      .requestNode({ op: 'cron.run_now', id: j().id })
+                      .requestLocal({ op: 'cron.run_now', id: j().id })
                       .then(() => w.pushToast({ title: `Cron triggered: ${j().name}`, tone: 'success' }))
                       .catch((e) => w.fail(e))
                   }
@@ -637,9 +630,9 @@ export function SearchAndCronTab(props: { w: Workspace }) {
                   text={t('common.delete')}
                   on={() =>
                     void w
-                      .requestNode({ op: 'cron.delete', id: j().id })
+                      .requestLocal({ op: 'cron.delete', id: j().id })
                       .then((r) => {
-                        if (r.op === 'cron.state' || r.op === 'cron.entries') jobs.set(r.jobs);
+                        if (r.op === 'cron.entries') jobs.set(r.jobs);
                       })
                       .catch(() => {})
                   }
@@ -677,9 +670,9 @@ export function SecretsAndDataTab(props: { w: Workspace }) {
 
   const loadSecrets = () => {
     void w
-      .requestNode({ op: 'secrets.list' })
+      .requestLocal({ op: 'secrets.list' })
       .then((r) => {
-        if (r.op === 'secrets.state' || r.op === 'secrets.entries') secrets.set(r.secrets);
+        if (r.op === 'secrets.entries') secrets.set(r.secrets);
       })
       .catch(() => {});
   };
@@ -808,12 +801,12 @@ export function SecretsAndDataTab(props: { w: Workspace }) {
               void w.run(async () => {
                 const nm = secName().trim().toUpperCase();
                 if (!nm || !secValue()) return;
-                const r = await w.requestNode({
+                const r = await w.requestLocal({
                   op: 'secrets.set',
                   name: nm,
                   value: secValue(),
                 });
-                if (r.op === 'secrets.state' || r.op === 'secrets.entries') secrets.set(r.secrets);
+                if (r.op === 'secrets.entries') secrets.set(r.secrets);
                 secName.set('');
                 secValue.set('');
               })
@@ -835,9 +828,9 @@ export function SecretsAndDataTab(props: { w: Workspace }) {
                 text={t('common.delete')}
                 on={() =>
                   void w
-                    .requestNode({ op: 'secrets.delete', name: s().name })
+                    .requestLocal({ op: 'secrets.delete', name: s().name })
                     .then((r) => {
-                      if (r.op === 'secrets.state' || r.op === 'secrets.entries') secrets.set(r.secrets);
+                      if (r.op === 'secrets.entries') secrets.set(r.secrets);
                     })
                     .catch(() => {})
                 }

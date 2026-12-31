@@ -63,6 +63,7 @@ export function TokenSaverTab(props: { w: Workspace }) {
   const copied = signal(false);
   const labInput = signal('test result: ok. 42 passed; 0 failed\n' + '   Compiling dep v0.1.0\n'.repeat(12));
   const labResult = signal<TokenPreviewResult | null>(null);
+  const labKind = signal<'cli' | 'file' | 'diff'>('cli');
   const labRunning = signal(false);
   const skeletonInput = signal(String(ts().skeleton_lines));
   const budgetInput = signal(String(ts().tool_token_budget));
@@ -72,27 +73,15 @@ export function TokenSaverTab(props: { w: Workspace }) {
     if (!content.trim() || labRunning()) return;
     labRunning.set(true);
     void w
-      .requestNode({
+      .requestLocal({
         op: 'token.preview_compress',
-        kind: 'auto',
-        target: 'sample',
+        kind: labKind(),
+        target: labKind() === 'file' ? 'sample.rs' : labKind() === 'diff' ? 'git diff' : 'cargo test',
         content,
-        text: content,
+        budget_tokens: ts().tool_token_budget,
       })
       .then((r) => {
-        if (r.op === 'token.preview_result' || r.op === 'token.preview_compressed') {
-          const savedPct =
-            r.saved_percent ??
-            (r.raw_tokens > 0
-              ? Math.round(((r.raw_tokens - r.compressed_tokens) / r.raw_tokens) * 100)
-              : 0);
-          labResult.set({
-            ...r,
-            saved_percent: savedPct,
-            elapsed_us: r.duration_us ?? r.elapsed_us ?? 0,
-            compressed_text: r.compressed ?? r.compressed_text ?? '',
-          });
-        }
+        if (r.op === 'token.preview_compressed') labResult.set(r);
       })
       .catch((e) => w.fail(e))
       .finally(() => labRunning.set(false));
@@ -100,7 +89,7 @@ export function TokenSaverTab(props: { w: Workspace }) {
 
   const resetLedger = () =>
     void w.run(async () => {
-      const r = await w.requestNode({ op: 'token.savings_reset' });
+      const r = await w.requestLocal({ op: 'token.savings_reset' });
       if (r.op === 'token.savings_state') w.tokenSavings.set(r.snapshot);
       else await w.refreshTokenSavings();
     });
@@ -151,6 +140,7 @@ export function TokenSaverTab(props: { w: Workspace }) {
             size="xs"
             danger
             id="reset-toksave-ledger"
+            disabled={w.activeNodeId() !== 'local'}
             text={t('toksave.resetLedger')}
             on={resetLedger}
           />
@@ -213,15 +203,13 @@ export function TokenSaverTab(props: { w: Workspace }) {
               <If when={(s().recent?.length ?? 0) > 0}>
                 <View style={{ gap: 4, paddingTop: 4 }}>
                   <Text style={label}>{t('toksave.recentTitle')}</Text>
-                  <Each of={s().recent!.slice(0, 6)} key={(entry) => entry.id}>
+                  <Each of={s().recent!.slice(0, 6).map((event, index) => ({ ...event, index }))} key={(entry) => entry.index}>
                     {(entry) => {
                       const savedPct = () => {
                         const e = entry();
-                        if (e.saved_percent != null) return Math.round(e.saved_percent);
-                        const saved = e.saved_tokens ?? Math.max(0, e.raw_tokens - e.compressed_tokens);
-                        return e.raw_tokens > 0 ? Math.round((saved / e.raw_tokens) * 100) : 0;
+                        return e.raw_tokens > 0 ? Math.round((e.saved_tokens / e.raw_tokens) * 100) : 0;
                       };
-                      const us = () => entry().duration_us ?? entry().elapsed_us ?? 0;
+                      const us = () => entry().duration_us;
                       return (
                         <View style={{ ...row, paddingVertical: 3, borderTopWidth: 1, borderColor: colors().line }}>
                           <Text style={{ flex: 1, fontFamily: 'monospace', fontSize: 11, color: colors().ink }}>
@@ -294,6 +282,12 @@ export function TokenSaverTab(props: { w: Workspace }) {
             on={runPreview}
           />
         </View>
+        <Segments
+          items={['cli', 'file', 'diff']}
+          labels={{ cli: 'CLI', file: 'File', diff: 'Git Diff' }}
+          value={labKind()}
+          set={(kind) => labKind.set(kind as 'cli' | 'file' | 'diff')}
+        />
         <Input
           testID="toksave-lab-input"
           multiline
@@ -316,13 +310,10 @@ export function TokenSaverTab(props: { w: Workspace }) {
           {(res) => {
             const pct = () => {
               const r = res();
-              if (r.saved_percent != null) return Math.round(r.saved_percent);
-              return r.raw_tokens > 0
-                ? Math.round(((r.raw_tokens - r.compressed_tokens) / r.raw_tokens) * 100)
-                : 0;
+              return r.raw_tokens > 0 ? Math.round((r.saved_tokens / r.raw_tokens) * 100) : 0;
             };
-            const us = () => res().duration_us ?? res().elapsed_us ?? 0;
-            const outText = () => res().compressed ?? res().compressed_text ?? '';
+            const us = () => res().duration_us;
+            const outText = () => res().compressed;
             return (
               <View testID="toksave-lab-result" style={{ gap: 6 }}>
                 <Text style={{ fontSize: 12, fontWeight: 600, color: colors().jade }}>
@@ -403,24 +394,23 @@ export function TokenSaverTab(props: { w: Workspace }) {
 export function BrowserUseTab(props: { w: Workspace }) {
   const { w } = props;
   const config = signal<BrowserConfig>({
-    driver: 'extension_relay',
-    cdp_browser_path: '',
-    cdp_headless: false,
-    cdp_viewport_width: 1280,
-    cdp_viewport_height: 800,
-    allowed_local_ports: [3000, 5173, 8080],
-    strict_high_risk: true,
-    webp_quality: 72,
-    relay_port: 19450,
+    driver: 'isolated_cdp',
+    chrome_path: null,
+    headless: true,
+    viewport_w: 1280,
+    viewport_h: 800,
+    allowed_local_ports: [],
+    require_high_risk_approval: true,
+    webp_quality: 65,
   });
   const relay = signal<BrowserRelayStatus>({
     connected: false,
-    browser_name: null,
-    extension_dir: '~/Negiko/browser-extension',
-    port: 19450,
-    token: '',
+    extension_dir: '',
+    relay_port: 0,
+    attached_tabs: 0,
+    auth_token_preview: '',
   });
-  const portsText = signal('3000, 5173, 8080');
+  const portsText = signal('');
   const cdpPath = signal('');
   const advOpen = signal(false);
   const statusMsg = signal('');
@@ -428,113 +418,42 @@ export function BrowserUseTab(props: { w: Workspace }) {
   const testOutput = signal('');
   const testLoading = signal(false);
 
-  const normalizeBrowserConfig = (raw: BrowserConfig): BrowserConfig => ({
-    ...raw,
-    cdp_browser_path: raw.chrome_path ?? raw.cdp_browser_path ?? '',
-    chrome_path: raw.chrome_path ?? raw.cdp_browser_path ?? '',
-    cdp_headless: raw.headless ?? raw.cdp_headless ?? false,
-    headless: raw.headless ?? raw.cdp_headless ?? false,
-    cdp_viewport_width: raw.viewport_w ?? raw.cdp_viewport_width ?? 1280,
-    viewport_w: raw.viewport_w ?? raw.cdp_viewport_width ?? 1280,
-    cdp_viewport_height: raw.viewport_h ?? raw.cdp_viewport_height ?? 800,
-    viewport_h: raw.viewport_h ?? raw.cdp_viewport_height ?? 800,
-    strict_high_risk: raw.require_high_risk_approval ?? raw.strict_high_risk ?? true,
-    require_high_risk_approval: raw.require_high_risk_approval ?? raw.strict_high_risk ?? true,
-    relay_port: raw.relay_port ?? 19450,
-  });
-
-  const applyRelayState = (r?: BrowserRelayStatus) => {
-    if (!r) return;
-    relay.set({
-      ...r,
-      port: r.relay_port ?? r.port ?? 19450,
-      relay_port: r.relay_port ?? r.port ?? 19450,
-      token: r.token ?? r.auth_token_preview ?? relay().token,
+  const configure = (payload: object) =>
+    void w.run(async () => {
+      const r = await w.requestLocal(payload);
+      if (r.op !== 'browser.config_state') return;
+      config.set(r.config);
+      portsText.set(r.config.allowed_local_ports.join(', '));
+      cdpPath.set(r.config.chrome_path || '');
+      relay.set(r.relay);
     });
-  };
-
-  const load = () => {
-    void w
-      .requestNode({ op: 'browser.config_get' })
-      .then((r) => {
-        if (r.op === 'browser.config_state') {
-          const norm = normalizeBrowserConfig(r.config);
-          config.set(norm);
-          portsText.set(norm.allowed_local_ports.join(', '));
-          cdpPath.set(norm.cdp_browser_path || '');
-          applyRelayState(r.relay);
-        }
-      })
-      .catch(() => {});
-  };
+  const load = () => configure({ op: 'browser.config_get' });
   queueMicrotask(load);
-
-  const saveConfig = (patch: Partial<BrowserConfig>) => {
-    const next = normalizeBrowserConfig({ ...config(), ...patch });
-    config.set(next);
-    void w
-      .requestNode({ op: 'browser.config_set', config: next })
-      .then((r) => {
-        if (r.op === 'browser.config_state') {
-          config.set(normalizeBrowserConfig(r.config));
-          applyRelayState(r.relay);
-        }
-      })
-      .catch(() => {});
-  };
-
-  const exportExt = () =>
-    void w.run(async () => {
-      const r = await w.requestNode({ op: 'browser.relay_export' });
-      if (r.op === 'browser.relay_exported') {
-        relay.update((cur) => ({ ...cur, extension_dir: r.extension_dir }));
-        statusMsg.set(`✓ ${r.extension_dir}`);
-      } else if (r.op === 'browser.config_state') {
-        config.set(normalizeBrowserConfig(r.config));
-        applyRelayState(r.relay);
-        statusMsg.set(`✓ ${r.relay?.extension_dir || relay().extension_dir}`);
-      }
-    });
-
-  const launchBrowser = () =>
-    void w.run(async () => {
-      const r = await w.requestNode({ op: 'browser.relay_launch' });
-      if (r.op === 'browser.relay_launched') {
-        statusMsg.set(`✓ ${r.browser_name || 'Chrome'}`);
-      } else if (r.op === 'browser.config_state') {
-        config.set(normalizeBrowserConfig(r.config));
-        applyRelayState(r.relay);
-        statusMsg.set(`✓ ${r.relay?.browser_name || 'Chrome'}`);
-      }
-    });
-
+  const saveConfig = (patch: Partial<BrowserConfig>) =>
+    configure({ op: 'browser.config_set', config: { ...config(), ...patch } });
+  const exportExt = () => configure({ op: 'browser.relay_export' });
+  const launchBrowser = () => configure({ op: 'browser.relay_launch' });
   const fetchToken = (rotate: boolean) =>
     void w.run(async () => {
-      const r = await w.requestNode({
-        op: rotate ? 'browser.relay_rotate_token' : 'browser.relay_token',
-      });
-      if (r.op === 'browser.relay_token_state' || r.op === 'browser.relay_token_value') {
-        relay.update((cur) => ({
-          ...cur,
-          token: r.token,
-          port: r.port ?? cur.relay_port ?? cur.port ?? 19450,
-        }));
-      }
+      const r = await w.requestLocal({ op: rotate ? 'browser.relay_rotate_token' : 'browser.relay_token' });
+      if (r.op !== 'browser.relay_token_value') return;
+      if (rotate) load();
+      else await Clipboard.writeText(r.token);
     });
 
   const runSnapshotTest = () => {
     if (!testUrl().trim() || testLoading()) return;
     testLoading.set(true);
     void w
-      .requestNode({
-        op: 'bot.browser_tool_call',
-        thread_id: 'settings-test',
-        name: 'browser_open',
-        arguments: { url: testUrl().trim() },
+      .requestLocal({
+        op: 'browser.open',
+        url: testUrl().trim(),
+        headless: config().headless,
       })
       .then((r) => {
         if (r.op === 'browser.session_output') {
           const out = r.output;
+          void w.requestLocal({ op: 'browser.close', session_id: r.session_id }).catch((e) => w.fail(e));
           testOutput.set(
             `[${out.raw_tokens} → ${out.emitted_tokens} tokens]\n${out.text}`,
           );
@@ -570,16 +489,15 @@ export function BrowserUseTab(props: { w: Workspace }) {
                 placeholder="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
                 submit={() =>
                   saveConfig({
-                    cdp_browser_path: cdpPath().trim(),
-                    chrome_path: cdpPath().trim(),
+                    chrome_path: cdpPath().trim() || null,
                   })
                 }
               />
               <Flag
                 id="browser-cdp-headless"
                 text={t('browser.cdpHeadless')}
-                checked={!!(config().headless ?? config().cdp_headless)}
-                set={(headless) => saveConfig({ cdp_headless: headless, headless })}
+                checked={config().headless}
+                set={(headless) => saveConfig({ headless })}
               />
             </View>
           }
@@ -645,7 +563,6 @@ export function BrowserUseTab(props: { w: Workspace }) {
                 on={() => {
                   const next = !advOpen();
                   advOpen.set(next);
-                  if (next && !relay().token) fetchToken(false);
                 }}
               />
             </View>
@@ -666,10 +583,7 @@ export function BrowserUseTab(props: { w: Workspace }) {
                 <Text style={{ fontFamily: 'monospace', fontSize: 11.5, color: colors().ink }}>
                   {(() => {
                     const r = relay();
-                    const port = r.relay_port ?? r.port ?? 19450;
-                    const tok = r.token ?? r.auth_token_preview ?? '';
-                    const preview = tok ? tok.slice(0, 8) + '••••' : '••••••••';
-                    return `ws://127.0.0.1:${port}  ·  Token: ${preview}`;
+                    return `ws://127.0.0.1:${r.relay_port}  ·  Token: ${r.auth_token_preview}`;
                   })()}
                 </Text>
                 <View style={row}>
@@ -678,10 +592,7 @@ export function BrowserUseTab(props: { w: Workspace }) {
                     variant="subtle"
                     icon="copy"
                     text={t('common.copy')}
-                    on={() => {
-                      const r = relay();
-                      void Clipboard.writeText(r.token ?? r.auth_token_preview ?? '');
-                    }}
+                    on={() => fetchToken(false)}
                   />
                   <Action
                     size="xs"
@@ -736,9 +647,9 @@ export function BrowserUseTab(props: { w: Workspace }) {
         <Flag
           id="browser-strict-risk"
           text={t('browser.strictRisk')}
-          checked={!!(config().require_high_risk_approval ?? config().strict_high_risk)}
+          checked={config().require_high_risk_approval}
           set={(strict) =>
-            saveConfig({ strict_high_risk: strict, require_high_risk_approval: strict })
+            saveConfig({ require_high_risk_approval: strict })
           }
         />
         <Text style={{ fontSize: 12, color: colors().secondary }}>
@@ -820,11 +731,7 @@ export function ComputerUseTab(props: { w: Workspace }) {
   const desktopApps = signal<DesktopAppInfo[]>([]);
   const axSnapshot = signal('');
 
-  const targetNode = () => {
-    const local = w.local.nodes().find((n) => n.online);
-    if (local) return local.node_id;
-    return w.cloud.nodes().find((n) => n.online && n.security_mode === 'full_trust')?.node_id ?? null;
-  };
+  const targetNode = () => w.local.nodes().some((n) => n.online) ? 'local' : null;
 
   const checkDoctor = () => {
     const nid = targetNode();
@@ -853,14 +760,14 @@ export function ComputerUseTab(props: { w: Workspace }) {
       .then((r) => {
         if (r.op === 'computer.config_state') {
           config.set(r.config);
-          approvedApps.set(r.approvals ?? r.approved_apps ?? []);
+          approvedApps.set(r.approvals);
         }
       })
       .catch(() => {});
     void w.studio
-      .request(nid, { op: 'computer.action_log_query', limit: 15 })
+      .request(nid, { op: 'computer.action_log_query' })
       .then((r) => {
-        if (r.op === 'computer.action_log_state' || r.op === 'computer.action_log') {
+        if (r.op === 'computer.action_log') {
           auditLogs.set(r.entries);
         }
       })
@@ -884,7 +791,7 @@ export function ComputerUseTab(props: { w: Workspace }) {
       .then((r) => {
         if (r.op === 'computer.config_state') {
           config.set(r.config);
-          approvedApps.set(r.approvals ?? r.approved_apps ?? []);
+          approvedApps.set(r.approvals);
         }
       })
       .catch(() => {});
@@ -922,10 +829,10 @@ export function ComputerUseTab(props: { w: Workspace }) {
     const nm = newAppName().trim() || bid;
     if (!nid || !bid) return;
     void w.studio
-      .request(nid, { op: 'computer.approval_grant', bundle_id: bid, app_name: nm, name: nm })
+      .request(nid, { op: 'computer.approval_grant', bundle_id: bid, app_name: nm })
       .then((r) => {
         if (r.op === 'computer.config_state') {
-          approvedApps.set(r.approvals ?? r.approved_apps ?? []);
+          approvedApps.set(r.approvals);
           newAppBundle.set('');
           newAppName.set('');
         }
@@ -940,7 +847,7 @@ export function ComputerUseTab(props: { w: Workspace }) {
       .request(nid, { op: 'computer.approval_revoke', bundle_id: bundleId })
       .then((r) => {
         if (r.op === 'computer.config_state') {
-          approvedApps.set(r.approvals ?? r.approved_apps ?? []);
+          approvedApps.set(r.approvals);
         }
       })
       .catch((e) => w.fail(e));
@@ -1090,7 +997,7 @@ export function ComputerUseTab(props: { w: Workspace }) {
             <View style={{ ...row, paddingVertical: 5, borderBottomWidth: 1, borderColor: colors().line }}>
               <View style={{ flex: 1, minWidth: 0 }}>
                 <Text style={{ fontSize: 12.5, fontWeight: 600, color: colors().ink }}>
-                  {app().app_name ?? app().name ?? app().bundle_id}
+                  {app().app_name || app().bundle_id}
                 </Text>
                 <Text style={{ fontFamily: 'monospace', fontSize: 11, color: colors().muted }}>
                   {app().bundle_id}
@@ -1127,11 +1034,11 @@ export function ComputerUseTab(props: { w: Workspace }) {
           when={auditLogs().length > 0}
           else={<Text style={{ fontSize: 12, color: colors().muted }}>{t('computer.auditEmpty')}</Text>}
         >
-          <Each of={auditLogs()} key={(entry) => entry.id}>
+          <Each of={auditLogs().map((event, index) => ({ ...event, index }))} key={(entry) => entry.index}>
             {(entry) => (
               <View style={{ ...row, paddingVertical: 4, borderTopWidth: 1, borderColor: colors().line }}>
                 <Text style={{ flex: 1, fontSize: 12, color: colors().ink }}>
-                  {`${entry().app_name} · ${entry().action_summary ?? entry().action ?? ''} ${entry().window_title ?? entry().target ?? ''}`}
+                  {`${entry().bundle_id} · ${entry().action_summary} ${entry().window_title}`}
                 </Text>
                 <Text style={{ fontSize: 11, color: colors().jade }}>{entry().outcome}</Text>
               </View>

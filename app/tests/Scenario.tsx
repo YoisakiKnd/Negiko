@@ -74,7 +74,7 @@ const dial: Dial = async (url) => {
   ]);
   let agent = uuid(),
     agentClosed = false;
-  const localMode = host.params.localScenario === true;
+  const localMode = url.startsWith('ws://127.0.0.1/api/');
   const nodeId = localMode ? 'local' : 'n1';
   const browserSid = uuid(),
     browserReqId = uuid(),
@@ -118,19 +118,23 @@ const dial: Dial = async (url) => {
       tool_token_budget: 4000,
     },
     memory: { enabled: true, auto_inject: true },
-    search: { engine: 'duckduckgo', api_key_secret: '', searxng_url: '' },
+    web_search: { engine: 'duckduckgo', secret_name: null, endpoint: null },
     proxy: { http_proxy: '', socks5_proxy: '', scope_llm: true, scope_search: true, scope_mcp: true },
   };
   let browserCfg = {
     driver: 'extension_relay',
-    cdp_browser_path: '',
-    cdp_headless: false,
-    cdp_viewport_width: 1280,
-    cdp_viewport_height: 800,
+    chrome_path: null,
+    headless: true,
+    viewport_w: 1280,
+    viewport_h: 800,
     allowed_local_ports: [3000, 5173, 8080],
-    strict_high_risk: true,
+    require_high_risk_approval: true,
     webp_quality: 72,
-    relay_port: 19450,
+  };
+  const relay = {
+    connected: true, browser_name: 'Chrome', extension_version: '1.0.0',
+    extension_dir: '~/Negiko/browser-extension', relay_port: 19450,
+    attached_tabs: 0, auth_token_preview: 'ngk_re…',
   };
   let browserRelayToken = 'ngk_relay_init_123456';
   let computerCfg = {
@@ -139,11 +143,11 @@ const dial: Dial = async (url) => {
     action_logging: true,
   };
   let approvedApps = [
-    { bundle_id: 'com.apple.Notes', name: 'Notes', last_used_ms: Date.now() - 60000 },
+    { bundle_id: 'com.apple.Notes', app_name: 'Notes', approved_at_ms: Date.now() - 90000, last_used_at_ms: Date.now() - 60000 as number | null },
   ];
   let skillsList = [
     {
-      id: 'rust-review',
+      id: 'personal:rust-review',
       name: 'rust-review',
       description: 'Audit Rust crates for safety and perf',
       source: 'personal',
@@ -155,7 +159,8 @@ const dial: Dial = async (url) => {
   let promptTemplates = [
     {
       id: 'tpl-arch',
-      name: 'Architecture Review',
+      title: 'Architecture Review',
+      pinned: false,
       category: 'Engineering',
       content: 'Focus on boundaries, failure modes, and wire contracts.',
       updated_at_ms: Date.now(),
@@ -164,6 +169,7 @@ const dial: Dial = async (url) => {
   let memoryItems = [
     {
       id: 'mem-1',
+      source: 'manual',
       content: 'Always use strict zero-conflict frontend/backend boundaries.',
       tags: ['architecture'],
       workspace: '/work',
@@ -177,14 +183,14 @@ const dial: Dial = async (url) => {
       name: 'Morning Health Check',
       schedule: '0 9 * * *',
       enabled: true,
-      target_kind: 'bot',
-      target_id: 'resident',
-      prompt: 'Summarize git status and open tests',
+      kind: 'command',
+      cwd: '/work',
+      command: 'git status',
       last_run_ms: null as number | null,
       last_status: null as string | null,
     },
   ];
-  let secretsList = [{ name: 'OPENAI_API_KEY', description: 'Primary key', updated_at_ms: Date.now() }];
+  let secretsList = [{ name: 'OPENAI_API_KEY', hint: '••••••••', updated_at_ms: Date.now() }];
   let botRooms: Record<string, unknown>[] = [];
   let goalVerdictCalls = 0;
   let tokenSavingsReset = false;
@@ -321,7 +327,10 @@ const dial: Dial = async (url) => {
         p.op === 'bot.computer_tool_call' ||
         p.op === 'bot.memory_tool_call'
       ) {
-        if (!localMode && target !== 'n1') throw Error('Missing target node');
+        if (!localMode && /^(settings|skills|prompts|memory|search|cron|secrets|probe)\.|^computer\.capture_window_quick$/.test(p.op)) {
+          throw Error('Local-only operation sent to Hub: ' + p.op);
+        }
+        if (!localMode && target !== 'n1' && p.op !== 'ai.assist') throw Error('Missing target node');
         switch (p.op) {
           case 'settings.get':
             return reply({ op: 'settings.state', settings: v7Settings });
@@ -332,7 +341,7 @@ const dial: Dial = async (url) => {
               chat: { ...v7Settings.chat, ...(patch.chat ?? {}) },
               toksave: { ...v7Settings.toksave, ...(patch.toksave ?? {}) },
               memory: { ...v7Settings.memory, ...(patch.memory ?? {}) },
-              search: { ...v7Settings.search, ...(patch.search ?? {}) },
+              web_search: { ...v7Settings.web_search, ...(patch.web_search ?? {}) },
               proxy: { ...v7Settings.proxy, ...(patch.proxy ?? {}) },
             };
             return reply({ op: 'settings.state', settings: v7Settings });
@@ -355,7 +364,8 @@ const dial: Dial = async (url) => {
               },
             });
           case 'token.preview_compress': {
-            const rawText = String(p.content ?? p.text ?? '');
+            if (!['cli', 'file', 'diff'].includes(p.kind)) throw Error('Invalid preview kind');
+            const rawText = p.content;
             const rawTokens = Math.max(40, Math.round(rawText.length / 3));
             const compressedTokens = Math.max(10, Math.round(rawTokens * 0.25));
             return reply({
@@ -363,11 +373,8 @@ const dial: Dial = async (url) => {
               raw_tokens: rawTokens,
               compressed_tokens: compressedTokens,
               saved_tokens: rawTokens - compressedTokens,
-              saved_percent: Math.round(((rawTokens - compressedTokens) / rawTokens) * 100),
               duration_us: 145,
-              elapsed_us: 145,
               compressed: `[toksave folded] ${rawText.split('\n')[0]} (folded verbose lines)`,
-              compressed_text: `[toksave folded] ${rawText.split('\n')[0]} (folded verbose lines)`,
             });
           }
           case 'token.savings_query':
@@ -396,84 +403,45 @@ const dial: Dial = async (url) => {
                     provider_cache_write_tokens: 1000,
                     provider_uncached_input_tokens: 2000,
                     by_source: [
-                      { source: 'cargo test', raw_tokens: 2800, compressed_tokens: 600, saved_tokens: 2200, count: 4 },
-                      { source: 'read_file', raw_tokens: 2000, compressed_tokens: 600, saved_tokens: 1400, count: 6 },
+                      { source: 'cargo test', raw_tokens: 2800, compressed_tokens: 600, saved_tokens: 2200, calls: 4, avg_time_us: 210 },
+                      { source: 'read_file', raw_tokens: 2000, compressed_tokens: 600, saved_tokens: 1400, calls: 6, avg_time_us: 130 },
                     ],
                     recent: [
                       {
-                        id: 'rec-1',
+                        dedup_hit: false,
                         source: 'cargo test',
                         timestamp_ms: Date.now() - 5000,
                         raw_tokens: 1400,
                         compressed_tokens: 300,
-                        saved_percent: 79,
-                        elapsed_us: 210,
+                        saved_tokens: 1100,
+                        duration_us: 210,
                       },
                     ],
                   },
             });
           case 'browser.config_get':
-            return reply({
-              op: 'browser.config_state',
-              config: browserCfg,
-              relay: {
-                connected: true,
-                browser_name: 'Chrome',
-                extension_version: '1.0.0',
-                extension_dir: '~/Negiko/browser-extension',
-                port: browserCfg.relay_port,
-              },
-            });
-          case 'browser.config_set':
-            browserCfg = { ...browserCfg, ...(p.config ?? {}) };
-            return reply({
-              op: 'browser.config_state',
-              config: browserCfg,
-              relay: {
-                connected: true,
-                browser_name: 'Chrome',
-                extension_version: '1.0.0',
-                extension_dir: '~/Negiko/browser-extension',
-                port: browserCfg.relay_port,
-              },
-            });
           case 'browser.relay_export':
-            return reply({
-              op: 'browser.relay_exported',
-              extension_dir: '~/Negiko/browser-extension',
-              ok: true,
-            });
           case 'browser.relay_launch':
-            return reply({
-              op: 'browser.relay_launched',
-              browser_name: 'Chrome',
-              extension_dir: '~/Negiko/browser-extension',
-            });
+            return reply({ op: 'browser.config_state', config: browserCfg, relay });
+          case 'browser.config_set':
+            browserCfg = p.config;
+            return reply({ op: 'browser.config_state', config: browserCfg, relay });
           case 'browser.relay_token':
-            return reply({
-              op: 'browser.relay_token_state',
-              token: browserRelayToken,
-              port: browserCfg.relay_port,
-            });
           case 'browser.relay_rotate_token':
-            browserRelayToken = 'ngk_relay_rotated_999999';
-            return reply({
-              op: 'browser.relay_token_state',
-              token: browserRelayToken,
-              port: browserCfg.relay_port,
-            });
+            if (p.op === 'browser.relay_rotate_token') browserRelayToken = 'ngk_relay_rotated_999999';
+            return reply({ op: 'browser.relay_token_value', token: browserRelayToken });
           case 'computer.config_get':
             return reply({
               op: 'computer.config_state',
               config: computerCfg,
-              approved_apps: approvedApps,
+              approvals: approvedApps,
             });
           case 'computer.config_set':
             computerCfg = { ...computerCfg, ...(p.config ?? {}) };
             return reply({
               op: 'computer.config_state',
               config: computerCfg,
-              approved_apps: approvedApps,
+              approvals: approvedApps,
             });
           case 'computer.open_privacy':
             return reply({ op: 'ack' });
@@ -482,33 +450,33 @@ const dial: Dial = async (url) => {
               ...approvedApps.filter((a) => a.bundle_id !== p.bundle_id),
               {
                 bundle_id: p.bundle_id,
-                name: p.app_name || p.name || p.bundle_id,
-                last_used_ms: Date.now(),
+                app_name: p.app_name,
+                approved_at_ms: Date.now(),
+                last_used_at_ms: null,
               },
             ];
             return reply({
               op: 'computer.config_state',
               config: computerCfg,
-              approved_apps: approvedApps,
+              approvals: approvedApps,
             });
           case 'computer.approval_revoke':
             approvedApps = approvedApps.filter((a) => a.bundle_id !== p.bundle_id);
             return reply({
               op: 'computer.config_state',
               config: computerCfg,
-              approved_apps: approvedApps,
+              approvals: approvedApps,
             });
           case 'computer.action_log_query':
             return reply({
-              op: 'computer.action_log_state',
+              op: 'computer.action_log',
               entries: [
                 {
-                  id: 'log-1',
+                  saved_tokens: 12,
                   timestamp_ms: Date.now() - 15000,
-                  app_name: 'Notes',
                   bundle_id: 'com.apple.Notes',
-                  action: 'click',
-                  target: '@c2 Save',
+                  action_summary: 'click',
+                  window_title: 'Sprint Plan',
                   outcome: 'ok',
                 },
               ],
@@ -540,6 +508,7 @@ const dial: Dial = async (url) => {
           case 'computer.capture_window_quick':
             return reply({
               op: 'computer.window_captured',
+              pid: p.pid, window_id: p.window_id,
               png_base64: mockPngBase64,
               title: 'Sprint Plan',
               app_name: 'Notes',
@@ -547,178 +516,103 @@ const dial: Dial = async (url) => {
               height: 600,
             });
           case 'skills.list':
-            return reply({ op: 'skills.state', skills: skillsList });
+            return reply({ op: 'skills.entries', skills: skillsList, personal_dir: '~/.agents/skills' });
           case 'skills.read': {
             const sk = skillsList.find((x) => x.id === p.id);
-            return reply({ op: 'skills.content', id: p.id, content: sk?.content || '# Skill' });
+            return reply({ op: 'skills.content', id: p.id, content: sk?.content || '# Skill', path: sk?.path ?? '' });
           }
           case 'skills.toggle':
-            skillsList = skillsList.map((x) => (x.id === p.id ? { ...x, enabled: !!p.enabled } : x));
-            return reply({ op: 'skills.state', skills: skillsList });
+            skillsList = skillsList.map((x) => (x.id === p.id ? { ...x, enabled: p.enabled } : x));
+            return reply({ op: 'ack' });
           case 'skills.upsert':
-            skillsList = [
-              ...skillsList.filter((x) => x.id !== p.skill.id),
-              { path: `~/.agents/skills/${p.skill.id}/SKILL.md`, ...p.skill },
-            ];
-            return reply({ op: 'skills.state', skills: skillsList });
-          case 'skills.delete':
-            skillsList = skillsList.filter((x) => x.id !== p.id);
-            return reply({ op: 'skills.state', skills: skillsList });
-          case 'prompts.list':
-            return reply({ op: 'prompts.state', prompts: promptTemplates });
-          case 'prompts.upsert':
-            promptTemplates = [
-              ...promptTemplates.filter((x) => x.id !== p.prompt.id),
-              { ...p.prompt, updated_at_ms: Date.now() },
-            ];
-            return reply({ op: 'prompts.state', prompts: promptTemplates });
-          case 'prompts.delete':
-            promptTemplates = promptTemplates.filter((x) => x.id !== p.id);
-            return reply({ op: 'prompts.state', prompts: promptTemplates });
-          case 'memory.list': {
-            const q = String(p.query ?? '').toLowerCase();
-            return reply({
-              op: 'memory.state',
-              items: q
-                ? memoryItems.filter((m) => m.content.toLowerCase().includes(q))
-                : memoryItems,
+          case 'skills.delete': {
+            const id = 'personal:' + p.name;
+            skillsList = skillsList.filter((x) => x.id !== id);
+            if (p.op === 'skills.upsert') skillsList.push({
+              id, path: '~/.agents/skills/' + p.name + '/SKILL.md', source: 'personal',
+              name: p.name, description: p.description, content: p.body, enabled: true,
             });
+            return reply({ op: 'skills.entries', skills: skillsList, personal_dir: '~/.agents/skills' });
           }
-          case 'memory.upsert':
-            memoryItems = [
-              {
-                ...p.item,
-                created_at_ms: Date.now(),
-                updated_at_ms: Date.now(),
-              },
-              ...memoryItems.filter((m) => m.id !== p.item.id),
+          case 'prompts.list':
+          case 'prompts.upsert':
+          case 'prompts.delete':
+            if (p.op === 'prompts.upsert') promptTemplates = [
+              ...promptTemplates.filter((x) => x.id !== p.template.id), p.template,
             ];
-            return reply({ op: 'memory.state', items: memoryItems });
+            if (p.op === 'prompts.delete') promptTemplates = promptTemplates.filter((x) => x.id !== p.id);
+            return reply({ op: 'prompts.entries', templates: promptTemplates });
+          case 'memory.list':
+          case 'memory.upsert':
           case 'memory.delete':
-            memoryItems = memoryItems.filter((m) => m.id !== p.id);
-            return reply({ op: 'memory.state', items: memoryItems });
-          case 'memory.clear':
-            memoryItems = [];
-            return reply({ op: 'memory.state', items: [] });
-          case 'search.global': {
+          case 'memory.clear': {
+            if (p.op === 'memory.upsert') memoryItems = [
+              { id: p.id ?? uuid(), content: p.content, tags: p.tags, workspace: p.workspace,
+                source: 'manual', created_at_ms: Date.now(), updated_at_ms: Date.now() },
+              ...memoryItems.filter((m) => m.id !== p.id),
+            ];
+            if (p.op === 'memory.delete') memoryItems = memoryItems.filter((m) => m.id !== p.id);
+            if (p.op === 'memory.clear') memoryItems = [];
             const q = String(p.query ?? '').toLowerCase();
+            const items = memoryItems.filter((m) => m.content.toLowerCase().includes(q));
+            return reply({ op: 'memory.entries', items, total: items.length });
+          }
+          case 'search.global':
             return reply({
               op: 'search.results',
-              hits: [
-                {
-                  id: 'hit-studio-1',
-                  kind: 'studio',
-                  title: 'Studio Session · ' + q,
-                  snippet: `Matched "${p.query}" in FTS5 cross-session index`,
-                  target_id: 's1',
-                  timestamp_ms: Date.now(),
-                  workspace: '/work',
-                },
-              ],
+              hits: [{ id: 'hit-studio-1', kind: 'studio_session', title: 'Studio Session · ' + p.query,
+                snippet: 'Matched ' + p.query + ' in FTS5 cross-session index',
+                updated_at_ms: Date.now(), workspace: '/work' }],
             });
-          }
           case 'cron.list':
-            return reply({ op: 'cron.state', jobs: cronJobs });
           case 'cron.upsert':
-            cronJobs = [...cronJobs.filter((j) => j.id !== p.job.id), p.job];
-            return reply({ op: 'cron.state', jobs: cronJobs });
           case 'cron.delete':
-            cronJobs = cronJobs.filter((j) => j.id !== p.id);
-            return reply({ op: 'cron.state', jobs: cronJobs });
           case 'cron.run_now':
-            return reply({ op: 'cron.ran', id: p.id, status: 'ok', output: 'Triggered' });
+            if (p.op === 'cron.upsert') cronJobs = [...cronJobs.filter((j) => j.id !== p.job.id), p.job];
+            if (p.op === 'cron.delete') cronJobs = cronJobs.filter((j) => j.id !== p.id);
+            if (p.op === 'cron.run_now') cronJobs = cronJobs.map((j) => j.id === p.id
+              ? { ...j, last_run_ms: Date.now(), last_status: 'ok', last_output: 'Triggered' } : j);
+            return reply({ op: 'cron.entries', jobs: cronJobs });
           case 'secrets.list':
-            return reply({ op: 'secrets.state', secrets: secretsList });
           case 'secrets.set':
-            secretsList = [
-              ...secretsList.filter((s) => s.name !== p.name),
-              { name: p.name, description: p.description ?? null, updated_at_ms: Date.now() },
-            ];
-            return reply({ op: 'secrets.state', secrets: secretsList });
           case 'secrets.delete':
-            secretsList = secretsList.filter((s) => s.name !== p.name);
-            return reply({ op: 'secrets.state', secrets: secretsList });
+            if (p.op !== 'secrets.list') secretsList = secretsList.filter((s) => s.name !== p.name);
+            if (p.op === 'secrets.set') secretsList.push({ name: p.name, hint: '••••••••', updated_at_ms: Date.now() });
+            return reply({ op: 'secrets.entries', secrets: secretsList });
           case 'probe.cli_agent':
-            return reply({
-              op: 'probe.result',
-              ok: true,
-              latency_ms: 18,
-              summary: 'CLI ready · v2.1.0',
-              binary_path: '/usr/local/bin/' + (p.command || 'codex'),
-              version: '2.1.0',
-              models: ['gpt-5.4', 'claude-sonnet-4'],
-            });
+            return reply({ op: 'probe.result', ok: true, latency_ms: 18, summary: 'CLI ready · v2.1.0',
+              details: ['/usr/local/bin/' + p.agent_id, '2.1.0'] });
           case 'probe.ssh_host':
-            return reply({
-              op: 'probe.result',
-              ok: true,
-              latency_ms: 24,
-              summary: 'SSH handshake ok (24ms)',
-              detail: 'Linux gpu-box 6.8.0 · SFTP ready',
-            });
+            return reply({ op: 'probe.result', ok: true, latency_ms: 24, summary: 'SSH handshake ok (24ms)',
+              details: ['Linux gpu-box 6.8.0 · SFTP ready'] });
           case 'probe.web_search':
-            return reply({
-              op: 'probe.result',
-              ok: true,
-              latency_ms: 92,
-              summary: `Engine ${p.engine || 'duckduckgo'} returned 3 hits`,
-              detail: '• Negiko v7 Architecture (https://negiko.dev)',
-            });
+            return reply({ op: 'probe.result', ok: true, latency_ms: 92,
+              summary: p.engine + ' returned 3 hits', details: ['• Negiko v7 Architecture (https://negiko.dev)'] });
           case 'probe.active_ports':
-            return reply({
-              op: 'probe.active_ports_state',
-              ports: [{ port: 5173, pid: 8821, process: 'vite', url: 'http://localhost:5173' }],
-            });
+            return reply({ op: 'probe.ports', ports: [{ port: 5173, pid: 8821, process_name: 'vite', url: 'http://localhost:5173' }] });
           case 'ai.assist': {
-            if (p.kind === 'git_commit_message') {
-              return reply({
-                op: 'ai.assist_result',
-                text: 'feat(v7): update lib.rs with clean commit summary',
-                latency_ms: 45,
-                model: 'gpt-4o-mini',
-                ok: true,
-              });
-            }
+            if (!p.input && !p.cwd) throw Error('Missing assist input');
+            if (!localMode && p.provider_id !== 'heuristic' && target) throw Error('Hub assist was routed to a node');
+            const assist = (text: string, achieved?: boolean) => emit(id, {
+              op: 'ai.assist_result', text, achieved, ttft_ms: 38, duration_ms: 64,
+            }, target);
+            if (p.kind === 'git_commit_message') return assist('feat(v7): update lib.rs with clean commit summary');
             if (p.kind === 'goal_verdict') {
-              goalVerdictCalls++;
-              const achieved = goalVerdictCalls >= 2;
-              return reply({
-                op: 'ai.assist_result',
-                text: achieved ? 'achieved' : 'continue',
-                achieved,
-                reason: achieved ? 'All tests passed' : 'One more round needed',
-                ok: true,
-              });
+              const achieved = ++goalVerdictCalls >= 2;
+              return assist(achieved ? 'All tests passed' : 'One more round needed', achieved);
             }
-            if (p.kind === 'provider_probe') {
-              return reply({
-                op: 'ai.assist_result',
-                text: 'Pong from provider capability probe!',
-                ttft_ms: 38,
-                latency_ms: 64,
-                ok: true,
-              });
-            }
-            if (p.kind === 'room_turn') {
-              return reply({
-                op: 'ai.assist_result',
-                text: `[${p.bot_name}] Concurred on "${p.prompt}"`,
-                latency_ms: 30,
-                ok: true,
-              });
-            }
-            return reply({ op: 'ai.assist_result', text: 'ok', ok: true });
+            if (p.kind === 'provider_probe') return assist('Pong from provider capability probe!');
+            if (p.kind === 'room_turn') return assist('Concurred on ' + p.input);
+            throw Error('Unknown assist kind');
           }
           case 'rooms.list':
-            return reply({ op: 'rooms.state', rooms: botRooms });
           case 'rooms.upsert':
-            botRooms = [p.room, ...botRooms.filter((r) => r.id !== p.room.id)];
-            return reply({ op: 'rooms.state', rooms: botRooms });
           case 'rooms.delete':
-            botRooms = botRooms.filter((r) => r.id !== p.room_id);
-            return reply({ op: 'rooms.state', rooms: botRooms });
+            if (p.op === 'rooms.upsert') botRooms = [p.room, ...botRooms.filter((r) => r.id !== p.room.id)];
+            if (p.op === 'rooms.delete') botRooms = botRooms.filter((r) => r.id !== p.id);
+            return reply({ op: 'rooms.entries', rooms: botRooms });
           case 'bot.memory_tool_call':
-            return reply({ op: 'bot.memory_tool_result', content: 'memory ok', is_error: false });
+            return reply({ op: 'memory.tool_output', content: 'memory ok', is_error: false });
           case 'computer.doctor': {
             doctorCalls++;
             return reply({
@@ -743,12 +637,15 @@ const dial: Dial = async (url) => {
               },
             });
           }
+          case 'browser.close':
+            return reply({ op: 'ack' });
+          case 'browser.open':
           case 'bot.browser_tool_call': {
             if (p.name === 'activate_tool_group') {
               if (p.arguments?.group !== 'browser') throw Error('Bad browser group');
               return reply({ op: 'ack' });
             }
-            if (p.name === 'browser_open') {
+            if (p.op === 'browser.open' || p.name === 'browser_open') {
               return reply({
                 op: 'browser.session_output',
                 session_id: browserSid,
@@ -1896,6 +1793,10 @@ const dial: Dial = async (url) => {
 };
 function Client() {
   const w = new Workspace(dial, false);
+  if (host.params.withLocalNode === true) {
+    // Signed-in desktop sessions have a separate trusted loopback connection.
+    queueMicrotask(() => w.local.open('ws://127.0.0.1/api/v1/ws?token=session'));
+  }
   if (host.params.localScenario === true) {
     w.mode.set('Local');
     w.localProviders.set([

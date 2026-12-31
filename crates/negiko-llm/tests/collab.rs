@@ -209,6 +209,7 @@ async fn assist_streams_probe_and_only_accepts_strict_verdicts() {
         ),
         ("goal_verdict", "not JSON"),
         ("thread_title", "Topic"),
+        ("room_turn", "Review complete"),
         ("git_commit_message", "docs: edit guide"),
     ] {
         let op:ControlOp=serde_json::from_value(json!({"op":"ai.assist","kind":kind,"provider_id":"live","model":"backup","condition":"tests pass","input":if kind=="provider_probe" {""} else {"diff --git a/guide.md b/guide.md"}})).unwrap();

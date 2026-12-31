@@ -17,6 +17,10 @@ export type Provider = {
   display_name: string;
   protocol: keyof typeof protocols;
   badge: Scope;
+  disabled?: boolean;
+  pinned?: boolean;
+  timeout_secs?: number | null;
+  key_routes?: { id: string; pattern: string }[];
   models: { id: string; display_name?: string | null }[];
 };
 export type Choice = { provider: Provider; model: string };
@@ -64,7 +68,7 @@ export type StreamEvent =
       locations?: FileLocation[];
     }
   | { kind: 'tool_call_args_delta'; call_id: string; args_chunk: string }
-  | { kind: 'turn_completed'; response_id?: string | null; stop_reason: string; usage?: Usage | null }
+  | { kind: 'turn_completed'; response_id?: string | null; stop_reason: string; usage?: Usage | null; ttft_ms?: number; duration_ms?: number; resolved_model?: string }
   | { kind: 'error'; code: string; message: string };
 export type Frame = {
   id: string;
@@ -249,20 +253,18 @@ export type TokenSavingsSourceStat = {
   raw_tokens: number;
   compressed_tokens: number;
   saved_tokens: number;
-  count: number;
-  avg_time_us?: number;
+  calls: number;
+  avg_time_us: number;
 };
 
 export type TokenSavingsEntry = {
-  id: string;
+  dedup_hit: boolean;
   source: string;
   timestamp_ms: number;
   raw_tokens: number;
   compressed_tokens: number;
-  saved_tokens?: number;
-  saved_percent?: number;
-  elapsed_us?: number;
-  duration_us?: number;
+  saved_tokens: number;
+  duration_us: number;
 };
 
 export type TokenSavingsSnapshot = {
@@ -281,12 +283,9 @@ export type TokenSavingsSnapshot = {
 export type TokenPreviewResult = {
   raw_tokens: number;
   compressed_tokens: number;
-  saved_tokens?: number;
-  saved_percent?: number;
-  elapsed_us?: number;
-  duration_us?: number;
-  compressed_text?: string;
-  compressed?: string;
+  saved_tokens: number;
+  duration_us: number;
+  compressed: string;
 };
 
 export type BrowserDriver = 'extension_relay' | 'isolated_cdp';
@@ -296,27 +295,20 @@ export type BrowserRelayStatus = {
   browser_name?: string | null;
   extension_version?: string | null;
   extension_dir: string;
-  port?: number;
-  relay_port?: number;
-  token?: string;
-  auth_token_preview?: string;
+  relay_port: number;
+  attached_tabs: number;
+  auth_token_preview: string;
 };
 
 export type BrowserConfig = {
   driver: BrowserDriver;
-  cdp_browser_path?: string;
-  chrome_path?: string;
-  cdp_headless?: boolean;
-  headless?: boolean;
-  cdp_viewport_width?: number;
-  viewport_w?: number;
-  cdp_viewport_height?: number;
-  viewport_h?: number;
+  chrome_path: string | null;
+  headless: boolean;
+  viewport_w: number;
+  viewport_h: number;
   allowed_local_ports: number[];
-  strict_high_risk?: boolean;
-  require_high_risk_approval?: boolean;
+  require_high_risk_approval: boolean;
   webp_quality: number;
-  relay_port?: number;
 };
 
 export type ComputerConfig = {
@@ -327,21 +319,17 @@ export type ComputerConfig = {
 
 export type ApprovedAppEntry = {
   bundle_id: string;
-  name?: string;
-  app_name?: string;
-  last_used_ms?: number | null;
+  app_name: string;
   last_used_at_ms?: number | null;
+  approved_at_ms: number;
 };
 
 export type ComputerActionLogEntry = {
-  id: string;
+  saved_tokens: number;
   timestamp_ms: number;
-  app_name: string;
   bundle_id: string;
-  action?: string;
-  action_summary?: string;
-  target?: string;
-  window_title?: string;
+  action_summary: string;
+  window_title: string;
   outcome: string;
 };
 
@@ -360,7 +348,8 @@ export type SkillSummary = {
 export type PromptTemplate = {
   id: string;
   name?: string;
-  title?: string;
+  title: string;
+  pinned: boolean;
   category: string;
   content: string;
   updated_at_ms?: number;
@@ -370,6 +359,7 @@ export type MemoryItem = {
   id: string;
   content: string;
   tags: string[];
+  source: string;
   workspace?: string | null;
   created_at_ms: number;
   updated_at_ms: number;
@@ -377,11 +367,11 @@ export type MemoryItem = {
 
 export type SearchHit = {
   id: string;
-  kind: 'bot' | 'studio' | 'terminal' | 'memory';
+  kind: 'bot' | 'studio' | 'studio_session' | 'terminal' | 'memory' | 'skill';
   title: string;
   snippet: string;
-  target_id: string;
-  timestamp_ms: number;
+  target_id?: string;
+  updated_at_ms: number;
   workspace?: string | null;
 };
 
@@ -390,17 +380,19 @@ export type CronJob = {
   name: string;
   schedule: string;
   enabled: boolean;
-  target_kind: 'bot' | 'recipe';
-  target_id: string;
-  prompt?: string;
-  prompt_or_cmd?: string;
-  cwd?: string | null;
+  kind: 'command' | 'recipe';
+  command?: string | null;
+  args?: string[];
+  recipe_id?: string | null;
+  cwd: string;
+  last_output?: string | null;
   last_run_ms?: number | null;
   last_status?: string | null;
 };
 
 export type SecretEntry = {
   name: string;
+  hint: string;
   description?: string | null;
   updated_at_ms?: number;
 };
@@ -409,10 +401,7 @@ export type ProbeResult = {
   ok: boolean;
   latency_ms: number;
   summary: string;
-  detail?: string | null;
-  version?: string | null;
-  binary_path?: string | null;
-  models?: string[];
+  details: string[];
 };
 
 export type ActivePortInfo = {
@@ -445,6 +434,9 @@ export type BotRoom = {
   workspace_dir: string;
   bot_ids: string[];
   max_rounds: number;
+  paused?: boolean;
+  budget_tokens?: number | null;
+  used_tokens?: number;
   messages: BotRoomMessage[];
   updated_at_ms: number;
 };
@@ -491,10 +483,10 @@ export type NegikoSettings = {
     enabled: boolean;
     auto_inject: boolean;
   };
-  search: {
+  web_search: {
     engine: WebSearchEngine;
-    api_key_secret: string;
-    searxng_url: string;
+    secret_name: string | null;
+    endpoint: string | null;
   };
   proxy: {
     http_proxy: string;
@@ -736,59 +728,45 @@ export type StudioOp =
   | { op: 'pty.opened'; session_id: string }
   | { op: 'pty.foreground_state'; session_id: string; foreground_program: string | null; live_cwd?: string | null }
   | { op: 'token.savings_state'; snapshot: TokenSavingsSnapshot }
-  | ({ op: 'token.preview_result' } & TokenPreviewResult)
   | ({ op: 'token.preview_compressed' } & TokenPreviewResult)
   | { op: 'settings.state'; settings: Partial<NegikoSettings> }
-  | { op: 'browser.config_state'; config: BrowserConfig; relay?: BrowserRelayStatus }
-  | { op: 'browser.relay_exported'; extension_dir: string; ok: boolean }
-  | { op: 'browser.relay_launched'; browser_name?: string; extension_dir?: string }
-  | { op: 'browser.relay_token_state'; token: string; port?: number }
-  | { op: 'browser.relay_token_value'; token: string; port?: number }
+  | { op: 'browser.config_state'; config: BrowserConfig; relay: BrowserRelayStatus }
+  | { op: 'browser.relay_token_value'; token: string }
   | {
       op: 'computer.config_state';
       config: ComputerConfig;
-      approved_apps?: ApprovedAppEntry[];
-      approvals?: ApprovedAppEntry[];
+      approvals: ApprovedAppEntry[];
     }
-  | { op: 'computer.action_log_state'; entries: ComputerActionLogEntry[] }
   | { op: 'computer.action_log'; entries: ComputerActionLogEntry[] }
   | {
       op: 'computer.window_captured';
+      pid: number;
+      window_id: number;
       png_base64: string;
       title: string;
       app_name: string;
       width?: number;
       height?: number;
     }
-  | { op: 'skills.state'; skills: SkillSummary[] }
-  | { op: 'skills.entries'; skills: SkillSummary[] }
-  | { op: 'skills.content'; id: string; content: string }
-  | { op: 'prompts.state'; prompts: PromptTemplate[] }
+  | { op: 'skills.entries'; skills: SkillSummary[]; personal_dir: string }
+  | { op: 'skills.content'; id: string; content: string; path: string }
   | { op: 'prompts.entries'; templates: PromptTemplate[] }
-  | { op: 'memory.state'; items: MemoryItem[]; total?: number }
   | { op: 'memory.entries'; items: MemoryItem[]; total?: number }
   | { op: 'search.results'; hits: SearchHit[] }
-  | { op: 'cron.state'; jobs: CronJob[] }
   | { op: 'cron.entries'; jobs: CronJob[] }
-  | { op: 'cron.ran'; id: string; status: string; output?: string }
-  | { op: 'secrets.state'; secrets: SecretEntry[] }
   | { op: 'secrets.entries'; secrets: SecretEntry[] }
   | ({ op: 'probe.result' } & ProbeResult)
-  | { op: 'probe.active_ports_state'; ports: ActivePortInfo[] }
   | { op: 'probe.ports'; ports: ActivePortInfo[] }
   | {
       op: 'ai.assist_result';
       text: string;
-      ttft_ms?: number;
-      latency_ms?: number;
-      model?: string;
-      achieved?: boolean;
-      reason?: string;
-      ok?: boolean;
+      ttft_ms?: number | null;
+      duration_ms?: number | null;
+      achieved?: boolean | null;
+      next_nudge?: string | null;
+      usage?: Usage | null;
     }
-  | { op: 'rooms.state'; rooms: BotRoom[] }
   | { op: 'rooms.entries'; rooms: BotRoom[] }
-  | { op: 'bot.memory_tool_result'; content: string; is_error: boolean }
   | { op: 'memory.tool_output'; content: string; is_error: boolean }
   | { op: 'browser.session_output'; session_id: string; output: BrowserOutput }
   | { op: 'computer.output'; session_id: string | null; output: ComputerReport }

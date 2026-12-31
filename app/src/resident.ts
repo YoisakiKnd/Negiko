@@ -709,6 +709,7 @@ export class Resident {
   private async assembleToolsAndPrompt(a: Flight): Promise<{ activeTools: ToolSpecDef[]; systemPrompt?: string }> {
     const b = this.spec();
     const activeTools: ToolSpecDef[] = [];
+    const memory = b.memory_tools && b.node_id === 'local' && this.w.mode() === 'Local';
     if (a.round < 8) {
       if (b.tools) {
         activeTools.push(...workspaceTools);
@@ -740,7 +741,7 @@ export class Resident {
       if (b.computer_tools) {
         activeTools.push({ name: 'computer', description: '', parameters: {} });
       }
-      if (b.memory_tools) {
+      if (memory) {
         activeTools.push({ name: 'memory', description: '', parameters: {} });
       }
       if (
@@ -748,7 +749,7 @@ export class Resident {
         (b.mcp_tools && a.mcpMap.size > 0) ||
         b.browser_tools ||
         b.computer_tools ||
-        b.memory_tools
+        memory
       ) {
         activeTools.push({ name: 'activate_tool_group', description: '', parameters: {} });
       }
@@ -969,10 +970,11 @@ export class Resident {
         a.fold?.dispose();
         a.fold = undefined;
         this.draft.set(null);
+        if (e.resolved_model) reply.model_tag = e.resolved_model;
         this.append(reply);
         a.committed = true;
-        const durationMs = Math.max(1, Date.now() - a.started);
-        const ttftMs = d.firstTokenAt ? Math.max(1, d.firstTokenAt - a.started) : undefined;
+        const durationMs = Math.max(1, e.duration_ms ?? Date.now() - a.started);
+        const ttftMs = e.ttft_ms ?? (d.firstTokenAt ? Math.max(1, d.firstTokenAt - a.started) : undefined);
         const outTokens = e.usage?.output_tokens ?? 0;
         const tokensPerSec =
           outTokens > 0 && durationMs > 0 ? Number(((outTokens / durationMs) * 1000).toFixed(1)) : undefined;
@@ -1289,6 +1291,11 @@ export class Resident {
     return this.formatComputerReport(session_id, output);
   }
 
+  private requireMemoryAccess() {
+    if (!this.spec().memory_tools || this.spec().node_id !== 'local' || this.w.mode() !== 'Local')
+      throw Error('Memory requires an enabled local Bot');
+  }
+
   private async execute(a: Flight, c: Call, update: (patch: Partial<Tool>) => void) {
     const workspace = this.spec().workspace_dir;
     const args = JSON.parse(c.input_json || '{}');
@@ -1312,6 +1319,7 @@ export class Resident {
           arguments: { group: 'computer' },
         });
       } else if (group === 'memory') {
+        this.requireMemoryAccess();
         await this.request({
           op: 'bot.memory_tool_call',
           thread_id: this.thread().id,
@@ -1324,13 +1332,14 @@ export class Resident {
 
     // Memory tools
     if (c.name.startsWith('memory_')) {
+      this.requireMemoryAccess();
       const r = await this.request({
         op: 'bot.memory_tool_call',
         thread_id: this.thread().id,
         name: c.name,
         arguments: args,
       });
-      if (r.op === 'bot.memory_tool_result' || r.op === 'memory.tool_output') {
+      if (r.op === 'memory.tool_output') {
         if (r.is_error) throw Error(r.content);
         return r.content;
       }
@@ -1620,17 +1629,10 @@ export class Resident {
       let achieved = false;
       let reason = '';
       try {
-        const r = await this.w.requestNode({
-          op: 'ai.assist',
-          kind: 'goal_verdict',
-          condition: loop.condition,
-          last_reply: replyText,
-          round: nextRound,
-          max_rounds: loop.maxRounds,
-        });
+        const r = await this.w.assist('goal_verdict', replyText, undefined, loop.condition);
         if (r.op === 'ai.assist_result') {
-          achieved = !!r.achieved || /\b(achieved|goal_met|done)\b/i.test(r.text);
-          reason = r.reason || r.text;
+          achieved = r.achieved === true;
+          reason = r.text;
         }
       } catch {
         achieved =

@@ -18,6 +18,7 @@
 9. [NSH 混合前端双视图规格 (`negiko-nshm` + `app/`)](#9-nsh-混合前端双视图规格-negiko-nshm--app)
 10. [配置文件规范 (`hub.toml` / `node.toml`)](#10-配置文件规范-hubtoml--nodetoml)
 11. [分阶段实施计划与验收清单 (Roadmap)](#11-分阶段实施计划与验收清单-roadmap)
+12. [v7 模块与信任边界](#12-v7-模块与信任边界)
 
 ---
 
@@ -606,3 +607,45 @@ models = ["claude-sonnet-4-5", "claude-opus-4-5"]
   - Studio 顶部 `42px` 标题栏集成可横向滚动的 Congminal 多标签页栏（双击重命名、中键关闭、固定标签防误关保护、`⌘⌥1..8` / `⌘⌥M` 最近标签切换、未读与退出状态微徽章），并保留 `Single`/`Split`/`Grid` 快捷切换兼容。
   - 基于递归二元 `SplitNode` 树支持任意深度 `Harness + Terminal` 混合嵌套分屏（`⌘D` 左右分屏、`⌘Enter` 上下分屏并自动继承 OSC 7 实时 `shell_cwd` 与 SSH 通道、`⌘⌥Z` 临时最大化还原、`⌘⌥+方向键` 相邻分屏跳转）、终端文件拖入 POSIX 引号转义以及命名工作区模板保存与一键恢复（`⌘⇧S` / `⌘P`）。
   - 全仓库统一采用 **`GPL-3.0-only`** 许可，根目录配齐 `LICENSE`、`NOTICE` 与 `assets/licenses/*` 第三方许可声明。
+
+---
+
+## 12. v7 模块与信任边界
+
+### 12.1 设置中心与工作台
+
+`app/src/components/SettingsModal.tsx` 按四组索引 13 页，支持按中英文关键词定位。页面组件在 `app/src/settings/`，`Workspace` 负责状态、持久化与连接选择。
+
+| 分组 | 页面 | 主要实现 |
+| --- | --- | --- |
+| 核心与界面 | 通用、对话与工作台、外观与主题、快捷键 | `GeneralAndChatTab`、`theme.ts`、键位覆盖；10 套主题及终端调色板 |
+| 模型与节点扩展 | 模型与供应商、节点与 CLI 扩展 | `ProvidersMasterDetail`、`NodesAndCliMasterDetail`；模型发现、流式探测、CLI / SSH / MCP 诊断 |
+| 省流与自动化 | Token 节省器、浏览器自动化、桌面控制 | `EnginesTabs`；账本、驱动配置、应用授权与审计 |
+| 智能增强与系统 | 提示词与技能、长期记忆、联网搜索与定时、密钥与账户数据 | `IntelligenceTabs`；本地知识、自动化与凭据管理 |
+
+Bot 与 Studio 共享产物预览、引用、@ 提及和全局搜索。`resident.ts` 管理生成中的追加队列与目标循环；`WorkspaceInspector` 根据工作区请求 Git 提交摘要。窗口截图只在用户选定窗口后才作为图像附件加入输入框。
+
+### 12.2 协议与路由
+
+`negiko-protocol/src/{v7_engines,v7_intelligence,v7_collab}.rs` 定义数据结构，`rpc.rs` 的 `ControlOp` 定义消息。NSH 通过 `negiko-native` 的 `Protocol.encodeControl/decodeControl` 往返校验 JSON。请求以 `id` 关联回复，接收端同时核对连接和目标节点。
+
+- **本机**：`Workspace.requestLocal` 走独立本机连接。节点按 `Origin::Local` 校验引擎配置、扩展令牌与启动、应用授权与隐私面板、快速截图、账本重置、设置、知识库、凭据、定时任务和诊断；即便已配对也不把 Hub 请求当作本机请求。
+- **云端**：不带 `target_node_id` 的模型请求由 Hub 按账户解析供应商并计量。带目标的房间读写、账本查询和工作区操作经 `negiko-hub/src/relay.rs` 转到已授权节点。节点侧 `ai.assist` 不向 Hub 暴露本机供应商；Git 摘要可用 `heuristic` 在仓库所在节点完成。
+- **流式兼容**：`TurnModel` 与 `TurnCompletion` 仅是 Rust 包装。线上 `bot.turn_start` 仍使用顶层 `model`、`fallback_targets`、`previous_response_id`；`turn_completed` 仍使用顶层 `response_id`、`ttft_ms`、`duration_ms`、`resolved_model`。可选字段缺失时旧帧仍可读取。
+
+### 12.3 三大引擎
+
+- **TokSave**：`negiko-toksave` 按来源汇总调用次数、原始/压缩/节省量和耗时，保留最近 50 条事件，不记录原始输入。`negiko-node/src/savings.rs` 持久化账本；`token.preview_compress` 对 `cli`、`file`、`diff` 做纯预览，不执行命令或累计节省量。快照包含向量，跨所有权边界按需借用或克隆。
+- **BrowserUse**：默认隔离 CDP。可选 MV3 扩展通过带令牌的 `127.0.0.1` WebSocket 中继接入本机浏览器，仅操作扩展自己创建且仍在 Negiko 组内的标签页。两种驱动复用快照、引用、操作审批与验证码停机逻辑。`localhost` / `127.0.0.1` 仅按显式端口放行；Hub 不继承本机端口例外或登录态。扩展不能像隔离代理一样固定 DNS 解析结果，安装与限制见 [Browser README](crates/negiko-browser/README.md)。
+- **ComputerUse**：`negiko-computer/src/policy.rs` 按应用身份检查授权，保留最近 100 条操作审计。应用授权不覆盖永久拒绝规则、高风险操作审批或 macOS TCC。`computer.open_privacy` 仅打开系统设置；`computer.capture_window_quick` 按 PID 和窗口 ID 校验并返回 PNG。
+
+### 12.4 工作区智能、模型韧性与协作室
+
+`negiko-node` 将工作区智能拆分为以下模块：
+
+- `settings_store` 递归合并 `settings.patch` 并原子保存；`skills_manager` 发现个人、Claude、Codex 和项目技能，个人技能写入 `~/.agents/skills/`。`memory_fts` 用 SQLite FTS5 检索记忆，并聚合 Studio 会话与技能命中。
+- `search_engines` 使用 `web_search` 配置选择 DuckDuckGo、Brave、Tavily 或 SearXNG。`secrets_vault` 加密保存凭据，列表仅返回元数据，配置使用 `${SECRET:NAME}` 引用。`cron_scheduler` 按五段式时间表在许可目录中运行命令或配方；`probes` 负责 CLI、SSH、搜索与本地端口诊断。
+
+`negiko-llm/src/router.rs` 按模型匹配密钥路由，并应用供应商超时。仅对 429/502/503/504 状态做有界重试；一旦交付正文或工具事件，不再回退重放。公开的 `PublicProviderInfo` 只带路由 ID 与模式，不含密钥。`assist.rs` 提供无工具的短请求，包括模型探测、目标判定和房间发言。
+
+`BotRoomView` 按 @ 提及或成员顺序发起回合。`rooms.*` 通过 `BotRoomRecord` 传递标题、成员、目标、轮数上限、预算、暂停状态与消息；`negiko-node/src/rooms.rs` 使用独立锁文件和原子替换保存 `bot_rooms.json`。模型调用与房间存储分离，消息使用 `author_*` 和 `created_at_ms`。

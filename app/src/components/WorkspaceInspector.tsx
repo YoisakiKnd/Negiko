@@ -667,12 +667,13 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
     aiCommitting.set(true);
     void (async () => {
       try {
-        const changedNames = (p.git()?.changes ?? []).map((c) => c.path);
+        // Keep repository diffs on the target node by default.
         const r = await s.request(p.node, {
           op: 'ai.assist',
           kind: 'git_commit_message',
           cwd: p.cwd,
-          files: changedNames,
+          provider_id: 'heuristic',
+          model: '',
         });
         if (r.op === 'ai.assist_result' && r.text.trim()) {
           commitMsg.set(r.text.trim());
