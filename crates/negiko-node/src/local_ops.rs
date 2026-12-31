@@ -67,6 +67,18 @@ impl NodeHandle {
         Ok(path)
     }
     pub(crate) fn cwd(&self, path: &str) -> Result<PathBuf> {
+        if self.0.cloud_workspace {
+            let root = &self.0.config.allowed_roots[0];
+            let relative = sandbox::relative(root, path)?;
+            let dir = Dir::open_ambient_dir(root, ambient_authority())?;
+            sandbox::check_path(&dir, relative)?;
+            dir.open_dir(relative)?;
+            return Ok(if relative == Path::new(".") {
+                root.clone()
+            } else {
+                root.join(relative)
+            });
+        }
         let path = self.checked(path)?;
         ensure!(path.is_dir(), "not a directory");
         Ok(path)
@@ -132,6 +144,14 @@ impl NodeHandle {
             }
             Op::LocalFsDelete { path } => self.fs_delete(origin, &path).await,
             Op::LocalGitStatus { cwd } => git_ops::git_status(&self.cwd(&cwd)?).await,
+            Op::LocalGitClone {
+                url,
+                directory_name,
+                target_parent,
+            } => {
+                self.git_clone(origin, url, directory_name, target_parent)
+                    .await
+            }
             Op::LocalGitDiff {
                 cwd,
                 path,
@@ -297,6 +317,10 @@ impl NodeHandle {
         })
     }
     fn root_and_relative(&self, raw: &str) -> Result<(PathBuf, PathBuf)> {
+        if self.0.cloud_workspace {
+            let root = &self.0.config.allowed_roots[0];
+            return Ok((root.clone(), sandbox::relative(root, raw)?.to_owned()));
+        }
         let candidate = Path::new(raw);
         let resolved = if candidate.try_exists().unwrap_or(false) {
             if candidate.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
@@ -352,7 +376,10 @@ impl NodeHandle {
         if let Some(expected) = expected_sha256 {
             let current_hash = if dir.try_exists(&rel)? {
                 ensure!(dir.metadata(&rel)?.is_file(), "not a regular file");
-                let existing = dir.read(&rel)?;
+                let mut existing = Vec::new();
+                let mut reader = std::io::Read::take(dir.open(&rel)?, MAX_SAVE_BYTES as u64 + 1);
+                std::io::Read::read_to_end(&mut reader, &mut existing)?;
+                ensure!(existing.len() <= MAX_SAVE_BYTES, "file too large");
                 format!("{:x}", Sha256::digest(&existing))
             } else {
                 "absent".into()

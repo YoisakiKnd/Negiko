@@ -221,7 +221,7 @@ export function MobileNodesTab(props: { w: Workspace }) {
     const root = target.allowed_roots[0] || '/work';
     const fullPath = root.replace(/\/+$/, '') + '/' + folder;
     void w.run(async () => {
-      await w.requestHost(target.node_id, { op: 'local.fs_mkdir', path: fullPath });
+      await w.requestHost(target.node_id, { op: 'local.mkdir', path: fullPath });
       w.studio.pin({ node: target.node_id, path: fullPath });
       clonedPaths.update((list) => [fullPath, ...list.filter((p) => p !== fullPath)]);
       mkdirName.set('');
@@ -262,6 +262,13 @@ export function MobileNodesTab(props: { w: Workspace }) {
         <Text style={{ flex: 1, fontSize: 16, fontWeight: 700, color: colors().ink }}>
           {t('mobile.hostsTitle')}
         </Text>
+        <Action
+          size="xs"
+          variant="subtle"
+          id="mobile-hub-account"
+          text={w.account() ? t('settings.tab.account') : t('account.signIn')}
+          on={() => w.openSettings('Account')}
+        />
         <Action
           size="xs"
           variant="subtle"

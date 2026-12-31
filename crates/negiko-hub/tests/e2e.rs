@@ -163,6 +163,7 @@ impl TestHub {
             r#"
             bind_addr="127.0.0.1:0"
             database_url="{database_url}"
+            enable_cloud_workspace=false
             [[shared_providers]]
             id="shared"
             name="Test"

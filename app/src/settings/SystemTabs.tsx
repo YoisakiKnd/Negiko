@@ -343,6 +343,7 @@ function MobilePairingSection(props: { w: Workspace }) {
               >
                 {tk().pin}
               </Text>
+              <Text style={{ ...label, fontFamily: 'monospace' }}>{tk().ticket_id}</Text>
               <If when={tk().lan_urls.length > 0}>
                 <Text style={{ fontFamily: 'monospace', fontSize: 11.5, color: colors().jade }}>
                   {tk().lan_urls[0]}

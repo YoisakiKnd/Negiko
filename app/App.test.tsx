@@ -2550,6 +2550,40 @@ test('v0.2.0 Desktop: Mobile QR pairing center, LAN gateway, device trust/revoke
   expect(JSON.parse(app.clipboard()!).version).toBe('v0.2.0');
 });
 
+test('v0.2.0 fresh mobile install can sign into a Hub and work without a desktop', async () => {
+  await using app = await open('./tests/Scenario.tsx', {
+    width: 390, height: 844, platform: 'ios',
+    host: { params: { withCloudServer: true, cloudOnly: true } },
+    storage: { 'negiko.locale': 'en' },
+    network: {
+      ['POST ' + base + 'auth/login']: { body: { user, token: 'session' } },
+      [base + 'admin/users']: { body: [user] },
+      [base + 'bots']: { body: [] },
+      [base + 'providers']: { body: [] },
+      [base + 'studio/sessions']: { body: [] },
+    },
+  });
+  await app.press('mobile-tab-nodes');
+  await app.press('mobile-hub-account');
+  await app.type('username', 'operator');
+  await app.type('password', 'secret');
+  await app.press('Sign in');
+  await app.waitFor('operator · admin');
+  await app.press('Close');
+  await app.waitFor('mobile-host-cloud-server');
+  expect(app.layout('mobile-host-local')).toBeNull();
+  await app.press('mobile-cloud-mkdir-btn');
+  await app.type('mobile-cloud-mkdir-input', 'scratch');
+  await app.press('mobile-cloud-mkdir-confirm');
+  await app.waitFor('mobile-cloud-cloned-list');
+  expect(app.texts().join(' ')).toContain('/work/scratch');
+  await app.press('mobile-cloud-open-studio-btn');
+  await app.press('mobile-new-session-btn');
+  expect(app.layout('mobile-launch-kind-acp')).toBeNull();
+  await app.press('mobile-launch-session-confirm');
+  await app.waitFor('terminal-grid');
+});
+
 test('v0.2.0 iOS Mobile: 4-tab shell, unified Cloud/Desktop/SSH Hosts, Cloud Git Clone, PIN pairing, Pocket Approval, Congminal keybar & Remote Peek', async () => {
   await using app = await open('./tests/Scenario.tsx', {
     width: 390,
@@ -2587,6 +2621,7 @@ test('v0.2.0 iOS Mobile: 4-tab shell, unified Cloud/Desktop/SSH Hosts, Cloud Git
   await app.press('mobile-host-local');
   await app.press('mobile-open-pair-btn');
   await app.waitFor('mobile-pairing-sheet');
+  await app.type('mobile-pair-ticket-input', 'ticket-v020-1');
   await app.type('mobile-pair-pin-input', '482910');
   await app.press('mobile-pair-submit-btn');
   await app.waitFor('mobile-paired-mac-info');

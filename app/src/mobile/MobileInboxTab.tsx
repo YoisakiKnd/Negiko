@@ -7,7 +7,6 @@ import type { Workspace } from '../workspace';
 import { Action, SectionBlock, label, row, wrap } from '../components/kit';
 import { Icon } from '../components/icons';
 import { Patch } from '../components/StreamMessage';
-import { loadOrCreateIdentity, signApproval } from './mobileCrypto';
 import { hapticImpact, hapticNotify, hapticSelection } from './haptics';
 
 export type UnifiedApprovalItem = PendingApprovalSummary & {
@@ -67,7 +66,7 @@ export function collectPendingApprovals(w: Workspace): UnifiedApprovalItem[] {
   if (ssh && !map.has(ssh.prompt_id)) {
     map.set(ssh.prompt_id, {
       kind: 'ssh_auth',
-      session_id: ssh.host_id,
+      session_id: ssh.prompt_id,
       request_id: ssh.prompt_id,
       title: t('sshAuth.host', { host: ssh.host_id }),
       detail: ssh.prompt,
@@ -128,32 +127,11 @@ export function MobileInboxTab(props: { w: Workspace }) {
           const req = pane?.pending.find((r) => r.request_id === item.request_id);
           if (pane && req) w.studio.decide(pane, req, choiceId);
         } else {
-          const identity = await loadOrCreateIdentity();
-          const device_id = w.pairedMobileCred()?.device_id ?? 'mobile-local-device';
-          const timestamp_ms = Date.now();
           const choice =
-            item.kind === 'ssh_auth' && decisionKind === 'allow_once' && sshSecrets()[item.request_id]
-              ? sshSecrets()[item.request_id]
+            item.kind === 'ssh_auth'
+              ? decisionKind === 'deny' ? '__cancel__' : sshSecrets()[item.request_id] ?? ''
               : choiceId;
-          const signature_b64 = signApproval(identity.ed25519_privkey_b64, {
-            device_id,
-            kind: item.kind,
-            session_id: item.session_id,
-            request_id: item.request_id,
-            choice,
-            timestamp_ms,
-          });
-          await w.requestMobileNode({
-            op: 'mobile.decide',
-            device_id,
-            kind: item.kind,
-            session_id: item.session_id,
-            request_id: item.request_id,
-            choice,
-            timestamp_ms,
-            signature_b64,
-          });
-          w.mobileApprovals.update((list) => list.filter((x) => x.request_id !== item.request_id));
+          await w.mobileDecision(item.kind, item.session_id, item.request_id, choice);
         }
         resolvedCount.update((n) => n + 1);
         hapticNotify(decisionKind === 'deny' ? 'warning' : 'success');

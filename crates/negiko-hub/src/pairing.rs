@@ -134,6 +134,7 @@ async fn claim(
 }
 
 async fn list(State(app): State<App>, s: Session) -> Result<Json<Vec<NodeSummary>>> {
+    crate::cloud::ensure(&app, &s.user.id).await?;
     Ok(Json(
         app.relay
             .lock()

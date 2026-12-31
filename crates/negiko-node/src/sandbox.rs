@@ -51,6 +51,9 @@ pub(super) fn check_path(dir: &Dir, path: &Path) -> Result<()> {
     Ok(())
 }
 pub(super) fn read(dir: &Dir, path: &Path) -> Result<Option<(String, bool)>> {
+    read_limited(dir, path, LIMIT)
+}
+pub(super) fn read_limited(dir: &Dir, path: &Path, limit: usize) -> Result<Option<(String, bool)>> {
     check_path(dir, path)?;
     if !dir.try_exists(path)? {
         return Ok(None);
@@ -58,9 +61,9 @@ pub(super) fn read(dir: &Dir, path: &Path) -> Result<Option<(String, bool)>> {
     ensure!(dir.metadata(path)?.is_file(), "not a regular file");
     let file = dir.open(path)?;
     let mut bytes = Vec::new();
-    file.take(LIMIT as u64 + 1).read_to_end(&mut bytes)?;
-    let truncated = bytes.len() > LIMIT;
-    bytes.truncate(LIMIT);
+    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    let truncated = bytes.len() > limit;
+    bytes.truncate(limit);
     if let Err(e) = std::str::from_utf8(&bytes)
         && truncated
         && e.error_len().is_none()
@@ -159,6 +162,13 @@ impl NodeHandle {
             "choose the canonical workspace directory"
         );
         let base = Dir::open_ambient_dir(parent, ambient_authority())?;
+        // Never bind-mount a tenant-replaceable subdirectory. Enter the
+        // requested cwd only after the stable tenant root has been isolated.
+        let boundary = if self.0.cloud_workspace {
+            parent
+        } else {
+            &root
+        };
         let dir = if parent == &root {
             base
         } else {
@@ -268,6 +278,7 @@ impl NodeHandle {
             }
             Op::LocalWorkspaceGit { .. } => {
                 execute(
+                    boundary,
                     &root,
                     "git --no-optional-locks -c core.fsmonitor=false status --short --branch",
                     Some(10000),
@@ -284,7 +295,7 @@ impl NodeHandle {
                         .await?;
                     self.authorize(origin)?;
                 }
-                let mut result = execute(&root, &command, timeout_ms).await?;
+                let mut result = execute(boundary, &root, &command, timeout_ms).await?;
                 if let Op::LocalExecOutput { stdout, stderr, .. } = &mut result {
                     *stdout = self.0.savings.compress(Some(&command), stdout).await;
                     *stderr = self.0.savings.compress(Some(&command), stderr).await;
@@ -295,15 +306,24 @@ impl NodeHandle {
         }
     }
 }
-// A cwd is not a sandbox. Fail closed unless the OS can confine descendants.
-#[cfg(target_os = "macos")]
+// A cwd is not a sandbox. All three launch paths fail closed without the OS
+// sandbox. Only the fixed Git clone command may open network connections.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Process {
+    Shell,
+    Terminal,
+    Clone,
+}
 fn shell(root: &Path) -> Result<Command> {
+    let mut cmd = confined(root, Process::Shell)?;
+    cmd.arg("/bin/sh");
+    Ok(cmd)
+}
+#[cfg(target_os = "macos")]
+pub(super) fn confined(root: &Path, purpose: Process) -> Result<Command> {
     let mut cmd = Command::new("/usr/bin/sandbox-exec");
-    cmd.arg("-D")
-        .arg(format!("ROOT={}", root.to_str().context("invalid path")?))
-        .args([
-            "-p",
-            r#"(version 1)
+    let mut policy = String::from(
+        r#"(version 1)
  (deny default)
  (allow process-exec process-fork sysctl-read)
  (allow file-read* (literal "/") (literal "/private/var/select/sh") (literal "/dev/null")
@@ -312,22 +332,62 @@ fn shell(root: &Path) -> Result<Command> {
  (subpath "/private/preboot") (subpath "/Library/Developer/CommandLineTools/usr")
  (subpath "/Applications/Xcode.app/Contents/Developer/usr") (subpath (param "ROOT")))
  (allow file-write* (literal "/dev/null") (subpath (param "ROOT")))"#,
-            "/bin/sh",
-        ]);
+    );
+    if purpose == Process::Terminal {
+        policy.push_str(r#"(allow file-read* file-write* file-ioctl (literal "/dev/tty"))"#);
+    }
+    // Shell cd and Git ref locks stat ancestors of the absolute path.
+    // Permit stat on those exact directories only, never listing or sibling reads.
+    for (index, ancestor) in root.ancestors().skip(1).enumerate() {
+        cmd.arg("-D")
+            .arg(format!("P{index}={}", ancestor.display()));
+        policy.push_str(&format!(
+            r#"(allow file-read-metadata (literal (param "P{index}")))"#
+        ));
+    }
+    if purpose == Process::Clone {
+        policy.push_str(r#"(allow network-outbound (remote tcp) (remote udp))
+        (allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo")
+            (global-name "com.apple.mDNSResponder") (global-name "com.apple.SystemConfiguration.configd")
+            (global-name "com.apple.trustd.agent"))
+        (allow file-read* (literal "/private/etc/hosts") (literal "/private/etc/resolv.conf")
+            (subpath "/private/etc/ssl") (subpath "/private/etc/ssh") (subpath "/Library/Keychains"))"#);
+    }
+    cmd.arg("-D")
+        .arg(format!("ROOT={}", root.to_str().context("invalid path")?))
+        .arg("-p")
+        .arg(policy);
     Ok(cmd)
 }
 #[cfg(target_os = "linux")]
-fn shell(root: &Path) -> Result<Command> {
+pub(super) fn confined(root: &Path, purpose: Process) -> Result<Command> {
     let mut cmd = Command::new("/usr/bin/bwrap");
     cmd.args([
         "--die-with-parent",
         "--unshare-all",
-        "--new-session",
         "--dev",
         "/dev",
         "--proc",
         "/proc",
     ]);
+    if purpose != Process::Terminal {
+        cmd.arg("--new-session");
+    }
+    if purpose == Process::Clone {
+        cmd.arg("--share-net");
+        for path in [
+            "/etc/resolv.conf",
+            "/etc/hosts",
+            "/etc/nsswitch.conf",
+            "/etc/ssl/certs",
+            "/usr/share/ca-certificates",
+            "/usr/libexec/git-core",
+        ] {
+            if Path::new(path).exists() {
+                cmd.args(["--ro-bind", path, path]);
+            }
+        }
+    }
     for path in ["/bin", "/usr/bin", "/usr/lib", "/lib", "/lib64"] {
         if Path::new(path).exists() {
             cmd.args(["--ro-bind", path, path]);
@@ -338,11 +398,11 @@ fn shell(root: &Path) -> Result<Command> {
         .arg(root)
         .arg("--chdir")
         .arg(root)
-        .arg("/bin/sh");
+        .arg("--");
     Ok(cmd)
 }
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn shell(_: &Path) -> Result<Command> {
+pub(super) fn confined(_: &Path, _: Process) -> Result<Command> {
     bail!("no supported shell sandbox on this OS")
 }
 #[cfg(unix)]
@@ -363,8 +423,15 @@ fn bounded(data: Vec<u8>, limit: usize) -> String {
     s.truncate(s.floor_char_boundary(limit));
     s
 }
-async fn execute(root: &Path, command: &str, timeout: Option<u64>) -> Result<Op> {
-    let mut cmd = shell(root)?;
+async fn execute(boundary: &Path, root: &Path, command: &str, timeout: Option<u64>) -> Result<Op> {
+    let mut cmd = shell(boundary)?;
+    if boundary != root {
+        cmd.args(["-c", r#"cd "$1" || exit 1; exec /bin/sh -c "$2""#, "negiko"])
+            .arg(root)
+            .arg(command);
+    } else {
+        cmd.args(["-c", command]);
+    }
     #[cfg(unix)]
     cmd.process_group(0);
     #[cfg(target_os = "macos")]
@@ -372,7 +439,7 @@ async fn execute(root: &Path, command: &str, timeout: Option<u64>) -> Result<Op>
     #[cfg(not(target_os = "macos"))]
     let path = "/usr/bin:/bin";
     let mut child = cmd
-        .current_dir(root)
+        .current_dir(boundary)
         .env_clear()
         .env("PATH", path)
         .env("HOME", root)
@@ -380,7 +447,6 @@ async fn execute(root: &Path, command: &str, timeout: Option<u64>) -> Result<Op>
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CEILING_DIRECTORIES", root.parent().unwrap_or(root))
-        .args(["-c", command])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

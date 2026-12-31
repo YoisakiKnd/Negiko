@@ -24,10 +24,13 @@ export function MobilePeekSheet(props: { w: Workspace; close: () => void }) {
   const captured = signal<CapturedWindow | null>(null);
   const error = signal('');
 
-  const requestDesktop = (payload: object) => {
-    const desktopNode = w.nodes.find((n) => !n.is_cloud_workspace && n.node_id !== 'cloud-server');
-    if (desktopNode) return w.requestHost(desktopNode.node_id, payload);
-    return w.requestMobileNode(payload);
+  // Pin both halves of a capture to the same desktop, even if presence changes.
+  const selected = w.activeMobileHost();
+  const desktop = selected && !selected.is_cloud_workspace && selected.node_id !== 'cloud-server'
+    ? selected : w.nodes.find((n) => !n.is_cloud_workspace && n.node_id !== 'cloud-server');
+  const requestDesktop = async (payload: object) => {
+    if (!desktop) throw Error(t('bot.noMachineOnline'));
+    return w.requestHost(desktop.node_id, payload);
   };
 
   const load = async () => {
@@ -57,22 +60,21 @@ export function MobilePeekSheet(props: { w: Workspace; close: () => void }) {
     hapticSelection();
     capturing.set(true);
     error.set('');
-    void requestDesktop({
-      op: 'computer.capture_window_quick',
-      pid,
-      window_id: windowId,
-    })
-      .then((r) => {
-        if (r.op === 'computer.window_captured' && r.png_base64) {
-          captured.set({
-            pid: r.pid,
-            window_id: r.window_id,
-            app_name: r.app_name || appName,
-            title: r.title || title,
-            png_base64: r.png_base64,
-          });
-        } else {
-          error.set(t('mobile.peekCaptureFailed'));
+    // Quick capture is local-only. Use the normal FullTrust desktop session
+    // and honor its application approval gate instead of bypassing it.
+    void requestDesktop({ op: 'computer.snapshot', pid, window_id: windowId })
+      .then(async (r) => {
+        if (r.op !== 'computer.output' || !r.session_id || r.output.gate || r.output.error) {
+          void w.refreshPendingApprovals();
+          throw Error(t('mobile.peekCaptureFailed'));
+        }
+        const session_id = r.session_id;
+        try {
+          const shot = await requestDesktop({ op: 'computer.screenshot', session_id });
+          if (shot.op !== 'computer.output' || !shot.output.png_base64) throw Error(t('mobile.peekCaptureFailed'));
+          captured.set({ pid, window_id: windowId, app_name: appName, title, png_base64: shot.output.png_base64 });
+        } finally {
+          void requestDesktop({ op: 'computer.close', session_id }).catch(() => {});
         }
       })
       .catch((e) => error.set(String(e)))

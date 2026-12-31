@@ -5,6 +5,15 @@
 
 ---
 
+## v0.2.0：Negiko Mobile 与三类工作主机
+
+iOS / Android 共用 Inbox、Bots、Studio、Nodes 四个标签页。Studio 的终端快捷键栏和远程窗口预览使用当前选中的主机；手机本身不启动桌面 Node。
+
+- **Cloud Server**：自托管 Hub 按已认证用户的 UUID 惰性创建独立的进程内 Node。外部 ID 统一为 `cloud-server`，路由、PTY 会话和事件按用户隔离。默认目录是 SQLite 文件旁的 `cloud-workspaces/<user_id>/`，内存数据库使用临时目录。可在 Hub 配置中设置 `cloud_workspaces_dir`，或用 `enable_cloud_workspace = false` 关闭。即使没有在线电脑，也可建目录、克隆仓库、运行命令和使用终端。FullTrust 仅免除本机确认；云端只接受工作区操作白名单，子进程依赖 macOS sandbox-exec 或 Linux bubblewrap，无沙箱不执行，不继承 Hub 密钥或桌面权限。
+- **Desktop Node**：通过 Hub 反向连接或自行开启的 LAN Mobile Gateway 访问电脑。**Agentless SSH** 则沿用所选桌面节点的 SSH 配置，无需在远端安装 Node。
+- **移动配对**：桌面生成五分钟有效的一次性二维码和六位 PIN。手机保存独立的 Ed25519 / X25519 身份；桌面仅保存手机公钥和会话令牌摘要。局域网网关提供配对 HTTP、PWA 和 `/ws/mobile`（256 帧重放）；控制帧可用 X25519 派生密钥和 ChaCha20-Poly1305 加密。配对 HTTP 和原始 PTY 二进制并非加密信封，跨不可信网络应使用 TLS。
+- **Signed Pocket Approvals**：手机对设备、请求、选项与时间戳签名。只有在桌面授予高风险审批权、签名有效、时差不超过 120 秒且请求未兑换时，才可处理 ACP、浏览器、电脑或 SSH 提示。撤销设备会立即终止其 LAN 连接。
+
 ## 目录
 
 1. [产品定位与核心架构原则](#1-产品定位与核心架构原则)

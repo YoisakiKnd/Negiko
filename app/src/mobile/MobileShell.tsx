@@ -57,6 +57,7 @@ export function MobileShell(props: { w: Workspace }) {
   const selectTab = (tab: MobileTabId) => {
     if (w.mobileTab() !== tab) {
       hapticSelection();
+      w.toasts.update((list) => list.filter((item) => item.tone !== 'success' || item.onAction));
       w.mobileTab.set(tab);
       if (tab === 'inbox') void w.refreshPendingApprovals();
     }

@@ -102,7 +102,7 @@ pub enum Packet {
     Binary(Arc<[u8]>),
 }
 impl Packet {
-    fn control(id: &str, payload: Op) -> Self {
+    pub fn control(id: &str, payload: Op) -> Self {
         Self::Control(Box::new(ControlFrame {
             id: id.into(),
             target_node_id: None,
@@ -120,7 +120,7 @@ impl Packet {
             .into(),
         )
     }
-    fn error(id: &str, error: impl std::fmt::Display) -> Self {
+    pub fn error(id: &str, error: impl std::fmt::Display) -> Self {
         Self::control(
             id,
             Op::Error {
@@ -176,6 +176,7 @@ struct Policy {
 }
 
 struct Core {
+    cloud_workspace: bool,
     mobile: Mutex<mobile_pairing::Mobile>,
     intel: settings_store::Intelligence,
     computers: computer::ComputerSessionManager,
@@ -227,9 +228,58 @@ impl NodeHandle {
         Self::with_clients(config, Arc::new(DenyUnlisted), web)
     }
     fn with_clients(
+        config: NodeConfig,
+        confirm: Arc<dyn LocalConfirmation>,
+        web: WebClient,
+    ) -> Result<Self> {
+        Self::build(config, confirm, web, false)
+    }
+
+    /// A tenant node has no operator credentials, host tools or desktop access.
+    pub fn cloud_workspace(root: std::path::PathBuf) -> Result<Self> {
+        let root = canonical_dir(&root)?;
+        // These paths are shared read-only runtime mounts in the OS sandbox.
+        // Tenant data must never be placed underneath one of them.
+        ensure!(
+            ![
+                "/bin",
+                "/lib",
+                "/lib64",
+                "/usr/bin",
+                "/usr/lib",
+                "/usr/libexec",
+                "/usr/local",
+                "/opt/homebrew",
+                "/System",
+                "/Library/Developer",
+                "/Applications/Xcode.app",
+                "/private/preboot",
+                "/private/etc",
+                "/etc",
+                "/dev",
+                "/proc",
+                "/Library/Keychains",
+                "/usr/share/ca-certificates"
+            ]
+            .iter()
+            .any(|path| root.starts_with(path)),
+            "unsafe cloud storage location"
+        );
+        let config = NodeConfig {
+            node_name: "Cloud Server".into(),
+            security_mode: SecurityMode::FullTrust,
+            allowed_roots: vec![root],
+            acp_agents: Default::default(),
+            ..Default::default()
+        };
+        Self::build(config, Arc::new(DenyUnlisted), WebClient::new(), true)
+    }
+
+    fn build(
         mut config: NodeConfig,
         confirm: Arc<dyn LocalConfirmation>,
         web: WebClient,
+        cloud_workspace: bool,
     ) -> Result<Self> {
         for root in &mut config.allowed_roots {
             *root = canonical_dir(root)?;
@@ -245,6 +295,7 @@ impl NodeHandle {
         };
         let intel = settings_store::Intelligence::new(&config)?;
         let node = Self(Arc::new(Core {
+            cloud_workspace,
             mobile: Mutex::new(mobile_pairing::Mobile::load(&config)?),
             mcp: mcp::Clients::new(intel.vault.clone()),
             intel,
@@ -433,6 +484,7 @@ impl NodeHandle {
         let cfg = &self.0.config;
         let defs = self.0.definitions.lock().unwrap();
         NodeSummary {
+            is_cloud_workspace: self.0.cloud_workspace,
             node_id,
             display_name: cfg.node_name.clone(),
             os_info: std::env::consts::OS.into(),
@@ -510,6 +562,64 @@ impl NodeHandle {
     async fn dispatch(&self, origin: Origin, id: &str, op: Op) -> Result<Packet> {
         self.authorize(origin)?;
         let core = &self.0;
+        if core.cloud_workspace {
+            // Studio's file browser uses the desktop spellings. Route them
+            // through capability-relative reads, not ambient host file APIs.
+            let workspace = || core.config.allowed_roots[0].to_string_lossy().into_owned();
+            let read = match &op {
+                Op::LocalFsTree { path } => Some(Op::LocalWorkspaceTree {
+                    workspace: workspace(),
+                    path: path.clone(),
+                }),
+                Op::LocalFsRead { path, max_bytes } => {
+                    let root = &core.config.allowed_roots[0];
+                    let dir =
+                        cap_std::fs::Dir::open_ambient_dir(root, cap_std::ambient_authority())?;
+                    let limit = max_bytes.unwrap_or(65536).min(1024 * 1024) as usize;
+                    let (content, truncated) =
+                        sandbox::read_limited(&dir, sandbox::relative(root, path)?, limit)?
+                            .context("file not found")?;
+                    return Ok(Packet::control(
+                        id,
+                        Op::LocalFsContent { content, truncated },
+                    ));
+                }
+                _ => None,
+            };
+            if let Some(read) = read {
+                return Ok(Packet::control(id, self.workspace_op(origin, read).await?));
+            }
+            // FullTrust skips interactive prompts, not OS isolation. Never
+            // inherit new desktop RPCs implicitly (SSH credentials, MCP, etc.).
+            ensure!(
+                matches!(
+                    &op,
+                    Op::NodePing { .. }
+                        | Op::LocalMkdir { .. }
+                        | Op::LocalGitClone { .. }
+                        | Op::LocalWorkspaceRead { .. }
+                        | Op::LocalWorkspaceTree { .. }
+                        | Op::LocalWorkspaceRules { .. }
+                        | Op::LocalWorkspaceGit { .. }
+                        | Op::LocalFsDiff { .. }
+                        | Op::LocalFsWrite { .. }
+                        | Op::LocalFsSave { .. }
+                        | Op::LocalFsRename { .. }
+                        | Op::LocalFsDelete { .. }
+                        | Op::LocalExec { .. }
+                        | Op::PtyOpen {
+                            ssh_host_id: None,
+                            ..
+                        }
+                        | Op::PtyResize { .. }
+                        | Op::PtyClose { .. }
+                        | Op::PtySnapshotRequest { .. }
+                        | Op::PtyForegroundQuery { .. }
+                        | Op::MobilePendingApprovals
+                ),
+                "operation unavailable in cloud workspace"
+            );
+        }
         let reply = match op {
             Op::MobileStatus
             | Op::MobileConfigSet { .. }
@@ -672,6 +782,21 @@ impl NodeHandle {
                     Op::PtyOpened { session_id }
                 } else {
                     let cwd = self.cwd(&cwd)?;
+                    if core.cloud_workspace {
+                        let session_id = core
+                            .ptys
+                            .scoped(origin)
+                            .open_confined(
+                                &core.config.allowed_roots[0],
+                                cwd,
+                                program,
+                                args,
+                                (rows, cols),
+                                id.into(),
+                            )
+                            .await?;
+                        return Ok(Packet::control(id, Op::PtyOpened { session_id }));
+                    }
                     if origin == Origin::Hub {
                         self.confirm_program(program.as_deref().unwrap_or("default shell"), &cwd)
                             .await?;

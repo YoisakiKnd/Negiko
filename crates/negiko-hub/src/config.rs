@@ -9,6 +9,10 @@ use std::{
 #[derive(Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct HubConfig {
+    #[serde(default = "default_true")]
+    pub enable_cloud_workspace: bool,
+    #[serde(default)]
+    pub cloud_workspaces_dir: Option<PathBuf>,
     pub bind_addr: SocketAddr,
     pub database_url: String,
     pub static_dir: Option<PathBuf>,
@@ -20,9 +24,15 @@ pub struct HubConfig {
     pub dev_master_key: Option<[u8; 32]>,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 impl Default for HubConfig {
     fn default() -> Self {
         Self {
+            enable_cloud_workspace: true,
+            cloud_workspaces_dir: None,
             bind_addr: ([127, 0, 0, 1], 8787).into(),
             database_url: "sqlite://./negiko_hub.db?mode=rwc".into(),
             static_dir: None,

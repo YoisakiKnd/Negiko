@@ -1061,12 +1061,15 @@ export class Resident {
       answer: (id) => {
         if (this.active !== a || !a.permissions.has(p.request_id)) return;
         this.resolvePermission(a, p.request_id);
-        void this.request({
-          op: 'acp.decide',
-          session_id: this.session,
-          request_id: p.request_id,
-          chosen_option_id: id,
-        }).catch((e) => this.failed(a, e));
+        const decision = this.w.needsMobileSignature()
+          ? this.w.mobileDecision('acp', p.session_id, p.request_id, id, this.spec().node_id)
+          : this.request({
+              op: 'acp.decide',
+              session_id: p.session_id,
+              request_id: p.request_id,
+              chosen_option_id: id,
+            });
+        void decision.catch((e) => this.failed(a, e));
       },
     });
     if (!this.approval()) this.approval.set(a.permissions.get(p.request_id)!);

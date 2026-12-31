@@ -5,6 +5,8 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+negiko-node.workspace = true
+tempfile.workspace = true
 negiko-toksave.workspace = true
 negiko-protocol.workspace = true
 negiko-llm = { path = "../negiko-llm" }
@@ -29,8 +31,6 @@ tower-http = { version = "0.6", features = ["fs"] }
 uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
-negiko-node.workspace = true
 negiko-term.workspace = true
 async-stream.workspace = true
-tempfile = "3"
 tokio-tungstenite = "0.29"

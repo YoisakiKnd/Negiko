@@ -105,6 +105,7 @@ async fn hello(socket: &mut WebSocket, nid: &str) -> Result<(String, NodeSummary
     Ok((
         f.id,
         NodeSummary {
+            is_cloud_workspace: false,
             node_id,
             display_name,
             os_info,
@@ -155,6 +156,7 @@ async fn attach(
         relay.attach(peer.clone(), summary);
         relay.presence(&app.db, &peer.uid).await?;
     } else {
+        crate::cloud::ensure(app, &peer.uid).await?;
         let mut relay = app.relay.lock().await;
         auth::authenticate(app, hash.clone()).await?;
         let nodes = relay.summaries(&app.db, &peer.uid).await?;

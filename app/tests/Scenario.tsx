@@ -9,6 +9,7 @@ import type { Dial } from '../src/Transport';
 import { uuid } from '../src/types';
 
 import { Protocol, TerminalBuffer } from 'negiko-native';
+import { verifyApproval } from '../src/mobile/mobileCrypto';
 const bytes = (s: string) => new TextEncoder().encode(s);
 type Wire = string | Uint8Array;
 const dial: Dial = async (url) => {
@@ -239,7 +240,7 @@ const dial: Dial = async (url) => {
       session_id: agent,
       request_id: 'req-mobile-deploy-1',
       title: 'Run production migration',
-      detail: '--- a/schema.sql\n+++ b/schema.sql\n@@ -1,2 +1,3 @@\n CREATE TABLE nodes (id TEXT);\n+ALTER TABLE nodes ADD COLUMN mobile_key TEXT;\n',
+      detail: '--- a/schema.sql\n+++ b/schema.sql\n@@ -1 +1,2 @@\n CREATE TABLE nodes (id TEXT);\n+ALTER TABLE nodes ADD COLUMN mobile_key TEXT;\n',
       options: [
         { id: 'once', label: 'Allow once', kind: 'allow_once' },
         { id: 'deny', label: 'Deny', kind: 'deny' },
@@ -256,6 +257,10 @@ const dial: Dial = async (url) => {
     node_x25519_pubkey_b64: 'NODEX25519PUBKEYB64BBBBBBBBBBBBBBBBBBBBBBBB=',
     devices: mobileDevices.map((d) => ({ ...d })),
   });
+  const computerReport = {
+    text: '', delta: false, completed_steps: 0,
+    raw_ax_tokens: 0, emitted_tokens: 0, ax_coverage_score: 1,
+  };
   const mockPngBase64 =
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
   const queue: Wire[] = [];
@@ -422,7 +427,7 @@ const dial: Dial = async (url) => {
             return reply({ op: 'mobile.pair_ticket', ...activeMobileTicket });
           }
           case 'mobile.pair_claim': {
-            if (!p.pin || String(p.pin) !== activeMobileTicket.pin) {
+            if (p.ticket_id !== activeMobileTicket.ticket_id || String(p.pin) !== activeMobileTicket.pin) {
               throw Error('Invalid pairing PIN');
             }
             const deviceId = `${String(p.platform || 'mobile')}-${mobileDevices.length + 1}`;
@@ -466,8 +471,9 @@ const dial: Dial = async (url) => {
               items: mobilePendingApprovals.map((item) => ({ ...item })),
             });
           case 'mobile.decide': {
-            if (!p.signature_b64 || !p.request_id) {
-              throw Error('Missing signed mobile decision');
+            const device = mobileDevices.find((d) => d.device_id === p.device_id);
+            if (!device?.can_approve_high_risk || !verifyApproval(device.ed25519_pubkey_b64, p, p.signature_b64)) {
+              throw Error('Invalid signed mobile decision');
             }
             mobilePendingApprovals = mobilePendingApprovals.filter(
               (item) => item.request_id !== p.request_id,
@@ -628,12 +634,7 @@ const dial: Dial = async (url) => {
               op: 'computer.output',
               session_id: null,
               output: {
-                text: '',
-                delta: false,
-                completed_steps: 0,
-                raw_ax_tokens: 0,
-                emitted_tokens: 0,
-                ax_coverage_score: 1,
+                ...computerReport,
                 apps: [
                   {
                     pid: 4242,
@@ -647,6 +648,13 @@ const dial: Dial = async (url) => {
                 ],
               },
             });
+          case 'computer.snapshot':
+            return reply({ op: 'computer.output', session_id: computerSid, output: computerReport });
+          case 'computer.screenshot':
+            if (p.session_id !== computerSid) throw Error('Unexpected screenshot session');
+            return reply({ op: 'computer.output', session_id: computerSid, output: { ...computerReport, png_base64: mockPngBase64 } });
+          case 'computer.close':
+            return reply({ op: 'computer.output', session_id: null, output: computerReport });
           case 'computer.capture_window_quick':
             return reply({
               op: 'computer.window_captured',
@@ -1142,9 +1150,6 @@ const dial: Dial = async (url) => {
           case 'local.fs_delete':
             files.delete(p.path);
             return reply({ op: 'ack' });
-          case 'local.fs_mkdir':
-            if (p.path) folders.set(String(p.path), []);
-            return reply({ op: 'ack' });
           case 'local.git_clone': {
             const rawUrl = String(p.url || '').trim();
             if (!rawUrl) throw Error('Missing repository URL');
@@ -1155,7 +1160,7 @@ const dial: Dial = async (url) => {
                 .pop()
                 ?.replace(/\.git$/i, '') || 'cloned-repo';
             const dir = String(p.directory_name || fallbackDir).replace(/[^a-zA-Z0-9._-]/g, '-');
-            const clonedPath = '/work/' + dir;
+            const clonedPath = (p.target_parent || '/work') + '/' + dir;
             folders.set(clonedPath, []);
             return reply({ op: 'local.git_cloned', path: clonedPath });
           }
@@ -1719,12 +1724,12 @@ const dial: Dial = async (url) => {
             online: true,
             is_cloud_workspace: true,
             security_mode: 'full_trust',
-            agents: ['claude', 'codex', 'pi', 'agy'],
+            agents: host.params.cloudOnly ? [] : ['claude', 'codex', 'pi', 'agy'],
             allowed_roots: ['/work'],
             recipes: ['lint', 'watch'],
           });
         }
-        if (localMode || host.params.withCloudServer !== true || host.params.localScenario !== true) {
+        if (localMode || (!host.params.cloudOnly && (host.params.withCloudServer !== true || host.params.localScenario !== true))) {
           nodes.push({
             node_id: nodeId,
             display_name: 'Build Mac',

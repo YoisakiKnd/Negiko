@@ -1,5 +1,6 @@
 import { Overlay, platform, Scroll, signal, Text, View } from 'nsh';
 import { colors } from '../theme';
+import { hubOrigin } from '../Transport';
 import { t } from '../i18n';
 import type { MobilePairClaimed } from '../types';
 import type { Workspace } from '../workspace';
@@ -50,7 +51,7 @@ export function MobilePairingSheet(props: { w: Workspace; close: () => void }) {
         if (!effectiveLan) effectiveLan = parsed.lan_url;
       }
     }
-    if (!effectivePin) {
+    if (!effectiveTicket || !/^[0-9]{6}$/.test(effectivePin)) {
       error.set(t('mobile.pairNeedPin'));
       return;
     }
@@ -59,35 +60,34 @@ export function MobilePairingSheet(props: { w: Workspace; close: () => void }) {
       try {
         const identity = await loadOrCreateIdentity();
         const body = {
-          ticket_id: effectiveTicket || 'ticket-pin',
+          ticket_id: effectiveTicket,
           pin: effectivePin,
           device_name: deviceName().trim() || defaultDeviceName(),
-          platform: platform.os || 'mobile',
+          platform: platform.os === 'ios' || platform.os === 'android' ? platform.os : 'web',
           ed25519_pubkey_b64: identity.ed25519_pubkey_b64,
           x25519_pubkey_b64: identity.x25519_pubkey_b64,
         };
         let claimed: MobilePairClaimed | null = null;
-        if (effectiveLan && /^https?:\/\//i.test(effectiveLan)) {
-          try {
-            const endpoint = effectiveLan.replace(/\/+$/, '') + '/api/v1/mobile/claim';
-            const res = await fetch(endpoint, {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify(body),
-            });
-            if (res.ok) {
-              claimed = (await res.json()) as MobilePairClaimed;
-            }
-          } catch {
-            /* fall back to WS RPC when claiming over an existing self-hosted/local session */
-          }
-        }
-        if (!claimed) {
+        if (effectiveLan) {
+          effectiveLan = hubOrigin(effectiveLan);
+          const res = await fetch(effectiveLan + '/api/v1/mobile/claim', {
+            method: 'POST', redirect: 'error',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(body),
+          });
+          if (!res.ok) throw Error('Pairing rejected: HTTP ' + res.status);
+          claimed = (await res.json()) as MobilePairClaimed;
+        } else {
           const reply = await w.requestMobileNode({ op: 'mobile.pair_claim', ...body });
           if (reply.op !== 'mobile.pair_claimed') {
             throw Error('Unexpected mobile pair response');
           }
           claimed = reply;
+        }
+        const expected = parsePairingUri(uri());
+        if ((expected?.node_ed25519_pubkey_b64 && expected.node_ed25519_pubkey_b64 !== claimed.node_ed25519_pubkey_b64) ||
+            (expected?.node_x25519_pubkey_b64 && expected.node_x25519_pubkey_b64 !== claimed.node_x25519_pubkey_b64)) {
+          throw Error('Pairing identity does not match QR code');
         }
         await w.savePairedMobileCred({
           device_id: claimed.device_id,

@@ -3,6 +3,7 @@
 mod auth;
 mod bots;
 mod bridge_hub;
+mod cloud;
 pub mod config;
 mod crypto;
 mod db;
@@ -29,6 +30,7 @@ use tower_http::services::{ServeDir, ServeFile};
 
 type App = Arc<Hub>;
 struct Hub {
+    cloud: Option<cloud::Storage>,
     db: sqlx::SqlitePool,
     vault: crypto::Vault,
     llm: negiko_llm::LlmClient,
@@ -66,6 +68,7 @@ impl Drop for ShutdownHandle {
 pub async fn start_hub_server(config: HubConfig) -> Result<(SocketAddr, ShutdownHandle)> {
     let stop = CancellationToken::new();
     let app = Arc::new(Hub {
+        cloud: cloud::Storage::new(&config)?,
         vault: crypto::Vault::new(config.dev_master_key)?,
         bridge_url: config.bridge_url()?,
         db: db::connect(&config.database_url).await?,

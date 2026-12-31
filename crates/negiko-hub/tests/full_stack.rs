@@ -39,7 +39,8 @@ async fn presence(ws: &mut Socket, node: &str, online: bool) {
     let Op::NodePresence { nodes } = frame.payload else {
         panic!("{frame:?}")
     };
-    assert_eq!(nodes.len(), 1);
+    assert_eq!(nodes.len(), 2);
+    assert!(nodes[1].is_cloud_workspace && nodes[1].online);
     assert_eq!(nodes[0].node_id, node);
     assert_eq!(nodes[0].online, online);
 }

@@ -316,7 +316,7 @@ export function Shell(props: { w: Workspace }) {
         <View
           style={{
             position: 'absolute',
-            bottom: 16,
+            bottom: isMobile() ? 88 : 16,
             right: 14,
             width: 310,
           }}

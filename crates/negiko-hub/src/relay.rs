@@ -119,6 +119,8 @@ pub struct Relay {
     replay: HashMap<String, Replay>,
     clients: HashMap<Uuid, (Peer, String)>,
     nodes: HashMap<String, Node>,
+    // Embedded nodes share a public ID but never a routing key or channel.
+    clouds: HashMap<String, Node>,
     routes: HashMap<Uuid, Route>,
 }
 
@@ -130,6 +132,19 @@ struct MobileRoute {
 }
 
 impl Relay {
+    pub fn has_cloud(&self, uid: &str) -> bool {
+        self.clouds.contains_key(uid)
+    }
+    pub fn attach_cloud(&mut self, peer: Peer, summary: NodeSummary) {
+        self.clouds.insert(peer.uid.clone(), Node { peer, summary });
+    }
+    fn endpoint(&self, uid: &str, nid: &str) -> Option<&Node> {
+        if nid == crate::cloud::ID {
+            self.clouds.get(uid)
+        } else {
+            self.nodes.get(nid)
+        }
+    }
     pub fn attach_client(&mut self, peer: Peer, hash: String, resume: Option<u64>) {
         // Called under the relay lock after re-authentication. There is no gap
         // between the replay watermark and registration for live delivery.
@@ -225,6 +240,7 @@ impl Relay {
                     return node.summary.clone();
                 }
                 NodeSummary {
+                    is_cloud_workspace: false,
                     node_id,
                     display_name,
                     os_info,
@@ -235,6 +251,7 @@ impl Relay {
                     allowed_roots: vec![],
                 }
             })
+            .chain(self.clouds.get(uid).map(|node| node.summary.clone()))
             .collect())
     }
 
@@ -261,7 +278,7 @@ impl Relay {
         }
         // Check the authenticated endpoint first, even for unsupported ops.
         if let Some(nid) = &f.target_node_id {
-            match self.nodes.get(nid) {
+            match self.endpoint(&peer.uid, nid) {
                 Some(node) if node.peer.uid != peer.uid => {
                     peer.error(&f.id, "forbidden_node");
                     return Ok(());
@@ -393,6 +410,7 @@ impl Relay {
             | LocalGitStatus { .. }
             | LocalGitDiff { .. }
             | LocalGitInit { .. }
+            | LocalGitClone { .. }
             | LocalGitDiscard { .. }
             | LocalGitSync { .. }
             | LocalGitLog { .. }
@@ -419,7 +437,11 @@ impl Relay {
         } else {
             return peer.error(id, "missing_node");
         };
-        if let Some(node) = self.nodes.get(nid).filter(|n| n.peer.uid == peer.uid) {
+        if let Some(node) = self
+            .endpoint(&peer.uid, nid)
+            .filter(|n| n.peer.uid == peer.uid)
+            .map(|n| n.peer.clone())
+        {
             let mut private;
             let f = if matches!(
                 f.payload,
@@ -439,7 +461,7 @@ impl Relay {
                     private.id.clone(),
                     MobileRoute {
                         client: peer.id,
-                        node: node.peer.id,
+                        node: node.id,
                         original_id: id.clone(),
                         started: std::time::Instant::now(),
                     },
@@ -448,11 +470,19 @@ impl Relay {
             } else {
                 f
             };
-            node.peer.send(Message::Text(
+            let message = Message::Text(
                 serde_json::to_string(f)
                     .expect("typed control frame")
                     .into(),
-            ));
+            );
+            if nid == crate::cloud::ID {
+                if node.tx.try_send(message).is_err() {
+                    self.mobile.remove(&f.id);
+                    peer.error(id, "workspace_busy");
+                }
+            } else {
+                node.send(message);
+            }
         } else {
             peer.error(id, "node_offline");
         }
@@ -466,10 +496,15 @@ impl Relay {
                 .get(&binary.session_id)
                 .filter(|r| r.owner == peer.uid && r.kind == Kind::Pty)
             && let Some(node) = self
-                .nodes
-                .get(&route.node)
+                .endpoint(&peer.uid, &route.node)
                 .filter(|n| n.peer.uid == peer.uid)
         {
+            if route.node == crate::cloud::ID {
+                if node.peer.tx.try_send(Message::Binary(bytes)).is_err() {
+                    peer.error("", "workspace_busy");
+                }
+                return;
+            }
             return node.peer.send(Message::Binary(bytes));
         }
         peer.error("", "forbidden_session");
@@ -594,6 +629,7 @@ impl Relay {
             | LocalFsEntries { .. }
             | LocalFsContent { .. }
             | LocalGitState { .. }
+            | LocalGitCloned { .. }
             | LocalGitDiffPreview { .. }
             | LocalGitCommits { .. }
             | LocalGitStashes { .. }
@@ -679,6 +715,7 @@ mod replay_tests {
         relay.attach(
             node.clone(),
             NodeSummary {
+                is_cloud_workspace: false,
                 node_id: "n".into(),
                 display_name: "test".into(),
                 os_info: String::new(),

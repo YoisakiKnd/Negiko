@@ -36,6 +36,7 @@ pub(super) fn background_request(origin: Origin, op: &Op) -> bool {
         || matches!(
             op,
             Op::LocalExec { .. }
+                | Op::LocalGitClone { .. }
                 | Op::MobileDecide { .. }
                 | Op::MobilePendingApprovals
                 | Op::AiAssist { .. }

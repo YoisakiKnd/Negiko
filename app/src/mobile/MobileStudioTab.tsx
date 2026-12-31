@@ -89,13 +89,15 @@ function MobileNewSessionSheet(props: {
           <Text style={{ fontSize: 12, color: colors().danger }}>{error()}</Text>
         </If>
 
-        <Segments
-          items={['pty', 'acp']}
-          labels={{ pty: t('mobile.sessionPty'), acp: t('mobile.sessionAcp') }}
-          testIDs={{ pty: 'mobile-launch-kind-pty', acp: 'mobile-launch-kind-acp' }}
-          value={kind()}
-          set={(v) => kind.set(v as 'acp' | 'pty')}
-        />
+        <If when={node()?.agents.length}>
+          <Segments
+            items={['pty', 'acp']}
+            labels={{ pty: t('mobile.sessionPty'), acp: t('mobile.sessionAcp') }}
+            testIDs={{ pty: 'mobile-launch-kind-pty', acp: 'mobile-launch-kind-acp' }}
+            value={kind()}
+            set={(v) => kind.set(v as 'acp' | 'pty')}
+          />
+        </If>
 
         <If when={w.nodes.length > 0}>
           <View style={{ gap: 6 }}>
@@ -116,6 +118,7 @@ function MobileNewSessionSheet(props: {
                         nodeId.set(n().node_id);
                         w.mobileTargetNodeId.set(n().node_id);
                         if (n().agents[0]) agent.set(n().agents[0]);
+                        else kind.set('pty');
                         if (n().allowed_roots[0]) cwd.set(n().allowed_roots[0]);
                       }}
                     />

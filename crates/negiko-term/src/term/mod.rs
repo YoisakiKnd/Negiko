@@ -32,6 +32,7 @@ pub use width::{char_width, clip, clip_tail, display_width};
 
 use crate::hash::FnvHashMap;
 use crate::vt::{Params, Perform};
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::OnceLock;
 
 /// 防止异常窗口尺寸或极小字体构造无限大的主/备用网格，同时适配 ConPTY 的 i16 坐标。

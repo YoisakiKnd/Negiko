@@ -1,7 +1,7 @@
 import { Resident, newBot, type BotSpec, type RecordBot } from './resident';
 import { inside } from './sessions';
 import { Studio } from './studio';
-import { signal, Storage, UrlScheme, host } from 'nsh';
+import { signal, Storage, UrlScheme, host, platform } from 'nsh';
 import * as Native from 'negiko-native';
 import { Hub, Transport, hubOrigin, type Dial } from './Transport';
 import {
@@ -25,8 +25,12 @@ import {
   type WorkspaceNotice,
 } from './types';
 import {
+  decryptEnvelope,
+  encryptEnvelope,
+  loadOrCreateIdentity,
   loadPairedCredential,
   savePairedCredential,
+  signApproval,
   type PairedMacCredential,
 } from './mobile/mobileCrypto';
 
@@ -309,6 +313,24 @@ export class Workspace {
     }
     return this.requestNode(payload);
   }
+  needsMobileSignature() {
+    return !Native.Protocol.isNativeHost() &&
+      (platform.os === 'android' || platform.os === 'ios' || !!this.pairedMobileCred());
+  }
+  async mobileDecision(kind: string, session_id: string, request_id: string, choice: string, node?: string) {
+    const device_id = this.pairedMobileCred()?.device_id;
+    if (!device_id) throw Error('Pair this device before approving requests');
+    const { ed25519_secret_b64 } = await loadOrCreateIdentity();
+    const decision = { device_id, kind, session_id, request_id, choice, timestamp_ms: Date.now() };
+    const payload = {
+      op: 'mobile.decide', ...decision,
+      signature_b64: signApproval(ed25519_secret_b64, decision),
+    };
+    const reply = await (node ? this.studio.request(node, payload) : this.requestMobileNode(payload));
+    if (reply.op !== 'ack') throw Error('Unexpected decision response');
+    this.mobileApprovals.update((list) => list.filter((x) => x.request_id !== request_id));
+    if (this.sshAuthPrompt()?.prompt_id === request_id) this.sshAuthPrompt.set(null);
+  }
   async refreshMobileState() {
     if (this.closed) return;
     try {
@@ -331,13 +353,27 @@ export class Workspace {
       /* Optional in older nodes */
     }
   }
-  async savePairedMobileCred(cred: PairedMacCredential | null) {
+  private async attachPairedMobile(cred: PairedMacCredential | null) {
     this.pairedMobileCred.set(cred);
-    try {
-      await savePairedCredential(cred);
-    } catch {
-      /* ignore storage errors */
-    }
+    // On mobile/web the Local link is otherwise unused. Keep the Hub link
+    // independent, and never displace a real embedded desktop Node.
+    if (this.host || Native.Protocol.isNativeHost()) return;
+    this.local.close();
+    if (!cred?.lan_url) return;
+    const origin = hubOrigin(cred.lan_url);
+    const { x25519_secret_b64: secret } = await loadOrCreateIdentity();
+    if (this.closed || this.pairedMobileCred() !== cred) return;
+    const peer = cred.node_x25519_pubkey_b64;
+    const url = origin.replace(/^http/, 'ws') + '/ws/mobile?token=' + encodeURIComponent(cred.session_token);
+    this.local.open(url, {
+      seal: (text) => encryptEnvelope(peer, secret, text, cred.device_id),
+      open: (text) => decryptEnvelope(peer, secret, text, cred.device_id),
+    });
+  }
+  async savePairedMobileCred(cred: PairedMacCredential | null) {
+    await savePairedCredential(cred);
+    await this.attachPairedMobile(cred);
+    if (cred?.lan_url && !this.host) this.mobileTargetNodeId.set('local');
   }
   openMobileComposerWithAttachment(name: string, block: Block, promptPrefix?: string) {
     const bot = this.selected() ?? this.bots()[0] ?? null;
@@ -593,7 +629,7 @@ export class Workspace {
       if (kbRaw) this.keybindings.set(JSON.parse(kbRaw));
       if (pinsRaw) this.pinnedBotIds.set(JSON.parse(pinsRaw));
       if (settingsRaw) this.mergeV7Settings(JSON.parse(settingsRaw));
-      if (pairedCred) this.pairedMobileCred.set(pairedCred);
+      if (pairedCred) await this.attachPairedMobile(pairedCred);
     } catch {
       /* ignore storage restore errors */
     }
@@ -690,6 +726,12 @@ export class Workspace {
   replySshAuth(secret: string | null) {
     const prompt = this.sshAuthPrompt();
     if (!prompt) return;
+    if (this.needsMobileSignature()) {
+      const node = prompt.mode === 'Local' ? 'local' : prompt.target_node_id ?? undefined;
+      void this.mobileDecision('ssh_auth', prompt.prompt_id, prompt.prompt_id, secret ?? '__cancel__', node)
+        .catch((e) => this.fail(e));
+      return;
+    }
     this.sshAuthPrompt.set(null);
     const link = prompt.mode === 'Local' ? this.local : this.cloud;
     const target = prompt.mode === 'Local' ? null : (prompt.target_node_id ?? null);
@@ -983,9 +1025,6 @@ export class Workspace {
         void this.loadV7Settings();
         void this.refreshPendingApprovals();
         void this.refreshMobileState();
-        for (const n of p.nodes) {
-          if (n.online) void this.studio.refreshSshHosts(n.node_id);
-        }
         if (mode === this.mode()) void this.refreshBotRooms();
       }
     }

@@ -58,6 +58,8 @@ pub enum SecurityMode {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NodeSummary {
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub is_cloud_workspace: bool,
     pub node_id: String,
     pub display_name: String,
     pub os_info: String,
@@ -914,6 +916,16 @@ pub enum ControlOp {
         unified_diff: String,
         truncated: bool,
     },
+    #[serde(rename = "local.git_clone")]
+    LocalGitClone {
+        url: String,
+        #[serde(default)]
+        directory_name: Option<String>,
+        #[serde(default)]
+        target_parent: Option<String>,
+    },
+    #[serde(rename = "local.git_cloned")]
+    LocalGitCloned { path: String },
     #[serde(rename = "local.git_init")]
     LocalGitInit { cwd: String },
     #[serde(rename = "local.git_discard")]
@@ -1014,7 +1026,7 @@ pub enum ControlOp {
         line: Option<u32>,
         column: Option<u32>,
     },
-    #[serde(rename = "local.mkdir")]
+    #[serde(rename = "local.mkdir", alias = "local.fs_mkdir")]
     LocalMkdir { path: String },
     #[serde(rename = "local.workspace_tree")]
     LocalWorkspaceTree { workspace: String, path: String },

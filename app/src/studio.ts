@@ -2032,12 +2032,15 @@ export class Studio {
         list.map((r) => (r.request_id === request.request_id ? { ...r, sending } : r)),
       );
     update(true);
-    void this.request(p.node, {
-      op: 'acp.decide',
-      session_id: p.sessionId,
-      request_id: request.request_id,
-      chosen_option_id: option,
-    }).catch((e) => {
+    const decision = this.w.needsMobileSignature()
+      ? this.w.mobileDecision('acp', p.sessionId, request.request_id, option, p.node)
+      : this.request(p.node, {
+          op: 'acp.decide',
+          session_id: p.sessionId,
+          request_id: request.request_id,
+          chosen_option_id: option,
+        });
+    void decision.catch((e) => {
       update(false);
       this.fail(e);
     });

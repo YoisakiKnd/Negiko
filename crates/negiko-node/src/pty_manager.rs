@@ -225,6 +225,87 @@ impl PtyManager {
         id: String,
         recipe: Option<Uuid>,
     ) -> Result<Uuid> {
+        self.spawn(
+            move || {
+                let mut cmd = if let Some(program) = program {
+                    let mut cmd = CommandBuilder::new(program);
+                    cmd.args(args);
+                    cmd
+                } else {
+                    ensure!(args.is_empty(), "shell arguments require a program");
+                    build_default_interactive_shell()
+                };
+                if let Some(cwd) = cwd {
+                    cmd.cwd(cwd);
+                }
+                configure_pty_env(&mut cmd);
+                Ok(cmd)
+            },
+            size,
+            id,
+            recipe,
+        )
+        .await
+    }
+
+    pub async fn open_confined(
+        &self,
+        root: &std::path::Path,
+        cwd: PathBuf,
+        program: Option<String>,
+        args: Vec<String>,
+        size: (u16, u16),
+        id: String,
+    ) -> Result<Uuid> {
+        let root = root.to_owned();
+        ensure!(
+            self.pool.lock().unwrap().len() < 16,
+            "cloud terminal limit reached"
+        );
+        self.spawn(
+            move || {
+                let program = program
+                    .as_deref()
+                    .filter(|p| !p.is_empty())
+                    .unwrap_or("/bin/sh");
+                ensure!(!program.starts_with('-'), "invalid terminal program");
+                let launcher = crate::sandbox::confined(&root, crate::sandbox::Process::Terminal)?;
+                let launcher = launcher.as_std();
+                let mut cmd = CommandBuilder::new(launcher.get_program());
+                cmd.args(launcher.get_args());
+                // Resolve the requested subdirectory *after* confinement, including
+                // in bwrap's private mount namespace. Never interpolate arguments.
+                cmd.args([
+                    "/bin/sh",
+                    "-c",
+                    r#"cd "$1" || exit 1; shift; exec "$@""#,
+                    "negiko",
+                ]);
+                cmd.arg(cwd);
+                cmd.arg(program);
+                cmd.args(args);
+                cmd.cwd(&root);
+                cmd.env_clear();
+                cmd.env("SHELL", "/bin/sh");
+                cmd.env("HOME", &root);
+                cmd.env("TMPDIR", &root);
+                cmd.env("PATH", "/usr/bin:/bin");
+                cmd.env("TERM", "xterm-256color");
+                Ok(cmd)
+            },
+            size,
+            id,
+            None,
+        )
+        .await
+    }
+    async fn spawn(
+        &self,
+        build: impl FnOnce() -> Result<CommandBuilder> + Send + 'static,
+        size: (u16, u16),
+        id: String,
+        recipe: Option<Uuid>,
+    ) -> Result<Uuid> {
         let pool = self.pool.clone();
         let bus = self.bus.clone();
         tokio::task::spawn_blocking(move || {
@@ -237,18 +318,7 @@ impl PtyManager {
             })?;
             let mut reader = pair.master.try_clone_reader()?;
             let mut writer = pair.master.take_writer()?;
-            let mut cmd = if let Some(program) = program {
-                let mut cmd = CommandBuilder::new(program);
-                cmd.args(args);
-                cmd
-            } else {
-                ensure!(args.is_empty(), "shell arguments require a program");
-                build_default_interactive_shell()
-            };
-            if let Some(cwd) = cwd {
-                cmd.cwd(cwd);
-            }
-            configure_pty_env(&mut cmd);
+            let cmd = build()?;
             let mut child = pair.slave.spawn_command(cmd)?;
             let shell_pid = child.process_id();
             drop(pair.slave);

@@ -18,6 +18,174 @@ use tokio::process::Command;
 const MAX_DIFF_BYTES: usize = 512 * 1024;
 const GIT_SYNC_TIMEOUT: Duration = Duration::from_secs(25);
 
+fn repository_name(url: &str) -> Result<String> {
+    ensure!(
+        url.len() <= 4096
+            && !url
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control() || c == char::from(92)),
+        "invalid repository URL"
+    );
+    let path = if let Some(scp) = url.strip_prefix("git@") {
+        let (host, path) = scp.split_once(':').context("expected git@host:path")?;
+        ensure!(
+            !host.is_empty()
+                && !host.starts_with('-')
+                && host
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b)),
+            "invalid Git host"
+        );
+        path.to_owned()
+    } else {
+        ensure!(
+            ["https://", "http://", "ssh://"]
+                .iter()
+                .any(|prefix| url.starts_with(prefix)),
+            "unsupported Git transport"
+        );
+        let parsed = reqwest::Url::parse(url)?;
+        ensure!(
+            parsed.host_str().is_some_and(|h| !h.starts_with('-'))
+                && parsed.password().is_none()
+                && parsed.query().is_none()
+                && parsed.fragment().is_none(),
+            "invalid repository URL"
+        );
+        ensure!(
+            parsed.username().is_empty()
+                || (parsed.scheme() == "ssh"
+                    && !parsed.username().starts_with('-')
+                    && parsed
+                        .username()
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))),
+            "invalid Git username"
+        );
+        if parsed.scheme() == "ssh" {
+            ensure!(!url.contains('%'), "invalid SSH URL");
+        }
+        parsed.path().to_owned()
+    };
+    let path = path.trim_matches('/');
+    ensure!(
+        !path.is_empty()
+            && !path.starts_with('-')
+            && !path.split('/').any(|p| matches!(p, ".." | ".")),
+        "invalid repository path"
+    );
+    let name = path.rsplit('/').next().unwrap();
+    Ok(name
+        .strip_suffix(".git")
+        .unwrap_or(name)
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || "._-".contains(c) {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect())
+}
+
+impl NodeHandle {
+    pub(super) async fn git_clone(
+        &self,
+        origin: Origin,
+        url: String,
+        directory: Option<String>,
+        parent: Option<String>,
+    ) -> Result<Op> {
+        let fallback = repository_name(&url)?;
+        let name = directory.unwrap_or(fallback);
+        ensure!(
+            !matches!(name.as_str(), "" | "." | ".." | ".git")
+                && name.len() <= 255
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)),
+            "invalid clone directory"
+        );
+        let roots = &self.0.config.allowed_roots;
+        let first = roots.first().context("no allowed roots")?;
+        let parent = first.join(parent.as_deref().unwrap_or(""));
+        let root = roots
+            .iter()
+            .filter(|r| parent.starts_with(r))
+            .max_by_key(|r| r.components().count())
+            .context("outside allowed roots")?;
+        let relative = sandbox::relative(root, parent.to_str().context("invalid parent")?)?;
+        let base = Dir::open_ambient_dir(root, ambient_authority())?;
+        sandbox::check_path(&base, relative)?;
+        let folder = base.open_dir(relative)?;
+        let dest = parent.join(&name);
+        if origin == Origin::Hub {
+            self.confirm_program("git clone", &dest).await?;
+            self.authorize(origin)?;
+        }
+        // Reserve a new directory (including against dangling symlinks). Do
+        // not load hub credentials, URL rewrites, templates or shell hooks.
+        folder.create_dir(&name)?;
+        let mut cmd = if self.0.cloud_workspace {
+            let mut cmd = sandbox::confined(root, sandbox::Process::Clone)?;
+            #[cfg(target_os = "macos")]
+            let git = [
+                "/Library/Developer/CommandLineTools/usr/bin/git",
+                "/Applications/Xcode.app/Contents/Developer/usr/bin/git",
+                "/usr/bin/git",
+            ]
+            .into_iter()
+            .find(|p| Path::new(p).exists())
+            .context("Git unavailable")?;
+            #[cfg(not(target_os = "macos"))]
+            let git = "/usr/bin/git";
+            cmd.arg(git)
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("HOME", "/var/empty")
+                .env("TMPDIR", root)
+                .env(
+                    "GIT_SSH_COMMAND",
+                    "/usr/bin/ssh -F /dev/null -oBatchMode=yes -oStrictHostKeyChecking=yes",
+                );
+            cmd
+        } else {
+            Command::new("git")
+        };
+        cmd.current_dir(root)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_ALLOW_PROTOCOL", "http:https:ssh")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .args([
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "http.followRedirects=false",
+                "clone",
+                "--",
+                &url,
+            ])
+            .arg(&dest)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        let status = tokio::time::timeout(Duration::from_secs(120), cmd.status()).await;
+        if !matches!(&status,Ok(Ok(s)) if s.success()) {
+            let _ = folder.remove_dir(&name);
+            status.context("git clone timed out")??;
+            bail!("git clone failed");
+        }
+        sandbox::check_path(&folder, Path::new(&name))?;
+        let path = self.checked(&dest)?;
+        Ok(Op::LocalGitCloned {
+            path: path.to_string_lossy().into_owned(),
+        })
+    }
+}
+
 pub(crate) async fn git(cwd: &Path, args: &[&str]) -> Result<Vec<u8>> {
     let out = Command::new("git")
         .current_dir(cwd)

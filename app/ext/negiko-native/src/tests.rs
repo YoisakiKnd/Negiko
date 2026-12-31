@@ -4,6 +4,48 @@ use nsh_core::prelude::Instance;
 use serde_json::{Value, json};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
+#[test]
+fn mobile_controls_interoperate_with_the_node_gateway() {
+    use super::mobile_crypto::MobileCrypto;
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use negiko_node::mobile_pairing::{
+        MobileEnvelope, decrypt_mobile_frame, encrypt_mobile_frame, mobile_shared_key,
+    };
+    use x25519_dalek::{PublicKey, StaticSecret};
+
+    let phone: Value =
+        serde_json::from_str(&MobileCrypto::generate_mobile_identity().unwrap()).unwrap();
+    let secret = phone["x25519_secret_b64"].as_str().unwrap();
+    let desktop = StaticSecret::from([17; 32]);
+    let public = STANDARD.encode(PublicKey::from(&desktop).as_bytes());
+    let key = mobile_shared_key(&desktop, phone["x25519_pubkey_b64"].as_str().unwrap()).unwrap();
+    let frame =
+        Protocol::encode_control("ping".into(), None, r#"{"op":"node.list"}"#.into()).unwrap();
+    let sealed =
+        MobileCrypto::encrypt_mobile_envelope(secret.into(), public.clone(), frame.clone())
+            .unwrap();
+    let mut data: Value = serde_json::from_str(&sealed).unwrap();
+    data["device_id"] = json!("phone");
+    data["e2ee"] = json!(true);
+    let envelope: MobileEnvelope = serde_json::from_value(data).unwrap();
+    assert_eq!(
+        decrypt_mobile_frame(&key, "phone", &envelope).unwrap(),
+        frame.as_bytes()
+    );
+
+    let reply = json!({"id":"ping", "seq":1, "payload":{"op":"node.presence", "nodes":[]}});
+    let response = encrypt_mobile_frame(&key, "phone", reply.to_string().as_bytes()).unwrap();
+    let plain = MobileCrypto::decrypt_mobile_envelope(
+        secret.into(),
+        public,
+        response.nonce_b64,
+        response.ciphertext_b64,
+    )
+    .unwrap();
+    let decoded: Value = serde_json::from_str(&Protocol::decode_control(plain).unwrap()).unwrap();
+    assert_eq!(decoded["payload"], reply["payload"]);
+}
+
 // Check the production manifest against NSH's own access rules, even on a
 // test host that doesn't need an OS window or a system clipboard.
 #[test]

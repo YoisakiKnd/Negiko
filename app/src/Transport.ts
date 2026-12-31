@@ -5,6 +5,7 @@ import { uuid, type Frame, type Mode, type NodeInfo } from './types';
 
 type Socket = Pick<WebSocketConnection, 'write' | 'read' | 'close'>;
 export type Dial = (url: string) => Promise<Socket>;
+type ControlCodec = { seal(text: string): string; open(text: string): string };
 export type BinaryPacket = { kind: number; session_id: string; payload: Uint8Array };
 
 export function hubOrigin(input: string) {
@@ -69,6 +70,8 @@ export class Transport {
   readonly status = signal<'Offline' | 'Connecting' | 'Online'>('Offline');
   readonly nodes = signal<NodeInfo[]>([]);
   private socket?: Socket;
+  private codec?: ControlCodec;
+  private writes = { tail: Promise.resolve(), pending: 0 };
   private epoch = 0;
   private retry?: number;
   private listeners = new Set<(frame: BinaryPacket) => void>();
@@ -83,6 +86,7 @@ export class Transport {
     return () => this.listeners.delete(fn);
   }
   close() {
+    this.codec = undefined;
     this.epoch++;
     clearTimeout(this.retry);
     this.status.set('Offline');
@@ -91,8 +95,9 @@ export class Transport {
     this.socket = undefined;
     if (socket) void socket.close().catch(() => {});
   }
-  open(url: string) {
+  open(url: string, codec?: ControlCodec) {
     this.close();
+    this.codec = codec;
     void this.pump(url, this.epoch, 500);
   }
   private async pump(url: string, epoch: number, delay: number) {
@@ -103,6 +108,7 @@ export class Transport {
       socket = await this.dial(url);
       if (epoch !== this.epoch) return;
       this.socket = socket;
+      this.writes = { tail: Promise.resolve(), pending: 0 };
       this.status.set('Online');
       await this.send({ op: 'node.list' });
       while (epoch === this.epoch) {
@@ -110,7 +116,7 @@ export class Transport {
         if (epoch !== this.epoch || data === null) return;
         delay = 500;
         if (typeof data === 'string') {
-          const frame: Frame = JSON.parse(Protocol.decodeControl(data));
+          const frame: Frame = JSON.parse(Protocol.decodeControl(this.codec ? this.codec.open(data) : data));
           if (frame.payload.op === 'node.presence') this.nodes.set(frame.payload.nodes);
           this.receive(frame);
         } else if (this.listeners.size) {
@@ -132,12 +138,31 @@ export class Transport {
       }
     }
   }
+  // Presence triggers several RPCs at once. Keep a slot free for the reader
+  // in NSH's bounded command queue, and never replay writes on a new socket.
+  private async write(data: string | Uint8Array) {
+    const socket = this.socket;
+    const queue = this.writes;
+    if (!socket) throw Error('Offline');
+    if (queue.pending >= 64) throw Error('Too many queued writes');
+    queue.pending++;
+    const next = queue.tail.then(() => {
+      if (this.socket !== socket) throw Error('Disconnected');
+      return socket.write(data);
+    });
+    queue.tail = next.catch(() => {});
+    try {
+      await next;
+    } finally {
+      queue.pending--;
+    }
+  }
   async send(payload: object, id: string = uuid(), target: string | null = null) {
     if (!this.socket) throw Error(this.mode + ' is offline');
-    await this.socket.write(Protocol.encodeControl(id, target, JSON.stringify(payload)));
+    const frame = Protocol.encodeControl(id, target, JSON.stringify(payload));
+    await this.write(this.codec ? this.codec.seal(frame) : frame);
   }
   async stdin(session: string, bytes: Uint8Array) {
-    if (!this.socket) throw Error('Offline');
-    await this.socket.write(Protocol.encodeBinary(1, session, bytes));
+    await this.write(Protocol.encodeBinary(1, session, bytes));
   }
 }
