@@ -1,17 +1,17 @@
 use crate::ComputerDoctorReport;
 /// Permission preflight only. Never opens Settings or prompts for consent.
 pub fn doctor() -> ComputerDoctorReport {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
     {
-        crate::macos::doctor()
+        crate::native::doctor()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         ComputerDoctorReport {
             platform: std::env::consts::OS.into(),
             ax_trusted: false,
             window_capture_ready: false,
-            guidance: "Native ComputerUse requires macOS.".into(),
+            guidance: "No native ComputerUse adapter for this operating system.".into(),
         }
     }
 }

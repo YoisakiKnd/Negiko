@@ -1,4 +1,5 @@
-#![deny(unsafe_code)]
+#![cfg_attr(target_os = "macos", deny(unsafe_code))]
+#![cfg_attr(not(target_os = "macos"), forbid(unsafe_code))]
 //! Window-bound ComputerUse. Only the private macOS adapter handles OS objects.
 mod actions;
 mod apps;
@@ -8,6 +9,16 @@ mod collapse;
 mod diff;
 mod doctor;
 mod gate;
+#[cfg(any(target_os = "linux", test))]
+mod linux;
+#[cfg(any(target_os = "windows", test))]
+mod windows;
+#[cfg(target_os = "linux")]
+use linux as native;
+#[cfg(target_os = "macos")]
+use macos as native;
+#[cfg(target_os = "windows")]
+use windows as native;
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 mod macos;
@@ -90,14 +101,14 @@ impl ComputerSession {
             tree.validate(self.pid, self.window)?;
             (tree.app, tree.window)
         } else {
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
             {
                 (
-                    macos::identify(self.pid)?,
-                    macos::window(self.pid, self.window)?,
+                    native::identify(self.pid)?,
+                    native::window(self.pid, self.window)?,
                 )
             }
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
             {
                 return Err(Block(ComputerGate::UnsupportedPlatform {
                     guidance: doctor().guidance,
@@ -126,11 +137,11 @@ impl ComputerSession {
                 native: None,
             }
         } else {
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
             {
-                macos::read(self.pid, self.window)?
+                native::read(self.pid, self.window)?
             }
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
             {
                 return Err(Block(ComputerGate::UnsupportedPlatform {
                     guidance: doctor().guidance,
@@ -227,13 +238,17 @@ impl ComputerSession {
                     if let Some(mock) = &self.mock {
                         return mock.perform(&frame.tree, index, step);
                     }
-                    #[cfg(target_os = "macos")]
+                    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
                     {
-                        macos::perform(&frame, index, step)
+                        native::perform(&frame, index, step)
                     }
-                    #[cfg(not(target_os = "macos"))]
+                    #[cfg(not(any(
+                        target_os = "macos",
+                        target_os = "linux",
+                        target_os = "windows"
+                    )))]
                     {
-                        anyhow::bail!("native input requires macOS")
+                        anyhow::bail!("unsupported input platform")
                     }
                 })();
                 if let Err(e) = result {
@@ -298,13 +313,13 @@ impl ComputerSession {
         let bytes = if let Some(mock) = &self.mock {
             mock.capture(region)?
         } else {
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
             {
-                macos::capture(frame, region)?
+                native::capture(frame, region)?
             }
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
             {
-                anyhow::bail!("native capture requires macOS")
+                anyhow::bail!("unsupported capture platform")
             }
         };
 

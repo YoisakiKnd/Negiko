@@ -59,6 +59,14 @@ pub(super) fn background_request(origin: Origin, op: &Op) -> bool {
                 | Op::LocalWebFetch { .. }
                 | Op::SearchGlobal { .. }
                 | Op::CronRunNow { .. }
+                | Op::ChannelsTestSend { .. }
+                | Op::ChannelsUpsert { .. }
+                | Op::ChannelsDelete { .. }
+                | Op::VoiceConfigGet
+                | Op::VoiceConfigSet { .. }
+                | Op::VoiceTranscribe { .. }
+                | Op::VoiceRecordClip { .. }
+                | Op::VoiceSynthesize { .. }
                 | Op::ProbeCliAgent { .. }
                 | Op::ProbeWebSearch { .. }
                 | Op::ProbeActivePorts
@@ -112,6 +120,7 @@ impl NodeHandle {
     /// rebinding hosts: the loopback endpoint carries local operator privileges.
     pub async fn serve(&self, listener: TcpListener) -> Result<()> {
         self.start_scheduler();
+        self.start_channels(None);
         self.start_mobile()?;
         ensure!(
             listener.local_addr()?.ip().is_loopback(),

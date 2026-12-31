@@ -14,6 +14,7 @@ pub mod ssh;
 
 mod acp_terminal;
 mod askpass;
+mod channels;
 mod cli_host;
 pub mod cron_scheduler;
 mod definitions;
@@ -34,6 +35,7 @@ mod settings_store;
 mod skills_manager;
 mod studio;
 mod transport;
+mod voice;
 use anyhow::{Context, Result, bail, ensure};
 use cli_host::{CliHost, Control, Launch};
 use config::NodeConfig;
@@ -132,6 +134,7 @@ impl Packet {
 }
 #[derive(Clone)]
 struct Bus {
+    sessions: Arc<Mutex<std::collections::HashSet<Uuid>>>,
     mobile_streams: mobile_lan::Streams,
     approvals: mobile_pairing::Approvals,
     savings: Arc<savings::Savings>,
@@ -142,6 +145,7 @@ impl Bus {
     /// Local observers may follow remote sessions, never the reverse.
     fn scoped(&self, origin: Origin) -> Self {
         Self {
+            sessions: self.sessions.clone(),
             mobile_streams: self.mobile_streams.clone(),
             approvals: self.approvals.clone(),
             local: self.local.clone(),
@@ -160,6 +164,9 @@ impl Bus {
         let _ = self.local.send(packet);
     }
     fn emit(&self, id: &str, payload: Op) {
+        if let Op::PtyClosed { session_id, .. } | Op::AcpClosed { session_id, .. } = &payload {
+            self.sessions.lock().unwrap().remove(session_id);
+        }
         self.approvals.observe(&payload, self.hub.is_some());
         self.send(Packet::control(id, payload));
     }
@@ -179,6 +186,10 @@ struct Core {
     cloud_workspace: bool,
     mobile: Mutex<mobile_pairing::Mobile>,
     intel: settings_store::Intelligence,
+    channels: Mutex<channels::Channels>,
+    voice: Mutex<negiko_protocol::VoiceConfig>,
+    voice_cache: Mutex<()>,
+    http: reqwest::Client,
     computers: computer::ComputerSessionManager,
     browsers: browser::BrowserSessionManager,
     mcp: mcp::Clients,
@@ -285,6 +296,7 @@ impl NodeHandle {
             *root = canonical_dir(root)?;
         }
         let bus = Bus {
+            sessions: Default::default(),
             mobile_streams: Default::default(),
             approvals: Default::default(),
             savings: Arc::new(savings::Savings::new(
@@ -298,6 +310,15 @@ impl NodeHandle {
             cloud_workspace,
             mobile: Mutex::new(mobile_pairing::Mobile::load(&config)?),
             mcp: mcp::Clients::new(intel.vault.clone()),
+            channels: Mutex::new(channels::Channels::load(&intel.dir)?),
+            voice: Mutex::new(
+                settings_store::load(&intel.dir.join("voice_config.json"))?.unwrap_or_default(),
+            ),
+            voice_cache: Mutex::new(()),
+            http: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(std::time::Duration::from_secs(30))
+                .build()?,
             intel,
             computers: computer::ComputerSessionManager::new(
                 config
@@ -341,6 +362,7 @@ impl NodeHandle {
         }));
         node.start_scheduler();
         node.start_mobile()?;
+        node.start_channels(None);
         Ok(node)
     }
     pub fn subscribe(&self) -> broadcast::Receiver<Packet> {
@@ -555,7 +577,15 @@ impl NodeHandle {
             .scope(auth, self.dispatch(origin, &frame.id, frame.payload))
             .await
         {
-            Ok(reply) => reply,
+            Ok(reply) => {
+                if let Packet::Control(frame) = &reply
+                    && let Op::PtyOpened { session_id } | Op::AcpSpawned { session_id, .. } =
+                        &frame.payload
+                {
+                    self.0.bus.sessions.lock().unwrap().insert(*session_id);
+                }
+                reply
+            }
             Err(e) => Packet::error(&frame.id, e),
         }
     }
@@ -633,6 +663,21 @@ impl NodeHandle {
                 self.rooms(op).await?
             }
             Op::AiAssist { .. } => self.ai_assist(origin, op).await?,
+            Op::ChannelsList
+            | Op::ChannelsUpsert { .. }
+            | Op::ChannelsDelete { .. }
+            | Op::ChannelsTestSend { .. } => {
+                ensure!(origin == Origin::Local, "channels require a local client");
+                self.channels_request(op).await?
+            }
+            Op::VoiceConfigGet
+            | Op::VoiceConfigSet { .. }
+            | Op::VoiceTranscribe { .. }
+            | Op::VoiceRecordClip { .. }
+            | Op::VoiceSynthesize { .. } => {
+                ensure!(origin == Origin::Local, "voice requires a local client");
+                self.voice_request(op).await?
+            }
             Op::SettingsGet
             | Op::SettingsPatch { .. }
             | Op::SkillsList { .. }
@@ -656,7 +701,15 @@ impl NodeHandle {
                     origin == Origin::Local,
                     "local intelligence requires a local client"
                 );
-                self.intelligence_request(op).await?
+                let changed = match &op {
+                    Op::SecretsSet { name, .. } | Op::SecretsDelete { name } => Some(name.clone()),
+                    _ => None,
+                };
+                let reply = self.intelligence_request(op).await?;
+                if let Some(name) = changed {
+                    self.start_channels(Some(&name));
+                }
+                reply
             }
             Op::ProbeCliAgent { .. }
             | Op::ProbeSshHost { .. }

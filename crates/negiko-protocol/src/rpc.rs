@@ -1109,6 +1109,71 @@ pub enum ControlOp {
         exit_code: Option<i32>,
         output: String,
     },
+    #[serde(rename = "channels.list")]
+    ChannelsList,
+    #[serde(rename = "channels.entries")]
+    ChannelsEntries {
+        channels: Vec<crate::ImChannelProfile>,
+    },
+    #[serde(rename = "channels.upsert")]
+    ChannelsUpsert {
+        channel: Box<crate::ImChannelProfile>,
+    },
+    #[serde(rename = "channels.delete")]
+    ChannelsDelete { channel_id: String },
+    #[serde(rename = "channels.test_send")]
+    ChannelsTestSend {
+        channel_id: String,
+        #[serde(default)]
+        chat_id: Option<String>,
+        text: String,
+    },
+    #[serde(rename = "channels.test_result")]
+    ChannelsTestResult {
+        channel_id: String,
+        ok: bool,
+        detail: String,
+        latency_ms: u64,
+    },
+    #[serde(rename = "voice.config_get")]
+    VoiceConfigGet,
+    #[serde(rename = "voice.config_set")]
+    VoiceConfigSet { config: crate::VoiceConfig },
+    #[serde(rename = "voice.state")]
+    VoiceState {
+        config: crate::VoiceConfig,
+        doctor: crate::VoiceDoctorReport,
+    },
+    #[serde(rename = "voice.transcribe")]
+    VoiceTranscribe {
+        audio_base64: String,
+        mime_type: String,
+        #[serde(default)]
+        language: Option<String>,
+    },
+    #[serde(rename = "voice.record_clip")]
+    VoiceRecordClip { duration_secs: u32 },
+    #[serde(rename = "voice.transcribed")]
+    VoiceTranscribed {
+        text: String,
+        duration_ms: u64,
+        driver: String,
+    },
+    #[serde(rename = "voice.synthesize")]
+    VoiceSynthesize {
+        text: String,
+        #[serde(default)]
+        voice: Option<String>,
+        #[serde(default)]
+        rate: Option<f32>,
+    },
+    #[serde(rename = "voice.synthesized")]
+    VoiceSynthesized {
+        file_url: String,
+        audio_base64: String,
+        mime_type: String,
+        duration_ms: u64,
+    },
     #[serde(rename = "ack")]
     Ack,
     #[serde(rename = "error")]

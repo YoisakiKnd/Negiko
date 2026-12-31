@@ -5,14 +5,16 @@ set -euo pipefail
 
 die() { echo "package-mobile: $*" >&2; exit 1; }
 usage() {
-  echo "Usage: $0 {macos|web|ios|ios-simulator|android|android-aab}" >&2
+  echo "Usage: $0 {macos|web|tui|ios|ios-sim|ios-simulator|android|android-aab}" >&2
   exit 2
 }
 
 [[ $# == 1 ]] || usage
 target=$1
+if [[ $target == ios-sim ]]; then target=ios-simulator; fi
 args=(--icon assets/icon.png --out ".nsh/out/$target")
 case "$target" in
+  tui) args=(--out ".nsh/out/$target") ;;
   macos)
     [[ $(uname -s) == Darwin ]] || die "macOS packaging requires a Mac."
     args+=(--sign -)
