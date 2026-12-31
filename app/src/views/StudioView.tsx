@@ -544,6 +544,24 @@ export function StudioView(props: { w: Workspace }) {
                       )}
                     </If>
                   </If>
+                  <Action
+                    size="xs"
+                    variant="ghost"
+                    compact
+                    icon="harness"
+                    id="+ ACP Agent"
+                    text={t('sidebar.addAcp')}
+                    on={() => open('acp')}
+                  />
+                  <Action
+                    size="xs"
+                    variant="ghost"
+                    compact
+                    icon="terminal"
+                    id="+ Terminal"
+                    text={t('sidebar.addPty')}
+                    on={() => open('pty')}
+                  />
                   <View style={{ flex: 1 }} />
                   <If when={!compact() || !showRight()}>
                     <View

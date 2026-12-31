@@ -1,6 +1,6 @@
 use super::{error, json};
 use negiko_term::{
-    ScreenSnapshot, ScreenState,
+    CursorShape, MouseAction, MouseButton, MouseMods, ScreenSnapshot, ScreenState,
     gpu::{self, Renderer, Selection, Viewport},
 };
 use nsh_core::prelude::*;
@@ -18,7 +18,7 @@ type Grid = Mutex<ScreenState>;
 static NEXT: AtomicU32 = AtomicU32::new(1);
 static SCREENS: LazyLock<Mutex<HashMap<u32, Weak<Grid>>>> = LazyLock::new(Default::default);
 
-/// Restorable VT100 grid shared with a GPU renderer, without copying PTY output through props.
+/// Restorable Congminal VT grid shared with a GPU renderer, without copying PTY output through props.
 #[class]
 pub struct TerminalBuffer {
     id: u32,
@@ -56,7 +56,7 @@ impl TerminalBuffer {
     pub fn process(&mut self, bytes: Vec<u8>) {
         self.screen().process(&bytes)
     }
-    /// Change the visible grid dimensions.
+    /// Change the visible grid dimensions with history reflow.
     pub fn resize(&mut self, rows: u16, cols: u16) -> Result<(), String> {
         self.screen().resize(rows, cols).map_err(error)
     }
@@ -96,6 +96,75 @@ impl TerminalBuffer {
     pub fn extract_selection(&self, r1: u16, c1: u16, r2: u16, c2: u16) -> String {
         self.screen().extract_selection(r1, c1, r2, c2)
     }
+    /// Double-click word selection range as JSON `[[r1,c1],[r2,c2]]` or `"null"`.
+    pub fn word_range_at(&self, row: u16, col: u16) -> Result<String, String> {
+        json(&self.screen().word_range_at(row, col))
+    }
+    /// Triple-click line selection range as JSON `[[r1,c1],[r2,c2]]` or `"null"`.
+    pub fn line_range_at(&self, row: u16, col: u16) -> Result<String, String> {
+        json(&self.screen().line_range_at(row, col))
+    }
+    /// Detect a URL or workspace `file:line:col` link at cell `(row, col)`.
+    pub fn link_at(&self, row: u16, col: u16) -> Result<String, String> {
+        json(&self.screen().link_at(row, col))
+    }
+    /// Set or update the terminal full-text search query and reveal the active match.
+    pub fn set_search(&mut self, query: String) -> Result<String, String> {
+        let state = self.screen().set_search(&query);
+        json(&state)
+    }
+    /// Step search matches forward or backward and reveal the match.
+    pub fn search_step(&mut self, forward: bool) -> Result<String, String> {
+        let state = self.screen().search_step(forward);
+        json(&state)
+    }
+    /// Clear active terminal search state and highlights.
+    pub fn clear_search(&mut self) {
+        self.screen().clear_search();
+    }
+    /// Format pasted text according to bracketed paste mode.
+    pub fn format_paste(&self, text: String) -> Vec<u8> {
+        self.screen().format_paste(&text)
+    }
+    /// Whether the running program enabled bracketed paste mode (DECSET 2004).
+    pub fn bracketed_paste(&self) -> bool {
+        self.screen().bracketed_paste()
+    }
+    /// Encode a mouse event when mouse reporting is active (Shift bypasses reporting).
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_mouse(
+        &self,
+        action: String,
+        button: u16,
+        row: u16,
+        col: u16,
+        shift: bool,
+        alt: bool,
+        ctrl: bool,
+    ) -> Vec<u8> {
+        let btn = match button {
+            1 => MouseButton::Middle,
+            2 => MouseButton::Right,
+            _ => MouseButton::Left,
+        };
+        let act = match action.as_str() {
+            "press" => MouseAction::Press(btn),
+            "release" => MouseAction::Release(btn),
+            "move" => MouseAction::Move(if button == 255 { None } else { Some(btn) }),
+            "wheel_up" => MouseAction::WheelUp,
+            "wheel_down" => MouseAction::WheelDown,
+            _ => return Vec::new(),
+        };
+        let mods = MouseMods {
+            shift,
+            alt,
+            ctrl,
+            logo: false,
+        };
+        self.screen()
+            .encode_mouse(act, row, col, mods)
+            .unwrap_or_default()
+    }
     /// Hit test a logical point, clamped to the viewport.
     pub fn cell_at(&self, x: f32, y: f32) -> Vec<u16> {
         let (r, c) = gpu::cell_at(&self.screen(), x, y);
@@ -108,12 +177,29 @@ impl TerminalBuffer {
         s.clear_dirty();
         rows
     }
-    /// Read size, cell metrics, title and cursor state as JSON.
+    /// Read size, cell metrics, title, cursor, shell integration, and search state as JSON.
     pub fn metadata(&self) -> Result<String, String> {
         let s = self.screen();
-        json(
-            &json!({"size":s.size(),"cell":gpu::cell_metrics(&s),"zoom":s.zoom(),"scrollback_offset":s.scrollback_offset(),"scrollback_max":s.scrollback_max(),"title":s.title(),"cursor":s.cursor_position(),"visible":s.cursor_visible()}),
-        )
+        let shape = match s.cursor_shape() {
+            CursorShape::Block => "block",
+            CursorShape::Underline => "underline",
+            CursorShape::Bar => "bar",
+        };
+        json(&json!({
+            "size": s.size(),
+            "cell": gpu::cell_metrics(&s),
+            "zoom": s.zoom(),
+            "scrollback_offset": s.scrollback_offset(),
+            "scrollback_max": s.scrollback_max(),
+            "title": s.title(),
+            "cursor": s.cursor_position(),
+            "cursor_shape": shape,
+            "visible": s.cursor_visible(),
+            "bracketed_paste": s.bracketed_paste(),
+            "shell_cwd": s.shell_cwd(),
+            "last_exit_code": s.last_exit_code(),
+            "search": s.search_state(),
+        }))
     }
 }
 

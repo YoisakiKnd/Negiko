@@ -337,6 +337,7 @@ const zhCN = {
   'sidebar.quickApprove': '批准一次',
   'sidebar.completedCount': '%{count} 个已完成',
   'sidebar.launchInProject': '在 %{name} 中启动智能体',
+  'sidebar.launchPtyInProject': '在 %{name} 中新建终端',
   'sidebar.clearFilter': '清除筛选',
 
   // Pane statuses
@@ -386,6 +387,15 @@ const zhCN = {
   'term.liveTail': '↓ 回到最新 (%{n} 行)',
   'term.visibleTitle': '终端可见文本',
   'term.fontLicenses': '字体许可',
+  'term.search': '查找',
+  'term.searchPlaceholder': '在终端输出中查找…',
+  'term.searchPrev': '上一个匹配',
+  'term.searchNext': '下一个匹配',
+  'term.searchClose': '关闭查找',
+  'term.pasteGuardTitle': '多行粘贴确认 · 共 %{lines} 行',
+  'term.pasteGuardHint': '包含换行符的文本可能立即执行多条命令，请确认后再发送。',
+  'term.pasteConfirm': '确认粘贴',
+  'term.pasteCancel': '取消',
 
   // WorkspaceInspector
   'inspector.title': '工作区 · %{name}',
@@ -767,6 +777,7 @@ const en: Record<MessageKey, string> = {
   'sidebar.quickApprove': 'Quick approve',
   'sidebar.completedCount': '%{count} completed',
   'sidebar.launchInProject': 'Launch agent in %{name}',
+  'sidebar.launchPtyInProject': 'Open terminal in %{name}',
   'sidebar.clearFilter': 'Clear filter',
 
   // Pane statuses
@@ -816,6 +827,15 @@ const en: Record<MessageKey, string> = {
   'term.liveTail': '↓ Live (%{n} lines)',
   'term.visibleTitle': 'Visible terminal',
   'term.fontLicenses': 'Font licenses',
+  'term.search': 'Search',
+  'term.searchPlaceholder': 'Search terminal output…',
+  'term.searchPrev': 'Previous match',
+  'term.searchNext': 'Next match',
+  'term.searchClose': 'Close search',
+  'term.pasteGuardTitle': 'Multiline paste · %{lines} lines',
+  'term.pasteGuardHint': 'Pasting text with newlines may execute multiple commands immediately.',
+  'term.pasteConfirm': 'Confirm paste',
+  'term.pasteCancel': 'Cancel',
 
   // WorkspaceInspector
   'inspector.title': 'Workspace · %{name}',

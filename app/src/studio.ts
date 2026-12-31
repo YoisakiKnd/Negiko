@@ -181,6 +181,7 @@ export class Pane {
   readonly selection = signal<[Point, Point] | null>(null);
   readonly meta = signal({
     cursor: [0, 0],
+    cursor_shape: 'block' as 'block' | 'underline' | 'bar',
     size: [24, 80],
     cell: [8, 18],
     title: '',
@@ -188,6 +189,17 @@ export class Pane {
     scrollback: 0,
     history: 0,
     zoom: 1,
+    bracketed_paste: false,
+    shell_cwd: null as string | null,
+    last_exit_code: null as number | null,
+    search: {
+      active: false,
+      query: '',
+      total: 0,
+      current_index: null as number | null,
+      line: null as number | null,
+      col: null as number | null,
+    },
   });
   desired = [24, 80];
   constructor(
@@ -996,10 +1008,14 @@ export class Studio {
     void this.request(p.node, { op: 'acp.cancel', session_id: p.sessionId }).catch(this.fail);
   }
   duplicate(p: Pane) {
+    const shellCwd = p.meta().shell_cwd;
+    const node = this.w.nodes.find((n) => n.node_id === p.node);
+    const cwd =
+      shellCwd && node?.allowed_roots.some((root) => inside(root, shellCwd)) ? shellCwd : p.cwd;
     void this.launch(
       'pty',
       p.node,
-      p.cwd,
+      cwd,
       p.recipeId || p.name === 'Terminal' ? '' : p.name,
       undefined,
       p.parentId,
@@ -1222,11 +1238,16 @@ export class Studio {
   }
   type(p: Pane, text: string) {
     if (!p.closed() && text) {
+      this.typeBytes(p, new TextEncoder().encode(text));
+    }
+  }
+  typeBytes(p: Pane, bytes: Uint8Array) {
+    if (!p.closed() && bytes.length) {
       if (p.meta().scrollback) {
         p.grid?.setScrollback(0);
         p.paint();
       }
-      void this.w.route(p.node).link.stdin(p.sessionId, new TextEncoder().encode(text)).catch(this.fail);
+      void this.w.route(p.node).link.stdin(p.sessionId, bytes).catch(this.fail);
     }
   }
   refreshGit(p: Pane) {

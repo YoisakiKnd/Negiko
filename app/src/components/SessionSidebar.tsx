@@ -156,20 +156,16 @@ function BranchRow(props: {
                     transitionDuration: 120,
                   }}
                 >
-                  <If
-                    when={props.p2}
-                    else={<SessionIcon kind={pane().kind} name={pane().name} size={15} />}
-                  >
-                    <If when={pane().pending.length > 0 || pane().running()}>
-                      <View
-                        style={{
-                          width: 5,
-                          height: 5,
-                          borderRadius: 2.5,
-                          backgroundColor: pane().pending.length ? colors().amber : colors().jade,
-                        }}
-                      />
-                    </If>
+                  <SessionIcon kind={pane().kind} name={pane().name} size={props.p2 ? 14 : 15} />
+                  <If when={props.p2 && (pane().pending.length > 0 || pane().running())}>
+                    <View
+                      style={{
+                        width: 5,
+                        height: 5,
+                        borderRadius: 2.5,
+                        backgroundColor: pane().pending.length ? colors().amber : colors().jade,
+                      }}
+                    />
                   </If>
                   <Text
                     style={{
@@ -184,6 +180,19 @@ function BranchRow(props: {
                   >
                     {pane().title()}
                   </Text>
+                  <If when={pane().kind === 'pty' && pane().meta().last_exit_code != null}>
+                    <Text
+                      testID={'exit-badge-' + pane().id}
+                      style={{
+                        fontSize: 11,
+                        fontWeight: 700,
+                        color:
+                          pane().meta().last_exit_code === 0 ? colors().jade : colors().danger,
+                      }}
+                    >
+                      {pane().meta().last_exit_code === 0 ? '✓' : '!'}
+                    </Text>
+                  </If>
                   <If when={!props.p2 && pane().git()?.branch}>
                     {(branch) => (
                       <Text
@@ -430,13 +439,26 @@ function ProjectFolderSection(props: {
             </View>
             <Action
               size="xs"
+              variant="ghost"
               compact
-              icon="plus"
+              icon="harness"
               id={'launch-in-' + project().node + '-' + project().path}
               text={t('sidebar.launchInProject', { name: folderName() })}
               on={() => {
                 s.select(project());
                 props.open('acp');
+              }}
+            />
+            <Action
+              size="xs"
+              variant="ghost"
+              compact
+              icon="terminal"
+              id={'launch-pty-in-' + project().node + '-' + project().path}
+              text={t('sidebar.launchPtyInProject', { name: folderName() })}
+              on={() => {
+                s.select(project());
+                props.open('pty');
               }}
             />
             <If when={props.group.pinned}>
@@ -458,7 +480,7 @@ function ProjectFolderSection(props: {
       >
         <Action
           size="xs"
-          icon="bot"
+          icon="harness"
           text={t('sidebar.addAcp')}
           on={() => {
             menuOpen.set(false);
@@ -568,29 +590,6 @@ export function SessionSidebar(props: SidebarProps) {
       <SidebarHeader w={s.w} />
 
       <View style={{ flex: 1, minHeight: 0, paddingHorizontal: 10, paddingTop: 10, gap: 8 }}>
-        <View style={{ ...row, gap: 6 }}>
-          <View style={{ flex: 1 }}>
-            <Action
-              size="sm"
-              variant="subtle"
-              icon="bot"
-              text={t('sidebar.addAcp')}
-              id="+ ACP Agent"
-              on={() => open('acp')}
-            />
-          </View>
-          <View style={{ flex: 1 }}>
-            <Action
-              size="sm"
-              variant="subtle"
-              icon="terminal"
-              text={t('sidebar.addPty')}
-              id="+ Terminal"
-              on={() => open('pty')}
-            />
-          </View>
-        </View>
-
         <View style={{ ...row, paddingHorizontal: 4, gap: 4 }}>
           <Text
             style={{
@@ -604,6 +603,24 @@ export function SessionSidebar(props: SidebarProps) {
             {t('sidebar.projects')}
           </Text>
           <If when={props.compact}>
+            <Action
+              size="xs"
+              variant="ghost"
+              compact
+              icon="harness"
+              id="+ ACP Agent"
+              text={t('sidebar.addAcp')}
+              on={() => open('acp')}
+            />
+            <Action
+              size="xs"
+              variant="ghost"
+              compact
+              icon="terminal"
+              id="+ Terminal"
+              text={t('sidebar.addPty')}
+              on={() => open('pty')}
+            />
             <Action size="xs" id="Back to panes" text={t('sidebar.backToPanes')} on={hide} />
           </If>
           <Popover

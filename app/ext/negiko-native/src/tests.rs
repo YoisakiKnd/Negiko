@@ -218,6 +218,44 @@ async fn offscreen_terminal_cells_and_gpu_readback() {
         drop(data);
         readback.unmap();
     }
+
+    // Verify Kitty inline RGBA image placement renders a textured quad onto the GPU target!
+    let mut img_grid = ScreenState::new(2, 8).unwrap();
+    // 1x1 bright magenta RGBA pixel [255, 0, 255, 255] -> base64 "/wD//w=="
+    img_grid.process(b"\x1b_Ga=T,f=32,s=1,v=1,i=42,c=2,r=1;/wD//w==\x1b\\");
+    renderer.update(
+        &mut img_grid,
+        Viewport {
+            width: 64,
+            height: 36,
+            scale: 1.,
+            selection: None,
+        },
+    );
+    let mut encoder = device.create_command_encoder(&Default::default());
+    renderer.draw(&texture.create_view(&Default::default()), &mut encoder);
+    encoder.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        TexelCopyBufferInfo {
+            buffer: &readback,
+            layout: TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(256),
+                rows_per_image: None,
+            },
+        },
+        size,
+    );
+    queue.submit([encoder.finish()]);
+    readback.map_async(MapMode::Read, .., |res| res.unwrap());
+    device.poll(PollType::wait_indefinitely()).unwrap();
+    let data = readback.get_mapped_range(..).unwrap();
+    let pixel = |x: usize, y: usize| &data[y * 256 + x * 4..][..3];
+    // Placement at (0, 0) spanning 2 cols x 1 row (16x18 pixels) must be magenta [255, 0, 255]
+    assert_eq!(pixel(4, 9), [255, 0, 255]);
+    assert_eq!(pixel(12, 9), [255, 0, 255]);
+    drop(data);
+    readback.unmap();
 }
 
 #[test]

@@ -8,6 +8,7 @@ import {
   signal,
   cleanup,
   keymap,
+  openUrl,
   type InputRef,
   type GestureResponderEvent,
 } from 'nsh';
@@ -41,23 +42,99 @@ const keys: Record<string, string> = {
   pagedown: '\x1b[6~',
 };
 
+type LinkHit = {
+  kind: 'url' | 'path';
+  target: string;
+  line: number | null;
+  col: number | null;
+};
+
+function isMultilinePaste(text: string): boolean {
+  return text.includes('\n') || /\r[^\r\n]/.test(text);
+}
+
+function pasteLineCount(text: string): number {
+  return text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n').length;
+}
+
+function pastePreview(text: string): string {
+  const lines = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+  const head = lines.slice(0, 3).join('\n');
+  return lines.length > 3 ? head + '\n…' : head;
+}
+
 export function TerminalPane(props: { studio: Studio; pane: Pane }) {
   const { studio: s, pane: p } = props,
     grid = p.grid!;
   const license = signal(false),
     transcript = signal(false),
+    searchOpen = signal(false),
+    searchQuery = signal(''),
+    pendingPaste = signal<string | null>(null),
     edit = signal('');
   let input: InputRef | undefined,
     anchor: Point | undefined,
     unbind: (() => void) | undefined,
     focused = false,
-    composing = false;
+    composing = false,
+    modHeld = false,
+    lastClickAt = 0,
+    lastClickCell: Point | null = null,
+    clickCount = 0;
+
   function special(stroke: string) {
     if (!composing && keys[stroke]) s.type(p, keys[stroke]);
   }
   function blur() {
     unbind?.();
     unbind = undefined;
+  }
+  function openSearch() {
+    searchOpen.set(true);
+    if (searchQuery()) {
+      grid.setSearch(searchQuery());
+      p.paint();
+    }
+  }
+  function closeSearch() {
+    searchOpen.set(false);
+    grid.clearSearch();
+    p.paint();
+    input?.focus();
+  }
+  function updateSearch(q: string) {
+    searchQuery.set(q);
+    if (q) grid.setSearch(q);
+    else grid.clearSearch();
+    p.paint();
+  }
+  function stepSearch(forward: boolean) {
+    if (!searchQuery()) return;
+    grid.searchStep(forward);
+    p.paint();
+  }
+  function sendPasteBytes(text: string) {
+    const bytes = grid.formatPaste(text);
+    s.typeBytes(p, new Uint8Array(bytes));
+  }
+  function handlePaste(text: string) {
+    if (!text) return;
+    if (isMultilinePaste(text)) {
+      pendingPaste.set(text);
+    } else {
+      sendPasteBytes(text);
+    }
+  }
+  function confirmPendingPaste() {
+    const text = pendingPaste();
+    if (!text) return;
+    pendingPaste.set(null);
+    sendPasteBytes(text);
+    input?.focus();
+  }
+  function cancelPendingPaste() {
+    pendingPaste.set(null);
+    input?.focus();
   }
   function bind() {
     blur();
@@ -71,6 +148,7 @@ export function TerminalPane(props: { studio: Studio; pane: Pane }) {
     bindings['mod+='] = bindings['mod+shift+='] = () => zoom(1);
     bindings['mod+-'] = () => zoom(-1);
     bindings['mod+0'] = () => zoom(0);
+    bindings['mod+f'] = () => openSearch();
     unbind = keymap.bind(bindings, { when: 'always', repeat: true, forFocus: true });
   }
   let reset: number | undefined;
@@ -131,6 +209,26 @@ export function TerminalPane(props: { studio: Studio; pane: Pane }) {
     p.revision();
     return grid.contents();
   }
+  function tryOpenLink(pt: Point): boolean {
+    try {
+      const raw = grid.linkAt(pt[0], pt[1]);
+      const hit: LinkHit | null = JSON.parse(raw);
+      if (!hit) return false;
+      if (hit.kind === 'url') {
+        void openUrl(hit.target);
+      } else {
+        s.openApp(p, 'vscode', { path: hit.target, line: hit.line, column: hit.col });
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  const searchBadge = () => {
+    const st = p.meta().search;
+    if (!st || st.total === 0) return '0/0';
+    return ((st.current_index ?? 0) + 1) + '/' + st.total;
+  };
 
   return (
     <View style={{ flex: 1, minHeight: 0, gap: 0 }}>
@@ -147,8 +245,8 @@ export function TerminalPane(props: { studio: Studio; pane: Pane }) {
           ...row,
           minWidth: '100%',
           height: 30,
-          paddingHorizontal: 10,
-          gap: 3,
+          paddingHorizontal: 6,
+          gap: 1,
         }}
       >
         <Text
@@ -158,11 +256,27 @@ export function TerminalPane(props: { studio: Studio; pane: Pane }) {
             fontSize: 11,
             fontVariant: ['tabular-nums'],
             color: colors().muted,
-            marginRight: 4,
+            maxWidth: 108,
+            maxHeight: 16,
+            overflow: 'hidden',
+            marginRight: 2,
           }}
         >
           {p.meta().size[1] + ' × ' + p.meta().size[0] + ' ' + p.meta().title}
         </Text>
+        <If when={p.meta().last_exit_code != null}>
+          <Text
+            testID="terminal-exit-status"
+            style={{
+              fontSize: 11,
+              fontWeight: 700,
+              color: p.meta().last_exit_code === 0 ? colors().jade : colors().danger,
+              marginRight: 2,
+            }}
+          >
+            {p.meta().last_exit_code === 0 ? '✓' : '! ' + p.meta().last_exit_code}
+          </Text>
+        </If>
         <Action
           size="xs"
           id="+ Tab"
@@ -171,10 +285,18 @@ export function TerminalPane(props: { studio: Studio; pane: Pane }) {
           on={() => s.duplicate(p)}
         />
         <View style={{ flex: 1 }} />
+        <Action
+          size="xs"
+          compact
+          icon="search"
+          id="terminal-search-btn"
+          text={t('term.search')}
+          active={searchOpen()}
+          on={() => (searchOpen() ? closeSearch() : openSearch())}
+        />
         <Action size="xs" text="A-" on={() => zoom(-1)} />
         <Action size="xs" text={Math.round(100 * p.meta().zoom) + '%'} on={() => zoom(0)} />
         <Action size="xs" text="A+" on={() => zoom(1)} />
-        <View style={{ width: 1, height: 12, backgroundColor: colors().line, marginHorizontal: 2 }} />
         <Action
           size="xs"
           id="Copy selection"
@@ -188,7 +310,7 @@ export function TerminalPane(props: { studio: Studio; pane: Pane }) {
           text={t('term.paste')}
           on={() =>
             void Clipboard.readText()
-              .then((text) => s.type(p, text))
+              .then((text) => handlePaste(text))
               .catch(s.fail)
           }
         />
@@ -219,7 +341,37 @@ export function TerminalPane(props: { studio: Studio; pane: Pane }) {
         onResponderGrant={(e) => {
           s.focus(p);
           input?.focus();
-          anchor = point(e);
+          const pt = point(e);
+          if (modHeld && tryOpenLink(pt)) {
+            anchor = undefined;
+            return true;
+          }
+          const now = Date.now();
+          if (
+            lastClickCell &&
+            lastClickCell[0] === pt[0] &&
+            lastClickCell[1] === pt[1] &&
+            now - lastClickAt < 400
+          ) {
+            clickCount = (clickCount % 3) + 1;
+          } else {
+            clickCount = 1;
+          }
+          lastClickAt = now;
+          lastClickCell = pt;
+          if (clickCount === 2) {
+            const range: [Point, Point] | null = JSON.parse(grid.wordRangeAt(pt[0], pt[1]));
+            p.selection.set(range);
+            anchor = undefined;
+            return true;
+          }
+          if (clickCount === 3) {
+            const range: [Point, Point] | null = JSON.parse(grid.lineRangeAt(pt[0], pt[1]));
+            p.selection.set(range);
+            anchor = undefined;
+            return true;
+          }
+          anchor = pt;
           p.selection.set(null);
           return true;
         }}
@@ -251,7 +403,7 @@ export function TerminalPane(props: { studio: Studio; pane: Pane }) {
           autoComplete="off"
           submitBehavior="submit"
           pasteBehavior="report"
-          onPaste={(e) => s.type(p, e.text)}
+          onPaste={(e) => handlePaste(e.text)}
           onFocus={() => {
             focused = true;
             s.focus(p);
@@ -259,6 +411,7 @@ export function TerminalPane(props: { studio: Studio; pane: Pane }) {
           }}
           onBlur={() => {
             focused = false;
+            modHeld = false;
             blur();
           }}
           onCompositionChange={(e) => {
@@ -268,11 +421,26 @@ export function TerminalPane(props: { studio: Studio; pane: Pane }) {
           }}
           onChange={(e) => commit(e.value)}
           onKeyDown={(e) => {
+            const mods = e.modifiers as unknown as Record<string, boolean | undefined>;
+            modHeld = !!(mods.meta || mods.super || mods.command || e.modifiers.control);
             if (e.isComposing || e.defaultPrevented) return;
             const k = e.key.toLowerCase().replace(/^arrow/, '');
+            if (pendingPaste()) {
+              if (k === 'enter') {
+                confirmPendingPaste();
+                return;
+              }
+              if (k === 'escape') {
+                cancelPendingPaste();
+                return;
+              }
+            }
             special(e.modifiers.control ? 'ctrl+' + k : k);
           }}
-          onSubmit={() => special('enter')}
+          onSubmit={() => {
+            if (pendingPaste()) confirmPendingPaste();
+            else special('enter');
+          }}
           style={{
             position: 'absolute',
             width: 1,
@@ -283,6 +451,150 @@ export function TerminalPane(props: { studio: Studio; pane: Pane }) {
             top: (p.meta().cursor[0] + 1) * p.meta().cell[1],
           }}
         />
+        <If when={searchOpen()}>
+          <View
+            testID="terminal-search-bar"
+            style={{
+              ...row,
+              position: 'absolute',
+              top: 8,
+              right: 12,
+              zIndex: 20,
+              gap: 4,
+              paddingHorizontal: 8,
+              paddingVertical: 5,
+              borderRadius: 10,
+              borderCurve: 'continuous',
+              backgroundColor: colors().card,
+              borderWidth: 1,
+              borderColor: colors().lineStrong,
+              boxShadow: colors().shadowMd,
+            }}
+          >
+            <Input
+              testID="terminal-search-input"
+              autoFocus
+              value={searchQuery()}
+              placeholder={t('term.searchPlaceholder')}
+              onChange={(e) => updateSearch(e.value)}
+              onSubmit={() => stepSearch(true)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  closeSearch();
+                } else if (e.key === 'Enter' && e.modifiers.shift) {
+                  stepSearch(false);
+                }
+              }}
+              style={{
+                width: 170,
+                height: 24,
+                fontSize: 12,
+                paddingHorizontal: 6,
+                color: colors().ink,
+                placeholderColor: colors().muted,
+                backgroundColor: colors().subtle,
+                borderRadius: 6,
+                borderWidth: 1,
+                borderColor: colors().line,
+              }}
+            />
+            <Text
+              testID="terminal-search-count"
+              style={{
+                fontSize: 11,
+                fontVariant: ['tabular-nums'],
+                color: p.meta().search.total > 0 ? colors().jade : colors().muted,
+                minWidth: 30,
+              }}
+            >
+              {searchBadge()}
+            </Text>
+            <Action
+              size="xs"
+              id="terminal-search-prev"
+              text="↑"
+              on={() => stepSearch(false)}
+            />
+            <Action
+              size="xs"
+              id="terminal-search-next"
+              text="↓"
+              on={() => stepSearch(true)}
+            />
+            <Action
+              size="xs"
+              compact
+              icon="close"
+              id="terminal-search-close"
+              text={t('term.searchClose')}
+              on={closeSearch}
+            />
+          </View>
+        </If>
+        <If when={pendingPaste()}>
+          {(pasteText) => (
+            <View
+              testID="terminal-paste-guard"
+              style={{
+                position: 'absolute',
+                left: 12,
+                right: 12,
+                bottom: 12,
+                zIndex: 25,
+                padding: 10,
+                gap: 6,
+                borderRadius: 11,
+                borderCurve: 'continuous',
+                backgroundColor: colors().card,
+                borderWidth: 1,
+                borderColor: colors().amber,
+                boxShadow: colors().shadowMd,
+              }}
+            >
+              <View style={row}>
+                <Text style={{ flex: 1, fontSize: 12.5, fontWeight: 600, color: colors().amber }}>
+                  {t('term.pasteGuardTitle', { lines: pasteLineCount(pasteText()) })}
+                </Text>
+                <Action
+                  size="xs"
+                  id="cancel-multiline-paste"
+                  text={t('term.pasteCancel')}
+                  on={cancelPendingPaste}
+                />
+                <Action
+                  size="xs"
+                  primary
+                  id="confirm-multiline-paste"
+                  text={t('term.pasteConfirm')}
+                  on={confirmPendingPaste}
+                />
+              </View>
+              <Text style={{ fontSize: 11, color: colors().secondary }}>
+                {t('term.pasteGuardHint')}
+              </Text>
+              <View
+                style={{
+                  padding: 7,
+                  borderRadius: 7,
+                  backgroundColor: colors().subtle,
+                  borderWidth: 1,
+                  borderColor: colors().line,
+                }}
+              >
+                <Text
+                  style={{
+                    fontFamily: 'monospace',
+                    fontSize: 11.5,
+                    color: colors().ink,
+                    numberOfLines: 3,
+                  }}
+                >
+                  {pastePreview(pasteText())}
+                </Text>
+              </View>
+            </View>
+          )}
+        </If>
         <If when={p.meta().scrollback > 0}>
           <View
             style={{

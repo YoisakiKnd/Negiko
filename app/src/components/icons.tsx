@@ -8,13 +8,15 @@ const paths = {
   claude:
     'M12 3v18M3 12h18M5.64 5.64l12.72 12.72M18.36 5.64L5.64 18.36',
   codex:
-    'M12 2.5l8.2 4.75v9.5L12 21.5l-8.2-4.75v-9.5L12 2.5ZM3.8 7.25L12 12l8.2-4.75M12 21.5V12',
+    'M9.2 10.4V5.8C9.2 3.1 14.8 3.1 14.8 5.8V7.5M12 8.8L16 6.5C18.3 5.1 21.1 10 18.8 11.3L17.3 12.2M14.8 10.4L18.8 12.7C21.1 14 18.3 18.9 16 17.5L14.5 16.7M14.8 13.6V18.2C14.8 20.9 9.2 20.9 9.2 18.2V16.5M12 15.2L8 17.5C5.7 18.9 2.9 14 5.2 12.7L6.7 11.8M9.2 13.6L5.2 11.3C2.9 10 5.7 5.1 8 6.5L9.5 7.3',
   pi: 'M4 8.5c.8-2 2.2-2.5 4.5-2.5h11.5M9.5 6L7.5 19M15.5 6v10.5c0 2 1.2 2.8 3 2',
   agy: 'M12 3.5L20 19.5h-3.6L12 10.7 7.6 19.5H4L12 3.5ZM8.5 16h7',
   gemini:
     'M12 2.5C12.8 9 15 11.2 21.5 12 15 12.8 12.8 15 12 21.5 11.2 15 9 12.8 2.5 12 9 11.2 11.2 9 12 2.5Z',
   opencode:
     'M7 4H4v16h3M17 4h3v16h-3M10 9l-3 3 3 3M14 9l3 3-3 3',
+  harness:
+    'M12 3v3M12 18v3M3 12h3M18 12h3M7 7h10a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2ZM9.5 11.5h.01M14.5 11.5h.01M9.5 14.5h5',
 
   // Core navigation & UI icons (24x24 Lucide standard)
   bot: 'M12 8V4H8M5 8h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2ZM2 14h1M21 14h1M9 13v2M15 13v2',
@@ -108,7 +110,7 @@ export function SessionIcon(p: { kind: 'acp' | 'pty'; name: string; size?: numbe
     );
   return (
     <Icon
-      name={p.kind === 'pty' ? 'terminal' : (brand() ?? 'bot')}
+      name={p.kind === 'pty' ? 'terminal' : (brand() ?? 'harness')}
       color={p.kind === 'pty' ? colors().secondary : brand() ? brands[brand()!] : colors().jade}
       size={p.size ?? 15}
     />

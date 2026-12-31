@@ -23,7 +23,6 @@ similar = "2"
 tempfile = "3"
 tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
 tokio-util = { version = "0.7", features = ["compat"] }
-vt100 = "0.16"
 negiko-protocol = { path = "crates/negiko-protocol" }
 async-stream = "0.3"
 async-trait = "0.1"

@@ -874,6 +874,8 @@ test('Studio v2 terminal wheel, live tail, page shortcuts, zoom resize, Clear an
     text:
       '\x1b]0;Build monitor\x07' + Array.from({ length: 140 }, (_, i) => 'Line ' + i + '\r\n').join(''),
   });
+  await app.waitFor('terminal-paste-guard');
+  await app.press('confirm-multiline-paste');
   await app.waitFor('Build monitor');
   await app.wheel('terminal-grid', { y: -180 });
   await app.waitFor('↓ Live (10 lines)');
@@ -1400,4 +1402,58 @@ test('Studio P2 Project-Folder Tree in default zh-CN', async () => {
   await app.press('启动智能体');
   await app.waitFor('acp-input');
   expect(app.texts()).toContain('刚刚');
+});
+
+test('Stage M1: Pure-P2 brand icons, terminal search pill, multiline paste guard & OSC 133 exit status', async () => {
+  const app = await signedIn('macos', {}, 1180);
+  await app.press('Close');
+  await app.press('Studio');
+  await app.waitFor('Projects');
+  // Pure-P2 sidebar removed top rectangular [+ CLI] / [+ Terminal] text buttons
+  expect(app.texts()).not.toContain('+ CLI');
+  expect(app.texts()).not.toContain('+ Terminal');
+
+  // Launch a terminal directly from the project folder row micro-icon
+  await app.press('launch-pty-in-n1-/work');
+  await app.waitFor('Selected: /work');
+  await app.press('Open terminal');
+  await app.waitFor('terminal-grid');
+
+  // Feed OSC 133 command markers + searchable lines (Scenario echoes stdin to PTY stdout)
+  const payload =
+    '\x1b]133;A\x07$ \x1b]133;B\x07\x1b]133;C\x07alpha needle 1\r\nmiddle\r\nomega needle 2\r\n\x1b]133;D;0\x07';
+  await app.paste('terminal-input', { text: payload });
+  await app.waitFor('terminal-paste-guard');
+  await app.press('confirm-multiline-paste');
+  await app.waitFor('terminal-exit-status');
+  expect(app.texts()).toContain('✓');
+
+  // Open Cmd+F search pill, search for "needle", step matches 1/2 -> 2/2, then close
+  await app.press('terminal-search-btn');
+  await app.waitFor('terminal-search-bar');
+  await app.type('terminal-search-input', 'needle');
+  await app.waitFor('1/2');
+  await app.press('terminal-search-next');
+  await app.waitFor('2/2');
+  await app.press('terminal-search-close');
+  await app.waitUntil(() => !app.layout('terminal-search-bar'));
+
+  // Multiline paste guard: cancel prevents injection; confirm injects with bracketed paste
+  await app.paste('terminal-input', { text: 'should_not_run_1\nshould_not_run_2' });
+  await app.waitFor('terminal-paste-guard');
+  await app.press('cancel-multiline-paste');
+  await app.waitUntil(() => !app.layout('terminal-paste-guard'));
+  await app.press('Transcript');
+  expect(app.texts().join('\n')).not.toContain('should_not_run_1');
+  await app.press('Close');
+
+  // Enable bracketed paste and send a failing OSC 133 command (exit 2)
+  await app.paste('terminal-input', { text: '\x1b[?2004h' });
+  await app.paste('terminal-input', {
+    text: '\x1b]133;A\x07\x1b]133;B\x07\x1b]133;C\x07fail_line\r\n\x1b]133;D;2\x07',
+  });
+  await app.waitFor('terminal-paste-guard');
+  await app.press('confirm-multiline-paste');
+  await app.waitFor('! 2');
+  expect(app.texts()).toContain('!');
 });
