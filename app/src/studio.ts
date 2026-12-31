@@ -163,6 +163,7 @@ export class Pane {
   readonly recipeId?: string;
   readonly sshHostId?: string | null;
   readonly closing = signal(false);
+  readonly unreadOutput = signal(false);
   readonly driver = signal<AgentDriver | null>(null);
   readonly externalSessionId = signal<string | null>(null);
   readonly worktreePath = signal<string | null>(null);
@@ -194,6 +195,7 @@ export class Pane {
     bracketed_paste: false,
     shell_cwd: null as string | null,
     last_exit_code: null as number | null,
+    last_command_id: null as number | null,
     search: {
       active: false,
       query: '',
@@ -621,7 +623,15 @@ export class Studio {
   }
   private pending = new Map<string, Pending>();
   private runs = new Map<string, Pane>();
+  private monitorAlertCooldown = new Map<string, number>();
   private stops: (() => void)[] = [];
+  shouldAlertMonitor(key: string, cooldownMs = 60_000): boolean {
+    const now = Date.now();
+    const last = this.monitorAlertCooldown.get(key) ?? 0;
+    if (now - last < cooldownMs) return false;
+    this.monitorAlertCooldown.set(key, now);
+    return true;
+  }
   constructor(readonly w: Workspace) {
     for (const link of [w.local, w.cloud])
       this.stops.push(link.onBinary((packet) => this.binary(link.mode, packet)));
@@ -637,6 +647,7 @@ export class Studio {
       }
       this.visible.set(list);
     }
+    p.unreadOutput.set(false);
     this.focused.set(p);
     this.selectedNode.set(p.node);
     if (p.historical() && p.kind === 'acp' && !p.transcriptLoaded) void this.loadTranscript(p);
@@ -824,13 +835,25 @@ export class Studio {
         child.subagentReports.update((list) => [...list, report]);
         this.refreshGit(child);
       }
+      const detailText =
+        report.summary_text.slice(0, 80) ||
+        (report.changed_files.length
+          ? t('toast.changedFiles', { count: report.changed_files.length })
+          : report.cwd);
+      const jumpTarget = parent ?? child;
+      if (jumpTarget && (this.focused() !== jumpTarget || this.w.view() !== 'Studio')) {
+        jumpTarget.unreadOutput.set(true);
+      }
+      this.w.pushNotification({
+        kind: 'agent',
+        title: t('toast.subagentDone', { agent: report.agent, status: report.status }),
+        detail: detailText,
+        tone: report.status === 'error' ? 'warning' : 'success',
+        paneId: jumpTarget?.id,
+      });
       this.w.pushToast({
         title: t('toast.subagentDone', { agent: report.agent, status: report.status }),
-        detail:
-          report.summary_text.slice(0, 80) ||
-          (report.changed_files.length
-            ? t('toast.changedFiles', { count: report.changed_files.length })
-            : report.cwd),
+        detail: detailText,
         tone: report.status === 'error' ? 'warning' : 'success',
         actionLabel: parent ? t('toast.inspect') : child ? t('toast.open') : undefined,
         onAction: () => {
@@ -1198,6 +1221,17 @@ export class Studio {
   }
   private agentEvent(p: Pane, e: AgentEvent) {
     p.touch();
+    const unfocused = this.focused() !== p || this.w.view() !== 'Studio';
+    if (
+      unfocused &&
+      (e.kind === 'text_delta' ||
+        e.kind === 'tool_call_started' ||
+        e.kind === 'permission_required' ||
+        e.kind === 'turn_completed' ||
+        e.kind === 'error')
+    ) {
+      p.unreadOutput.set(true);
+    }
     if (e.kind === 'session_state') {
       p.sessionState.set(e.state);
       p.driver.set(e.state.driver);
@@ -1213,7 +1247,14 @@ export class Studio {
     if (e.kind === 'permission_required') {
       if (e.session_id === p.sessionId && !p.permissions().some((r) => r.request_id === e.request_id)) {
         p.permissions.update((list) => [...list, e]);
-        if (this.focused() !== p || this.w.view() !== 'Studio') {
+        this.w.pushNotification({
+          kind: 'agent',
+          title: t('toast.needsApproval', { name: p.title() }),
+          detail: e.title,
+          tone: 'warning',
+          paneId: p.id,
+        });
+        if (unfocused) {
           this.w.pushToast({
             title: t('toast.needsApproval', { name: p.title() }),
             detail: e.title,
@@ -1328,6 +1369,8 @@ export class Studio {
     const p = this.panes().find((p) => p.mode === mode && p.sessionId === b.session_id);
     if (!p?.grid || p.closed()) return;
     try {
+      const prevCmdId = p.meta().last_command_id;
+      const prevExit = p.meta().last_exit_code;
       if (b.kind === 3) {
         this.clearSnapshot(p);
         p.grid.restore(b.payload);
@@ -1338,6 +1381,30 @@ export class Studio {
       else return;
       p.paint();
       p.touch();
+      if (b.kind === 2) {
+        const unfocused = this.focused() !== p || this.w.view() !== 'Studio';
+        if (unfocused && b.payload.length > 0) {
+          p.unreadOutput.set(true);
+        }
+        const nextCmdId = p.meta().last_command_id;
+        const nextExit = p.meta().last_exit_code;
+        const cmdCompleted =
+          (nextCmdId != null && nextCmdId !== prevCmdId) ||
+          (nextCmdId == null && nextExit != null && nextExit !== prevExit);
+        if (unfocused && cmdCompleted) {
+          p.unreadOutput.set(true);
+          const ok = nextExit === 0;
+          this.w.pushNotification({
+            kind: 'command',
+            title: ok
+              ? t('notice.cmdOk', { pane: p.title() })
+              : t('notice.cmdFail', { pane: p.title(), code: nextExit ?? '?' }),
+            detail: p.cwd,
+            tone: ok ? 'success' : 'danger',
+            paneId: p.id,
+          });
+        }
+      }
     } catch (e) {
       this.fail(e);
     }

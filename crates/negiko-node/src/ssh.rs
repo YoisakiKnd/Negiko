@@ -90,6 +90,15 @@ pub fn validate_profile(profile: &SshHostProfile) -> Result<()> {
             "invalid SFTP override command"
         );
     }
+    if let Some(cmd) = &profile.monitor_command_override {
+        ensure!(
+            !cmd.is_empty()
+                && !cmd[0].trim().is_empty()
+                && !cmd[0].starts_with('-')
+                && cmd.iter().all(|part| !part.contains('\0')),
+            "invalid monitor override command"
+        );
+    }
     Ok(())
 }
 
@@ -214,6 +223,25 @@ pub fn sftp_subsystem_command(profile: &SshHostProfile) -> Result<(String, Vec<S
     push_common_options(&mut args, profile);
     args.extend(["--".into(), profile.host.clone(), "sftp".into()]);
     Ok((ssh_program(), args))
+}
+
+/// Build a bounded `RemoteTarget` for zero-daemon SSH Linux monitoring.
+pub fn monitor_target(profile: &SshHostProfile) -> Result<negiko_monitor::RemoteTarget> {
+    validate_profile(profile)?;
+    let (program, extra_args) = if let Some(override_cmd) = &profile.monitor_command_override {
+        (PathBuf::from(&override_cmd[0]), override_cmd[1..].to_vec())
+    } else {
+        (PathBuf::from(ssh_program()), vec![])
+    };
+    Ok(negiko_monitor::RemoteTarget {
+        program,
+        extra_args,
+        host: profile.host.clone(),
+        user: profile.user.clone(),
+        port: profile.port,
+        identity_file: profile.identity_file.clone(),
+        jump_host: profile.jump_host.clone(),
+    })
 }
 
 /// Non-interactive single-command execution over `ssh -T` (for remote Git & Bot tools).
@@ -479,6 +507,7 @@ pub fn parse_ssh_config(text: &str) -> Vec<SshHostProfile> {
                         remote_forwards: vec![],
                         default_dir: None,
                         sftp_command_override: None,
+                        monitor_command_override: None,
                     },
                 ));
             }
@@ -579,6 +608,7 @@ mod tests {
             remote_forwards: vec!["9000:localhost:3000".into()],
             default_dir: Some("~/train".into()),
             sftp_command_override: None,
+            monitor_command_override: None,
         }
     }
 

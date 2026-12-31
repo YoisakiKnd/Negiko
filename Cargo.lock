@@ -1717,6 +1717,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "negiko-monitor"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "negiko-term",
+]
+
+[[package]]
 name = "negiko-node"
 version = "0.1.0"
 dependencies = [
@@ -1726,6 +1734,7 @@ dependencies = [
  "cap-std",
  "futures-util",
  "negiko-llm",
+ "negiko-monitor",
  "negiko-protocol",
  "negiko-term",
  "portable-pty",

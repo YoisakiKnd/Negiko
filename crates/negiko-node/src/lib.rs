@@ -26,9 +26,11 @@ use config::NodeConfig;
 use futures_util::TryStreamExt;
 use local_ops::{DenyUnlisted, LocalConfirmation, canonical_dir};
 use negiko_llm::{LlmClient, LlmRequest, WebClient};
+use negiko_monitor::{LocalMonitor, RemoteMonitor};
 use negiko_protocol::{
-    BinaryFrame, CanonicalThread, ControlFrame, ControlOp as Op, FrameKind, NodeSummary,
-    ProviderProfile, ProviderScope, PublicProviderInfo, SecurityMode, SshHostProfile, UnifiedEvent,
+    BinaryFrame, CanonicalThread, ControlFrame, ControlOp as Op, FrameKind, MonitorData,
+    NodeSummary, ProcessMetric, ProviderProfile, ProviderScope, PublicProviderInfo, SecurityMode,
+    SshHostProfile, UnifiedEvent,
 };
 use pty_manager::PtyManager;
 use std::{
@@ -130,6 +132,8 @@ struct Core {
     policy: watch::Sender<Policy>,
     providers: Mutex<Vec<ProviderProfile>>,
     ssh_hosts: Mutex<Vec<SshHostProfile>>,
+    local_monitor: Arc<Mutex<LocalMonitor>>,
+    remote_monitors: Arc<Mutex<HashMap<String, Arc<Mutex<RemoteMonitor>>>>>,
     confirm: Arc<dyn LocalConfirmation>,
     bus: Bus,
     ptys: PtyManager,
@@ -189,6 +193,8 @@ impl NodeHandle {
             }),
             providers: Mutex::new(std::mem::take(&mut config.providers)),
             ssh_hosts: Mutex::new(std::mem::take(&mut config.ssh_hosts)),
+            local_monitor: Arc::new(Mutex::new(LocalMonitor::new())),
+            remote_monitors: Arc::default(),
             config,
             confirm,
             ptys: PtyManager::new(bus.clone()),
@@ -486,8 +492,10 @@ impl NodeHandle {
             Op::SshHostList => self.ssh_host_entries(),
             Op::SshHostUpsert { host } => {
                 ensure!(
-                    origin == Origin::Local || host.sftp_command_override.is_none(),
-                    "sftp_command_override is local only"
+                    origin == Origin::Local
+                        || (host.sftp_command_override.is_none()
+                            && host.monitor_command_override.is_none()),
+                    "SSH command overrides are local only"
                 );
                 ssh::validate_profile(&host)?;
                 if origin == Origin::Hub {
@@ -531,6 +539,7 @@ impl NodeHandle {
                 }
                 *list = next;
                 drop(list);
+                core.remote_monitors.lock().unwrap().remove(&host_id);
                 self.ssh_host_entries()
             }
             Op::SftpListDir { ssh_host_id, path } => {
@@ -652,6 +661,61 @@ impl NodeHandle {
                     self.authorize(origin)?;
                 }
                 ssh::ssh_exec(&profile, &cwd, &command, timeout_ms).await?
+            }
+            Op::MonitorQuery {
+                ssh_host_id,
+                include_disk,
+            } => {
+                let snapshot = if let Some(ssh_id) = ssh_host_id {
+                    let profile = self.resolve_ssh_host(&ssh_id)?;
+                    let target = ssh::monitor_target(&profile)?;
+                    let monitor = {
+                        let mut map = core.remote_monitors.lock().unwrap();
+                        let needs_new = map
+                            .get(&profile.id)
+                            .is_none_or(|m| m.lock().unwrap().target() != &target);
+                        if needs_new {
+                            let created = Arc::new(Mutex::new(RemoteMonitor::new(target)));
+                            map.insert(profile.id.clone(), created.clone());
+                            created
+                        } else {
+                            map.get(&profile.id).unwrap().clone()
+                        }
+                    };
+                    tokio::task::spawn_blocking(move || {
+                        monitor.lock().unwrap().sample(include_disk)
+                    })
+                    .await??
+                } else {
+                    let monitor = core.local_monitor.clone();
+                    tokio::task::spawn_blocking(move || {
+                        monitor.lock().unwrap().sample(include_disk)
+                    })
+                    .await??
+                };
+                Op::MonitorSnapshot(MonitorData {
+                    cpu_percent: snapshot.cpu_percent,
+                    cores: snapshot.cores,
+                    mem_used_bytes: snapshot.mem_used_bytes,
+                    mem_total_bytes: snapshot.mem_total_bytes,
+                    disk_used_bytes: snapshot.disk_used_bytes,
+                    disk_total_bytes: snapshot.disk_total_bytes,
+                    disk_mount: snapshot.disk_mount,
+                    net_down_bps: snapshot.net_down_bps,
+                    net_up_bps: snapshot.net_up_bps,
+                    top_processes: snapshot
+                        .top_processes
+                        .into_iter()
+                        .map(|p| ProcessMetric {
+                            pid: p.pid,
+                            name: p.name,
+                            cpu_percent: p.cpu_percent,
+                            memory_bytes: p.memory_bytes,
+                        })
+                        .collect(),
+                    latency_ms: snapshot.latency_ms,
+                    sampled_at_ms: snapshot.sampled_at_ms,
+                })
             }
             Op::AcpSpawn {
                 agent,

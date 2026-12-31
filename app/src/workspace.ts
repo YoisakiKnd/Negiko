@@ -14,7 +14,10 @@ import {
   type Provider,
   type Session,
   type User,
+  type WorkspaceNotice,
 } from './types';
+
+export type InspectorTab = 'Files' | 'Git & Worktrees' | 'Monitor' | 'Recipes';
 
 export type ToastItem = {
   id: string;
@@ -54,6 +57,10 @@ export class Workspace {
   readonly sidebarVisible = signal(true);
   readonly studioInspector = signal(true);
   readonly studioInspectorTouched = signal(false);
+  readonly inspectorTab = signal<InspectorTab>('Files');
+  readonly monitorAlertsEnabled = signal(true);
+  readonly monitorAlertThreshold = signal(90);
+  readonly notifications = signal<WorkspaceNotice[]>([]);
   readonly commandAction = signal<{
     kind: 'new-acp' | 'new-pty' | 'new-pin' | 'new-ssh' | 'new-bot' | 'switch-model';
     nonce: number;
@@ -65,6 +72,23 @@ export class Workspace {
   toggleInspector() {
     this.studioInspectorTouched.set(true);
     this.studioInspector.set(!this.studioInspector());
+  }
+  openInspectorTab(tab: InspectorTab) {
+    this.view.set('Studio');
+    this.inspectorTab.set(tab);
+    this.studioInspectorTouched.set(true);
+    this.studioInspector.set(true);
+  }
+  pushNotification(notice: Omit<WorkspaceNotice, 'id' | 'timestamp'>) {
+    const entry: WorkspaceNotice = {
+      ...notice,
+      id: crypto.randomUUID(),
+      timestamp: Date.now(),
+    };
+    this.notifications.update((list) => [entry, ...list].slice(0, 50));
+  }
+  clearNotifications() {
+    this.notifications.set([]);
   }
   openSettings() {
     this.settings.set(this.mode() === 'Local' || this.account() ? 'Providers' : 'Account');

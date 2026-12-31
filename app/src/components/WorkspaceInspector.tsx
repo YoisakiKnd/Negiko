@@ -1,15 +1,95 @@
-import { effect, signal, Scroll, Text, View } from 'nsh';
+import { cleanup, effect, signal, Scroll, Text, View } from 'nsh';
 import { Editor, Input } from 'nsh/base';
 import { colors } from '../theme';
-import { t } from '../i18n';
+import { appLocale, t, type MessageKey } from '../i18n';
 import { joinPath, type Pane, type Studio } from '../studio';
-import { leaf } from '../sessions';
+import { compactAge, leaf } from '../sessions';
 import { useTitleBar } from './Chrome';
-import { Action, Segments, card, label, row, wrap } from './kit';
+import { Action, Flag, Segments, card, row, wrap } from './kit';
 import { Patch } from './StreamMessage';
-import type { FileEntry, WorktreeInfo } from '../types';
+import type { InspectorTab } from '../workspace';
+import type { FileEntry, MonitorData, WorktreeInfo } from '../types';
 
 const editors = { cursor: 'Cursor', vscode: 'VS Code', zed: 'Zed', finder: 'Finder' };
+
+function formatBytes(bytes: number): string {
+  const gib = 1024 * 1024 * 1024;
+  const mib = 1024 * 1024;
+  if (bytes >= gib) return (bytes / gib).toFixed(1) + ' GiB';
+  if (bytes >= mib) return Math.round(bytes / mib) + ' MiB';
+  return Math.round(bytes / 1024) + ' KiB';
+}
+
+function formatRate(bps: number | null | undefined): string {
+  if (bps == null) return '—';
+  const mb = 1024 * 1024;
+  if (bps >= mb) return (bps / mb).toFixed(1) + ' MB/s';
+  if (bps >= 1024) return (bps / 1024).toFixed(1) + ' KB/s';
+  return bps + ' B/s';
+}
+
+function pctOf(used: number, total: number): number {
+  if (total <= 0) return 0;
+  return Math.min(100, Math.max(0, (used / total) * 100));
+}
+
+function meterColor(pct: number): string {
+  if (pct >= 90) return colors().danger;
+  if (pct >= 75) return colors().amber;
+  return colors().jade;
+}
+
+function MeterBar(props: { label: string; meta: string; pct: number; testID?: string }) {
+  const clamped = () => Math.min(100, Math.max(0, props.pct));
+  const color = () => meterColor(clamped());
+  return (
+    <View testID={props.testID} style={{ gap: 4 }}>
+      <View style={{ ...row, gap: 6 }}>
+        <Text style={{ fontSize: 11.5, fontWeight: 600, color: colors().ink, flex: 1 }}>
+          {props.label}
+        </Text>
+        <Text
+          style={{
+            fontSize: 11,
+            color: colors().secondary,
+            fontVariant: ['tabular-nums'],
+          }}
+        >
+          {props.meta}
+        </Text>
+        <Text
+          style={{
+            fontSize: 11.5,
+            fontWeight: 700,
+            color: color(),
+            fontVariant: ['tabular-nums'],
+            minWidth: 40,
+            textAlign: 'right',
+          }}
+        >
+          {clamped().toFixed(0) + '%'}
+        </Text>
+      </View>
+      <View
+        style={{
+          height: 6,
+          borderRadius: 3,
+          backgroundColor: colors().subtle,
+          overflow: 'hidden',
+        }}
+      >
+        <View
+          style={{
+            height: 6,
+            width: `${Number(clamped().toFixed(1))}%`,
+            borderRadius: 3,
+            backgroundColor: color(),
+          }}
+        />
+      </View>
+    </View>
+  );
+}
 
 async function sha256Hex(text: string): Promise<string | null> {
   try {
@@ -23,7 +103,12 @@ async function sha256Hex(text: string): Promise<string | null> {
 export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: () => void }) {
   const { studio: s, pane: p, close } = props;
   const tb = useTitleBar();
-  const tab = signal<'Files' | 'Git & Worktrees' | 'Recipes'>('Files');
+  const tab = s.w.inspectorTab;
+
+  // Monitor tab state (zero idle polling when hidden or on another tab)
+  const monitorSnap = signal<MonitorData | null>(null),
+    monitorError = signal(''),
+    monitorLoading = signal(false);
 
   // Files tab state
   const dir = signal(p.cwd),
@@ -108,6 +193,15 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
           expectedSha.set(r.sha256);
           dirty.set(false);
           statusMsg.set(t('inspector.saved'));
+          if (p.sshHostId) {
+            s.w.pushNotification({
+              kind: 'sftp',
+              title: t('notice.sftpSaved', { name: leaf(path) }),
+              detail: `ssh://${s.sshHostLabel(p.node, p.sshHostId)}:${path}`,
+              tone: 'success',
+              paneId: p.id,
+            });
+          }
           s.refreshGit(p);
         }
       })
@@ -351,10 +445,104 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
       .finally(() => busy.set(false));
   };
 
+  let pollTimer: ReturnType<typeof setInterval> | undefined;
+  let pollEpoch = 0;
+  let disposed = false;
+
+  const checkThresholdAlerts = (snap: MonitorData) => {
+    if (!s.w.monitorAlertsEnabled()) return;
+    const threshold = s.w.monitorAlertThreshold();
+    const targetName = p.sshHostId ? s.sshHostLabel(p.node, p.sshHostId) : s.machine(p.node);
+    const targetKey = `${p.node}:${p.sshHostId ?? 'local'}`;
+    const checks: { key: string; metric: string; value: number }[] = [
+      { key: 'cpu', metric: t('monitor.cpu'), value: snap.cpu_percent },
+      { key: 'mem', metric: t('monitor.memory'), value: pctOf(snap.mem_used_bytes, snap.mem_total_bytes) },
+    ];
+    if (snap.disk_total_bytes > 0) {
+      checks.push({
+        key: 'disk',
+        metric: t('monitor.disk'),
+        value: pctOf(snap.disk_used_bytes, snap.disk_total_bytes),
+      });
+    }
+    for (const c of checks) {
+      if (c.value >= threshold && s.shouldAlertMonitor(`${targetKey}:${c.key}`)) {
+        const title = t('monitor.alertTitle', { metric: c.metric, pct: threshold });
+        const detail = t('monitor.alertDetail', {
+          target: targetName,
+          value: Math.round(c.value),
+        });
+        s.w.pushNotification({
+          kind: 'monitor',
+          title,
+          detail,
+          tone: 'danger',
+          paneId: p.id,
+        });
+        s.w.pushToast({
+          title,
+          detail,
+          tone: 'warning',
+        });
+      }
+    }
+  };
+
+  const queryMonitor = (includeDisk: boolean, epoch: number, showBusy = false) => {
+    if (disposed || epoch !== pollEpoch) return;
+    if (showBusy) monitorLoading.set(true);
+    void s
+      .request(p.node, {
+        op: 'monitor.query',
+        ...(p.sshHostId ? { ssh_host_id: p.sshHostId } : {}),
+        include_disk: includeDisk,
+      })
+      .then((r) => {
+        if (disposed || epoch !== pollEpoch) return;
+        if (r.op === 'monitor.snapshot') {
+          monitorSnap.set(r);
+          monitorError.set('');
+          checkThresholdAlerts(r);
+        }
+      })
+      .catch((err) => {
+        if (disposed || epoch !== pollEpoch) return;
+        monitorError.set(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (showBusy && !disposed && epoch === pollEpoch) monitorLoading.set(false);
+      });
+  };
+
+  const stopMonitorPolling = () => {
+    pollEpoch++;
+    if (pollTimer !== undefined) {
+      clearInterval(pollTimer);
+      pollTimer = undefined;
+    }
+  };
+
+  cleanup(() => {
+    disposed = true;
+    stopMonitorPolling();
+  });
+
   effect(() => {
     const current = tab();
+    stopMonitorPolling();
     if (current === 'Files') loadDir(p.cwd);
     else if (current === 'Git & Worktrees') refreshBranches();
+    else if (current === 'Monitor') {
+      const epoch = pollEpoch;
+      let tick = 0;
+      const poll = () => {
+        const includeDisk = tick === 0 || tick % 6 === 0;
+        tick++;
+        queryMonitor(includeDisk, epoch);
+      };
+      poll();
+      pollTimer = setInterval(poll, p.sshHostId ? 3000 : 1500);
+    }
   });
 
   const parentDir = () =>
@@ -478,14 +666,15 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
 
         <Segments
           size="xs"
-          items={['Files', 'Git & Worktrees', 'Recipes']}
+          items={['Files', 'Git & Worktrees', 'Monitor', 'Recipes']}
           labels={{
             Files: isSsh() ? t('ssh.sftpFiles') : t('inspector.tab.files'),
             'Git & Worktrees': t('inspector.tab.git'),
+            Monitor: t('inspector.tab.monitor'),
             Recipes: t('inspector.tab.recipes'),
           }}
           value={tab()}
-          set={(v) => tab.set(v as 'Files' | 'Git & Worktrees' | 'Recipes')}
+          set={(v) => tab.set(v as InspectorTab)}
         />
 
         <If when={tab() === 'Files'}>
@@ -883,32 +1072,353 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
           </Scroll>
         </If>
 
-        <If when={tab() === 'Recipes'}>
-          <Scroll style={{ flex: 1 }} contentStyle={{ gap: 8 }}>
-            <Text style={{ fontSize: 11, fontWeight: 600, color: colors().muted }}>
-              {t('inspector.recipesHeader')}
-            </Text>
-            <View style={{ ...wrap, gap: 4 }}>
-              <Each of={machine()?.recipes}>
-                {(recipe) => (
-                  <Action
-                    size="xs"
-                    variant="subtle"
-                    icon="play"
-                    id={'Run ' + recipe()}
-                    text={t('inspector.runRecipe', { name: recipe() })}
-                    on={() => s.recipe(p, recipe())}
-                  />
-                )}
-              </Each>
+        <If when={tab() === 'Monitor'}>
+          <Scroll style={{ flex: 1 }} contentStyle={{ gap: 8, paddingBottom: 12 }}>
+            <View testID="monitor-header-card" style={{ ...card, padding: 10, gap: 6 }}>
+              <View style={{ ...row, gap: 6 }}>
+                <Text
+                  style={{
+                    fontSize: 12,
+                    fontWeight: 600,
+                    color: colors().ink,
+                    flex: 1,
+                    numberOfLines: 1,
+                  }}
+                >
+                  {isSsh()
+                    ? '🖥 ' +
+                      t('monitor.remoteSampling', {
+                        host: s.sshHostLabel(p.node, p.sshHostId),
+                      })
+                    : '💻 ' + t('monitor.localSampling')}
+                </Text>
+                <If when={monitorSnap()?.latency_ms != null}>
+                  <View
+                    testID="monitor-latency-pill"
+                    style={{
+                      paddingHorizontal: 6,
+                      paddingVertical: 1,
+                      borderRadius: 5,
+                      backgroundColor: colors().soft,
+                      borderWidth: 1,
+                      borderColor: colors().focusRing,
+                    }}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 10.5,
+                        fontWeight: 600,
+                        color: colors().jade,
+                        fontVariant: ['tabular-nums'],
+                      }}
+                    >
+                      {monitorSnap()!.latency_ms + 'ms'}
+                    </Text>
+                  </View>
+                </If>
+                <Action
+                  size="xs"
+                  compact
+                  icon="refresh"
+                  id="Refresh monitor"
+                  text={t('common.refresh')}
+                  disabled={monitorLoading()}
+                  on={() => queryMonitor(true, pollEpoch, true)}
+                />
+              </View>
+              <Text style={{ fontSize: 11, color: colors().muted }}>
+                {t('monitor.zeroSysinfoCaption')}
+              </Text>
+              <Flag
+                id="monitor-alert-toggle"
+                text={t('monitor.alertToggle', { pct: s.w.monitorAlertThreshold() })}
+                checked={s.w.monitorAlertsEnabled()}
+                set={(v) => s.w.monitorAlertsEnabled.set(v)}
+              />
             </View>
-            <If when={p.recipe()}>
-              <View selectable style={{ ...card, padding: 10 }}>
-                <Text style={{ fontFamily: 'monospace', fontSize: 12, color: colors().ink }}>
-                  {p.recipe()}
+
+            <If when={monitorError()}>
+              <View
+                style={{
+                  ...card,
+                  padding: 10,
+                  borderColor: colors().danger,
+                  backgroundColor: colors().dangerSoft,
+                }}
+              >
+                <Text style={{ fontSize: 11.5, color: colors().danger }}>
+                  {t('monitor.error', { msg: monitorError() })}
                 </Text>
               </View>
             </If>
+
+            <If
+              when={monitorSnap()}
+              else={
+                <View style={{ ...card, padding: 12, alignItems: 'center' }}>
+                  <Text style={{ fontSize: 12, color: colors().muted }}>{t('common.loading')}</Text>
+                </View>
+              }
+            >
+              {(snap) => (
+                <View style={{ gap: 8 }}>
+                  <View testID="monitor-metrics-card" style={{ ...card, padding: 10, gap: 10 }}>
+                    <MeterBar
+                      testID="monitor-cpu-meter"
+                      label={t('monitor.cpu')}
+                      meta={t('monitor.cores', { n: snap().cores })}
+                      pct={snap().cpu_percent}
+                    />
+                    <MeterBar
+                      testID="monitor-mem-meter"
+                      label={t('monitor.memory')}
+                      meta={
+                        formatBytes(snap().mem_used_bytes) +
+                        ' / ' +
+                        formatBytes(snap().mem_total_bytes)
+                      }
+                      pct={pctOf(snap().mem_used_bytes, snap().mem_total_bytes)}
+                    />
+                    <MeterBar
+                      testID="monitor-disk-meter"
+                      label={
+                        t('monitor.disk') +
+                        (snap().disk_mount ? ' (' + snap().disk_mount + ')' : '')
+                      }
+                      meta={
+                        snap().disk_total_bytes > 0
+                          ? formatBytes(snap().disk_used_bytes) +
+                            ' / ' +
+                            formatBytes(snap().disk_total_bytes)
+                          : t('monitor.unavailable')
+                      }
+                      pct={pctOf(snap().disk_used_bytes, snap().disk_total_bytes)}
+                    />
+                    <View
+                      testID="monitor-net-row"
+                      style={{
+                        ...row,
+                        paddingTop: 6,
+                        borderTopWidth: 1,
+                        borderColor: colors().line,
+                      }}
+                    >
+                      <Text style={{ fontSize: 11.5, fontWeight: 600, color: colors().ink, flex: 1 }}>
+                        {t('monitor.network')}
+                      </Text>
+                      <Text
+                        style={{
+                          fontFamily: 'monospace',
+                          fontSize: 11,
+                          color: colors().secondary,
+                          fontVariant: ['tabular-nums'],
+                        }}
+                      >
+                        {snap().net_down_bps != null || snap().net_up_bps != null
+                          ? `↓ ${formatRate(snap().net_down_bps)} / ↑ ${formatRate(snap().net_up_bps)}`
+                          : t('monitor.unavailable')}
+                      </Text>
+                    </View>
+                  </View>
+
+                  <View testID="monitor-top-procs" style={{ ...card, padding: 10, gap: 6 }}>
+                    <Text style={{ fontSize: 11, fontWeight: 600, color: colors().muted }}>
+                      {t('monitor.topProcs')}
+                    </Text>
+                    <If
+                      when={snap().top_processes.length > 0}
+                      else={
+                        <Text style={{ fontSize: 11.5, color: colors().muted }}>
+                          {t('monitor.noProcs')}
+                        </Text>
+                      }
+                    >
+                      <Each of={snap().top_processes} key={(proc) => String(proc.pid)}>
+                        {(proc) => (
+                          <View
+                            style={{
+                              ...row,
+                              gap: 6,
+                              paddingVertical: 3,
+                              borderTopWidth: 1,
+                              borderColor: colors().line,
+                            }}
+                          >
+                            <Text
+                              style={{
+                                flex: 1,
+                                fontFamily: 'monospace',
+                                fontSize: 11.5,
+                                color: colors().ink,
+                                numberOfLines: 1,
+                              }}
+                            >
+                              {proc().name}
+                            </Text>
+                            <Text
+                              style={{
+                                fontFamily: 'monospace',
+                                fontSize: 11,
+                                fontWeight: 600,
+                                color: meterColor(proc().cpu_percent),
+                                fontVariant: ['tabular-nums'],
+                              }}
+                            >
+                              {proc().cpu_percent.toFixed(1) + '%'}
+                            </Text>
+                            <Text
+                              style={{
+                                fontFamily: 'monospace',
+                                fontSize: 11,
+                                color: colors().secondary,
+                                fontVariant: ['tabular-nums'],
+                                minWidth: 56,
+                                textAlign: 'right',
+                              }}
+                            >
+                              {formatBytes(proc().memory_bytes)}
+                            </Text>
+                          </View>
+                        )}
+                      </Each>
+                    </If>
+                  </View>
+                </View>
+              )}
+            </If>
+          </Scroll>
+        </If>
+
+        <If when={tab() === 'Recipes'}>
+          <Scroll style={{ flex: 1 }} contentStyle={{ gap: 10, paddingBottom: 12 }}>
+            <View testID="notification-center" style={{ ...card, padding: 10, gap: 6 }}>
+              <View style={row}>
+                <Text style={{ fontSize: 11, fontWeight: 600, color: colors().muted, flex: 1 }}>
+                  {t('notice.header', { n: s.w.notifications().length })}
+                </Text>
+                <If when={s.w.notifications().length > 0}>
+                  <Action
+                    size="xs"
+                    variant="subtle"
+                    id="clear-notifications"
+                    text={t('notice.clear')}
+                    on={() => s.w.clearNotifications()}
+                  />
+                </If>
+              </View>
+              <If
+                when={s.w.notifications().length > 0}
+                else={
+                  <Text style={{ fontSize: 11.5, color: colors().muted }}>{t('notice.empty')}</Text>
+                }
+              >
+                <Each of={s.w.notifications()} key={(item) => item.id}>
+                  {(item) => {
+                    const toneColor = () =>
+                      item().tone === 'danger'
+                        ? colors().danger
+                        : item().tone === 'warning'
+                          ? colors().amber
+                          : colors().jade;
+                    return (
+                      <View
+                        testID={'notice-' + item().id}
+                        role="button"
+                        accessibilityLabel={item().title}
+                        onPress={() => {
+                          const pid = item().paneId;
+                          if (!pid) return;
+                          const target = s.panes().find((pane) => pane.id === pid);
+                          if (target) s.focus(target);
+                        }}
+                        hoverStyle={{ backgroundColor: colors().hover }}
+                        style={{
+                          paddingHorizontal: 8,
+                          paddingVertical: 6,
+                          borderRadius: 7,
+                          borderCurve: 'continuous',
+                          borderLeftWidth: 2,
+                          borderLeftColor: toneColor(),
+                          backgroundColor: colors().subtle,
+                          gap: 2,
+                          cursor: item().paneId ? 'pointer' : 'default',
+                        }}
+                      >
+                        <View style={{ ...row, gap: 6 }}>
+                          <Text
+                            style={{
+                              fontSize: 10,
+                              fontWeight: 600,
+                              color: toneColor(),
+                            }}
+                          >
+                            {t(('notice.kind.' + item().kind) as MessageKey)}
+                          </Text>
+                          <Text
+                            style={{
+                              flex: 1,
+                              fontSize: 11.5,
+                              fontWeight: 600,
+                              color: colors().ink,
+                              numberOfLines: 1,
+                            }}
+                          >
+                            {item().title}
+                          </Text>
+                          <Text
+                            style={{
+                              fontSize: 10.5,
+                              color: colors().muted,
+                              fontVariant: ['tabular-nums'],
+                            }}
+                          >
+                            {compactAge(item().timestamp, Date.now(), false, appLocale())}
+                          </Text>
+                        </View>
+                        <If when={item().detail}>
+                          <Text
+                            style={{
+                              fontSize: 11,
+                              color: colors().secondary,
+                              numberOfLines: 2,
+                            }}
+                          >
+                            {item().detail}
+                          </Text>
+                        </If>
+                      </View>
+                    );
+                  }}
+                </Each>
+              </If>
+            </View>
+
+            <View style={{ gap: 6 }}>
+              <Text style={{ fontSize: 11, fontWeight: 600, color: colors().muted }}>
+                {t('inspector.recipesHeader')}
+              </Text>
+              <View style={{ ...wrap, gap: 4 }}>
+                <Each of={machine()?.recipes}>
+                  {(recipe) => (
+                    <Action
+                      size="xs"
+                      variant="subtle"
+                      icon="play"
+                      id={'Run ' + recipe()}
+                      text={t('inspector.runRecipe', { name: recipe() })}
+                      on={() => s.recipe(p, recipe())}
+                    />
+                  )}
+                </Each>
+              </View>
+              <If when={p.recipe()}>
+                <View selectable style={{ ...card, padding: 10 }}>
+                  <Text style={{ fontFamily: 'monospace', fontSize: 12, color: colors().ink }}>
+                    {p.recipe()}
+                  </Text>
+                </View>
+              </If>
+            </View>
           </Scroll>
         </If>
       </View>

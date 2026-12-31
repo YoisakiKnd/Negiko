@@ -78,6 +78,8 @@ const paths = {
     'M3 7a2 2 0 0 1 2-2h4.2l2 2.4H19a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7ZM12 11v6M9 14h6',
   command:
     'M7 4a3 3 0 1 0 3 3v10a3 3 0 1 0-3-3h10a3 3 0 1 0-3 3V7a3 3 0 1 0 3 3H7',
+  bell: 'M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9ZM13.73 21a2 2 0 0 1-3.46 0',
+  activity: 'M22 12h-4l-3 9L9 3l-3 9H2',
 };
 
 export type Glyph = keyof typeof paths;

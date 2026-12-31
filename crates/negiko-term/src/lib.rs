@@ -829,6 +829,10 @@ impl ScreenState {
         self.term.shell.last_exit_code()
     }
 
+    pub fn last_command_id(&self) -> Option<u64> {
+        self.term.shell.last_command_id()
+    }
+
     // ---- Kitty Inline Graphics ----
 
     pub fn graphics_revision(&self) -> u64 {

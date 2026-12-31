@@ -198,6 +198,7 @@ impl TerminalBuffer {
             "bracketed_paste": s.bracketed_paste(),
             "shell_cwd": s.shell_cwd(),
             "last_exit_code": s.last_exit_code(),
+            "last_command_id": s.last_command_id(),
             "search": s.search_state(),
         }))
     }

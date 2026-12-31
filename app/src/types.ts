@@ -288,6 +288,38 @@ export type SshHostProfile = {
   default_dir?: string | null;
 };
 
+export type ProcessMetric = {
+  pid: number;
+  name: string;
+  cpu_percent: number;
+  memory_bytes: number;
+};
+
+export type MonitorData = {
+  cpu_percent: number;
+  cores: number;
+  mem_used_bytes: number;
+  mem_total_bytes: number;
+  disk_used_bytes: number;
+  disk_total_bytes: number;
+  disk_mount?: string | null;
+  net_down_bps?: number | null;
+  net_up_bps?: number | null;
+  top_processes: ProcessMetric[];
+  latency_ms?: number | null;
+  sampled_at_ms: number;
+};
+
+export type WorkspaceNotice = {
+  id: string;
+  kind: 'command' | 'agent' | 'sftp' | 'monitor';
+  title: string;
+  detail: string;
+  tone: 'success' | 'warning' | 'danger';
+  paneId?: string;
+  timestamp: number;
+};
+
 export type NodeConfig = {
   op: 'local.config_state';
   agents: AgentDefinition[];
@@ -338,6 +370,7 @@ export type StudioOp =
   | { op: 'pty.foreground_state'; session_id: string; foreground_program: string | null }
   | { op: 'ssh.host_entries'; configured: SshHostProfile[]; discovered: SshHostProfile[] }
   | { op: 'sftp.entries'; path: string; entries: FileEntry[] }
+  | ({ op: 'monitor.snapshot' } & MonitorData)
   | { op: 'acp.closed'; session_id: string; reason: string }
   | { op: 'acp.event'; session_id: string; event: AgentEvent }
   | { op: 'pty.closed'; session_id: string; exit_code: number | null }

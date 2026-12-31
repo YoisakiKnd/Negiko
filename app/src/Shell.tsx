@@ -112,13 +112,13 @@ export function Shell(props: { w: Workspace }) {
         <View
           style={{
             position: 'absolute',
-            top: 48,
+            bottom: 16,
             right: 14,
             width: 310,
           }}
         >
           <ToastStack
-            placement="topRight"
+            placement="bottomRight"
             onCancel={() => {
               const newest = w.toasts().at(-1);
               if (newest) w.dismissToast(newest.id);

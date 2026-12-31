@@ -448,6 +448,9 @@ impl Shell {
             Outcome::Unknown => None,
         })
     }
+    pub fn last_command_id(&self) -> Option<u64> {
+        self.commands.back().map(|c| c.id)
+    }
     pub fn cwd(&self) -> Option<&str> {
         self.directory.as_ref().map(Directory::path)
     }

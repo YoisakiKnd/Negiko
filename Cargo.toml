@@ -2,7 +2,7 @@
 resolver = "2"
 members = [
     "crates/negiko-protocol", "crates/negiko-llm",
-    "crates/negiko-term", "crates/negiko-node", "crates/negikod", "crates/negiko-hub",
+    "crates/negiko-term", "crates/negiko-monitor", "crates/negiko-node", "crates/negikod", "crates/negiko-hub",
 ]
 
 [workspace.package]
@@ -12,6 +12,7 @@ publish = false
 
 [workspace.dependencies]
 negiko-llm = { path = "crates/negiko-llm" }
+negiko-monitor = { path = "crates/negiko-monitor" }
 negiko-node = { path = "crates/negiko-node" }
 negiko-term = { path = "crates/negiko-term" }
 agent-client-protocol = "0.9.5"

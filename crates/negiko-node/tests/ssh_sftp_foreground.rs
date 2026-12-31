@@ -44,6 +44,7 @@ async fn sftp_v3_end_to_end_and_option_injection_rejection() {
         remote_forwards: vec![],
         default_dir: None,
         sftp_command_override: None,
+        monitor_command_override: None,
     };
     let rejected = call(&node, Op::SshHostUpsert { host: bad }).await;
     assert!(
@@ -75,6 +76,7 @@ async fn sftp_v3_end_to_end_and_option_injection_rejection() {
             "-d".into(),
             root.to_string_lossy().into_owned(),
         ]),
+        monitor_command_override: None,
     };
 
     // Upsert & list

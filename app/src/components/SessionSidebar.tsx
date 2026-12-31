@@ -184,6 +184,19 @@ function BranchRow(props: {
                   >
                     {pane().title()}
                   </Text>
+                  <If when={pane().unreadOutput() && !focused()}>
+                    <Text
+                      testID={'unread-' + pane().id}
+                      style={{
+                        fontSize: 13,
+                        fontWeight: 700,
+                        color: colors().amber,
+                        lineHeight: 14,
+                      }}
+                    >
+                      •
+                    </Text>
+                  </If>
                   <If when={pane().kind === 'pty' && pane().meta().last_exit_code != null}>
                     <Text
                       testID={'exit-badge-' + pane().id}

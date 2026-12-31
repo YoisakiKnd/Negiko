@@ -7,6 +7,7 @@ publish.workspace = true
 [dependencies]
 negiko-protocol.workspace = true
 negiko-llm.workspace = true
+negiko-monitor.workspace = true
 negiko-term.workspace = true
 agent-client-protocol.workspace = true
 anyhow.workspace = true

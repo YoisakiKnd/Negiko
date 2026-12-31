@@ -148,6 +148,22 @@ export function CommandPalette(props: { w: Workspace; close: () => void }) {
         },
       },
       {
+        id: 'open-monitor',
+        group: gView,
+        label: t('palette.cmd.openMonitor'),
+        keywords: 'open system monitor cpu memory disk network top processes 打开 资源 监控 面板 系统',
+        icon: 'activity',
+        run: () => w.openInspectorTab('Monitor'),
+      },
+      {
+        id: 'open-notifications',
+        group: gView,
+        label: t('palette.cmd.openNotifications'),
+        keywords: 'open notifications notices alerts cross-pane 查看 跨窗格 通知 中心 告警',
+        icon: 'bell',
+        run: () => w.openInspectorTab('Recipes'),
+      },
+      {
         id: 'switch-studio',
         group: gView,
         label: t('palette.cmd.switchStudio'),

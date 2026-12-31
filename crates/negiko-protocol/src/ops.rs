@@ -103,4 +103,35 @@ pub struct SshHostProfile {
     pub default_dir: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sftp_command_override: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monitor_command_override: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProcessMetric {
+    pub pid: u32,
+    pub name: String,
+    pub cpu_percent: f32,
+    pub memory_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MonitorData {
+    pub cpu_percent: f32,
+    pub cores: u32,
+    pub mem_used_bytes: u64,
+    pub mem_total_bytes: u64,
+    pub disk_used_bytes: u64,
+    pub disk_total_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_mount: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub net_down_bps: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub net_up_bps: Option<u64>,
+    #[serde(default)]
+    pub top_processes: Vec<ProcessMetric>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latency_ms: Option<u32>,
+    pub sampled_at_ms: i64,
 }

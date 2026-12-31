@@ -16,7 +16,9 @@ const dial: Dial = async (url) => {
     written = '',
     actorCwd = '',
     commands = 0,
-    launches = 0;
+    launches = 0,
+    monitorPolls = 0;
+  const ptys = new Set<string>([pty]);
   const sizes = new Map<string, string>();
   const foregroundJobs = new Map<string, string | null>();
   const sshHosts = new Map<string, Record<string, unknown>>();
@@ -84,17 +86,32 @@ const dial: Dial = async (url) => {
     async write(data) {
       if (typeof data !== 'string') {
         const header = JSON.parse(Protocol.decodeBinary(data));
-        if (header.kind !== 1 || header.session_id !== pty) throw Error('Invalid stdin');
+        if (header.kind !== 1 || !ptys.has(header.session_id)) throw Error('Invalid stdin');
+        const sid = header.session_id as string;
         const body = data.subarray(header.payload_offset);
         const text = new TextDecoder().decode(body);
         if (text === ':size')
-          return send(Protocol.encodeBinary(2, pty, bytes('resized ' + sizes.get(pty))));
+          return send(Protocol.encodeBinary(2, sid, bytes('resized ' + sizes.get(sid))));
+        if (text === ':poll-count')
+          return send(Protocol.encodeBinary(2, sid, bytes('monitor_polls=' + monitorPolls)));
+        if (text.startsWith(':bg ')) {
+          const [, targetSid, exitCode = '0'] = text.trim().split(' ');
+          return send(
+            Protocol.encodeBinary(
+              2,
+              targetSid,
+              bytes(
+                `\x1b]133;A\x07$ \x1b]133;B\x07\x1b]133;C\x07bg job finished\r\n\x1b]133;D;${exitCode}\x07`,
+              ),
+            ),
+          );
+        }
         if (text.startsWith(':fg ')) {
           const prog = text.slice(4).trim();
-          foregroundJobs.set(pty, prog === 'none' ? null : prog);
-          return send(Protocol.encodeBinary(2, pty, bytes('fg=' + prog)));
+          foregroundJobs.set(sid, prog === 'none' ? null : prog);
+          return send(Protocol.encodeBinary(2, sid, bytes('fg=' + prog)));
         }
-        send(Protocol.encodeBinary(2, pty, body.length === 1 && body[0] === 3 ? bytes('SIGINT') : body));
+        send(Protocol.encodeBinary(2, sid, body.length === 1 && body[0] === 3 ? bytes('SIGINT') : body));
         return;
       }
       const { id, payload: p, target_node_id: target } = JSON.parse(data);
@@ -140,10 +157,54 @@ const dial: Dial = async (url) => {
         p.op.startsWith('local.') ||
         p.op.startsWith('subagent.') ||
         p.op.startsWith('ssh.') ||
-        p.op.startsWith('sftp.')
+        p.op.startsWith('sftp.') ||
+        p.op.startsWith('monitor.')
       ) {
         if (target !== 'n1') throw Error('Missing target node');
         switch (p.op) {
+          case 'monitor.query': {
+            monitorPolls++;
+            const gib = 1024 * 1024 * 1024;
+            const mib = 1024 * 1024;
+            if (p.ssh_host_id) {
+              return reply({
+                op: 'monitor.snapshot',
+                cpu_percent: 93.4,
+                cores: 32,
+                mem_used_bytes: 48 * gib,
+                mem_total_bytes: 64 * gib,
+                disk_used_bytes: 940 * gib,
+                disk_total_bytes: 1000 * gib,
+                disk_mount: '/',
+                net_down_bps: 12_582_912,
+                net_up_bps: 4_194_304,
+                top_processes: [
+                  { pid: 901, name: 'python3', cpu_percent: 88.2, memory_bytes: 18 * gib },
+                  { pid: 902, name: 'torchrun', cpu_percent: 5.2, memory_bytes: 4 * gib },
+                ],
+                latency_ms: 23,
+                sampled_at_ms: Date.now(),
+              });
+            }
+            return reply({
+              op: 'monitor.snapshot',
+              cpu_percent: 42.5,
+              cores: 8,
+              mem_used_bytes: 9 * gib,
+              mem_total_bytes: 16 * gib,
+              disk_used_bytes: 120 * gib,
+              disk_total_bytes: 500 * gib,
+              disk_mount: '/',
+              net_down_bps: 2_621_440,
+              net_up_bps: 655_360,
+              top_processes: [
+                { pid: 101, name: 'rust-analyzer', cpu_percent: 28.4, memory_bytes: 512 * mib },
+                { pid: 102, name: 'cargo', cpu_percent: 14.1, memory_bytes: 256 * mib },
+              ],
+              latency_ms: null,
+              sampled_at_ms: Date.now(),
+            });
+          }
           case 'pty.foreground_query':
             return reply({
               op: 'pty.foreground_state',
@@ -629,6 +690,7 @@ const dial: Dial = async (url) => {
             return reply({ op: 'acp.closed', session_id: agent, reason: 'Agent exited' });
           case 'pty.open':
             pty = uuid();
+            ptys.add(pty);
             return reply({ op: 'pty.opened', session_id: pty });
           case 'pty.snapshot_request': {
             const screen = new TerminalBuffer(24, 80);
@@ -696,6 +758,7 @@ const dial: Dial = async (url) => {
             const run_id = uuid();
             if (p.recipe_id === 'watch') {
               pty = uuid();
+              ptys.add(pty);
               return reply({ op: 'local.recipe_started', run_id, pty_session_id: pty });
             }
             reply({ op: 'local.recipe_started', run_id, pty_session_id: null });

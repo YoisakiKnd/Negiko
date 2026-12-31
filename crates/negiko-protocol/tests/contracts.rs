@@ -416,6 +416,9 @@ fn stage2_git_worktree_mcp_web_rules_and_subagent_contracts_roundtrip() {
         json!({"op":"subagent.spawn","parent_session_id":"p1","agent":"pi","cwd":"/work","prompt":"do it","isolate_worktree":true,"worktree_name":"w1"}),
         json!({"op":"subagent.spawned","child_session_id":s,"driver":"pi_rpc","external_session_id":"s.jsonl","cwd":"/work/.negiko/worktrees/w1","worktree_path":"/work/.negiko/worktrees/w1","branch":"negiko/w1"}),
         json!({"op":"subagent.completed","report":{"child_session_id":s,"parent_session_id":"p1","agent":"pi","cwd":"/work/.negiko/worktrees/w1","worktree_path":"/work/.negiko/worktrees/w1","branch":"negiko/w1","status":"end_turn","summary_text":"done","changed_files":["a.rs"],"usage":null,"duration_ms":42}}),
+        json!({"op":"monitor.query","include_disk":true}),
+        json!({"op":"monitor.query","ssh_host_id":"gpu-box","include_disk":false}),
+        json!({"op":"monitor.snapshot","cpu_percent":37.5,"cores":8,"mem_used_bytes":4096,"mem_total_bytes":8192,"disk_used_bytes":1000,"disk_total_bytes":2000,"disk_mount":"/","net_down_bps":12000,"net_up_bps":4000,"top_processes":[{"pid":42,"name":"cargo","cpu_percent":24.0,"memory_bytes":512}],"latency_ms":18,"sampled_at_ms":1700000000000i64}),
     ] {
         roundtrip(payload);
     }

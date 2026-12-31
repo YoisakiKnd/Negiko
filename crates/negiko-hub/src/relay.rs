@@ -243,6 +243,7 @@ impl Relay {
             | SshGitStatus { .. }
             | SshGitDiff { .. }
             | SshExec { .. }
+            | MonitorQuery { .. }
             | LocalConfigGet
             | LocalAgentUpsert { .. }
             | LocalAgentRemove { .. }
@@ -394,6 +395,7 @@ impl Relay {
             | PtyForegroundState { .. }
             | SshHostEntries { .. }
             | SftpEntries { .. }
+            | MonitorSnapshot(..)
             | LocalConfigState { .. }
             | LocalMcpTools { .. }
             | LocalMcpToolResult { .. }

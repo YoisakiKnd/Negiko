@@ -23,7 +23,7 @@ impl<T> std::ops::Deref for Tracked<T> {
 
 impl<T> Tracked<Vec<T>> {
     /// 扩容前保留旧块及新块的请求容量，覆盖 realloc 搬迁时的重叠。
-    pub(crate) fn reserve_capacity(&mut self, capacity: usize) -> Option<()> {
+    pub fn reserve_capacity(&mut self, capacity: usize) -> Option<()> {
         if capacity <= self.data.capacity() {
             return Some(());
         }
@@ -47,7 +47,7 @@ impl<T> Tracked<Vec<T>> {
 
 impl Tracked<String> {
     /// 字符串工作集复用；扩容前同时覆盖旧缓冲及新请求容量。
-    pub(crate) fn reserve_capacity(&mut self, capacity: usize) -> Option<()> {
+    pub fn reserve_capacity(&mut self, capacity: usize) -> Option<()> {
         if capacity <= self.data.capacity() {
             return Some(());
         }

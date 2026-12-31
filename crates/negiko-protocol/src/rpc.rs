@@ -1,9 +1,9 @@
 //! JSON text frames. Responses echo the request ID; session events are routed
 //! by session UUID. Security policy announcements originate at the node only.
 use crate::{
-    AgentDriver, CanonicalMessage, ContentBlock, McpServerDefinition, McpToolSpec, PromptDelivery,
-    SshHostProfile, StudioSessionRecord, SubagentReport, UnifiedEvent, WebSearchResult,
-    WorktreeInfo,
+    AgentDriver, CanonicalMessage, ContentBlock, McpServerDefinition, McpToolSpec, MonitorData,
+    PromptDelivery, SshHostProfile, StudioSessionRecord, SubagentReport, UnifiedEvent,
+    WebSearchResult, WorktreeInfo,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -292,6 +292,16 @@ pub enum ControlOp {
         #[serde(default)]
         timeout_ms: Option<u64>,
     },
+
+    #[serde(rename = "monitor.query")]
+    MonitorQuery {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ssh_host_id: Option<String>,
+        #[serde(default)]
+        include_disk: bool,
+    },
+    #[serde(rename = "monitor.snapshot")]
+    MonitorSnapshot(MonitorData),
 
     #[serde(rename = "local.studio_sessions_list")]
     LocalStudioSessionsList,

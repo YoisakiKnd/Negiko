@@ -1,0 +1,11 @@
+[package]
+name = "negiko-monitor"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+negiko-term.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

@@ -1594,3 +1594,98 @@ test('Stage M2: Unified SSH/SFTP channel across Studio projects, SFTP Inspector,
   await app.press('Allow once');
   await app.waitFor('Saved remote train.py');
 });
+
+test('Stage M3: Zero-sysinfo Monitor tab (local + remote SSH), zero-idle polling stop, threshold alerts & Cross-Pane Notification Center', async () => {
+  await using app = await signedIn('macos', { 'negiko.locale': 'zh-CN' }, 1280);
+  await app.press('Close');
+  await app.press('Studio');
+
+  // 1. Open local Terminal #1
+  await app.press('launch-pty-in-n1-/work');
+  await app.press('打开终端');
+  await app.waitFor('terminal-grid');
+  const term1 = historyOf(app).sessions[0];
+
+  // 2. Open System Monitor via Command Palette -> renders CPU, Memory, Disk, Network & Top-5 Procs
+  await app.press('command-palette-btn');
+  await app.waitFor('global-command-palette');
+  await app.type('command-palette-input', '监控');
+  await app.waitFor('cmd-open-monitor');
+  await app.press('cmd-open-monitor');
+  await app.waitFor('monitor-metrics-card');
+  await app.waitFor('monitor-top-procs');
+  const localTexts = app.texts().join(' ');
+  expect(localTexts).toContain('本机原生采样');
+  expect(localTexts).toContain('无 sysinfo · 隐藏即停');
+  expect(localTexts).toContain('8 核');
+  expect(localTexts).toContain('43%');
+  expect(localTexts).toContain('9.0 GiB / 16.0 GiB');
+  expect(localTexts).toContain('120.0 GiB / 500.0 GiB');
+  expect(localTexts).toContain('↓ 2.5 MB/s / ↑ 640.0 KB/s');
+  expect(localTexts).toContain('rust-analyzer');
+
+  // 3. Add SSH host and launch SSH Terminal #2 -> Monitor switches cleanly to remote SSH sampling
+  //    and triggers >90% CPU & Disk threshold alerts into Notification Center
+  await app.press('add-ssh-host');
+  await app.waitFor('ssh-host-label');
+  await app.type('ssh-host-label', 'GPU Box');
+  await app.type('ssh-host-addr', 'gpu.internal');
+  await app.type('ssh-host-user', 'ubuntu');
+  await app.press('save-ssh-host');
+  await app.waitFor('ssh-term-gpu.internal');
+  await app.press('ssh-term-gpu.internal');
+  await app.waitFor('monitor-latency-pill');
+  const remoteTexts = app.texts().join(' ');
+  expect(remoteTexts).toContain('GPU Box 远端采样');
+  expect(remoteTexts).toContain('23ms');
+  expect(remoteTexts).toContain('32 核');
+  expect(remoteTexts).toContain('python3');
+  expect(remoteTexts).toContain('torchrun');
+  expect(remoteTexts).toContain('CPU 超过 90% 阈值');
+  expect(remoteTexts).toContain('磁盘 超过 90% 阈值');
+
+  // 4. Switch away from Monitor tab to Files -> polling stops (zero idle queries)
+  await app.press('Files');
+  await app.waitUntil(() => !app.layout('monitor-metrics-card'));
+  await app.paste('terminal-input', { text: ':poll-count' });
+  await app.press('文本快照');
+  const beforeMatch = app.texts().join(' ').match(/monitor_polls=(\d+)/);
+  expect(beforeMatch).toBeTruthy();
+  const pollsBefore = Number(beforeMatch![1]);
+  await app.press('关闭');
+
+  // Wait longer than local 1500ms interval to verify zero new polls occurred while hidden
+  await new Promise((r) => setTimeout(r, 1700));
+  await app.press('清屏');
+  await app.paste('terminal-input', { text: ':poll-count' });
+  await app.press('文本快照');
+  const afterMatch = app.texts().join(' ').match(/monitor_polls=(\d+)/);
+  expect(Number(afterMatch![1])).toBe(pollsBefore);
+  await app.press('关闭');
+
+  // 5. Trigger background output + OSC 133 completion on unfocused Terminal #1
+  //    -> lights up amber `•` badge (`unread-<id>`) and logs clickable notice in Notification Center
+  await app.paste('terminal-input', { text: `:bg ${term1.id} 0` });
+  await app.waitFor('unread-' + term1.id);
+
+  // Open Notification Center via Command Palette ("通知")
+  await app.press('command-palette-btn');
+  await app.waitFor('global-command-palette');
+  await app.type('command-palette-input', '通知');
+  await app.waitFor('cmd-open-notifications');
+  await app.press('cmd-open-notifications');
+  await app.waitFor('notification-center');
+
+  const noticeTexts = app.texts().join(' ');
+  expect(noticeTexts).toContain('超过 90% 阈值');
+  expect(noticeTexts).toContain('✓ 退出码 0');
+
+  // 6. Click the command notification -> jumps focus back to Terminal #1 and clears unread dot!
+  await app.press('Tab 1 · ✓ 退出码 0');
+  await app.waitUntil(() => !app.layout('unread-' + term1.id));
+
+  // 7. Clear notifications
+  await app.waitFor('clear-notifications');
+  await app.press('clear-notifications');
+  await app.waitFor('暂无跨窗格事件通知');
+});
