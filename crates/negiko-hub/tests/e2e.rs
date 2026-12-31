@@ -958,11 +958,11 @@ async fn shared_budget_cannot_be_double_spent_on_another_socket() {
 }
 
 #[test]
-fn production_requires_master_key() {
+fn production_rejects_invalid_explicit_master_key() {
     let tmp = tempfile::tempdir().unwrap();
     let result = std::process::Command::new(env!("CARGO_BIN_EXE_negiko-hub"))
         .current_dir(tmp.path())
-        .env_remove("NEGIKO_MASTER_KEY")
+        .env("NEGIKO_MASTER_KEY", "invalid")
         .output()
         .unwrap();
     assert!(!result.status.success());

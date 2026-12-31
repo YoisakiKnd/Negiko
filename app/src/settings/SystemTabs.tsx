@@ -449,7 +449,7 @@ export function AccountTab(props: { w: Workspace }) {
   queueMicrotask(() => void loadAdminUsers().catch((e) => w.fail(e)));
 
   const auth = (action: 'login' | 'register') => void w.run(async () => {
-    await w.login(origin(), action, username().trim(), password());
+    await w.authenticate(action, origin(), username().trim(), password());
     password.set('');
     await loadAdminUsers();
   });
@@ -675,7 +675,7 @@ export function DataTab(props: { w: Workspace }) {
   );
 }
 
-const version = 'v0.2.0';
+const version = 'v0.1.0-alpha.1';
 const runtime = 'Longbridge NSH 0.10.1';
 
 export function AboutTab(props: { w: Workspace }) {

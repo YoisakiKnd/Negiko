@@ -1,4 +1,4 @@
-import { cleanup, keymap, Overlay, platform, signal, View, Text, windowSize } from 'nsh';
+import { cleanup, keymap, linkedSignal, Overlay, platform, signal, View, Text, windowSize } from 'nsh';
 import { Input, ToastStack } from 'nsh/base';
 import { isAvailable as mobileAvailable } from 'nsh/mobile';
 import { StudioView } from './views/StudioView';
@@ -10,9 +10,9 @@ import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { QuickChatOverlay } from './components/QuickChatModal';
 import { initDesktopShell } from './desktopShell';
 import { Icon } from './components/icons';
-import { Action, row } from './components/kit';
+import { Action, Field, row } from './components/kit';
 import { colors, initTheme } from './theme';
-import { initLocale, t } from './i18n';
+import { appLocale, initLocale, setAppLocale, t } from './i18n';
 import type { Workspace } from './workspace';
 
 function SshAuthDialog(props: { w: Workspace }) {
@@ -126,6 +126,55 @@ function SshAuthDialog(props: { w: Workspace }) {
         )}
       </If>
     </Overlay>
+  );
+}
+
+function WebHubWelcome(props: { w: Workspace }) {
+  const { w } = props;
+  // init() resolves the browser/saved origin asynchronously. Editing a draft
+  // must not change the origin used for restoring an existing session.
+  const origin = linkedSignal(() => w.origin());
+  const username = signal('');
+  const password = signal('');
+  const auth = (action: 'login' | 'register') => void w.run(async () => {
+    await w.authenticate(action, origin(), username().trim(), password());
+    password.set('');
+  });
+  return (
+    <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', padding: 20 }}>
+      <View
+        testID="web-hub-welcome"
+        style={{
+          width: 420, maxWidth: '100%', gap: 15, padding: 26,
+          backgroundColor: colors().card, borderColor: colors().line, borderWidth: 1, borderRadius: 12,
+        }}
+      >
+        <View style={{ ...row, gap: 8 }}>
+          <Icon name="negiko" size={32} color={colors().jade} />
+          <Text style={{ flex: 1, fontWeight: 700, color: colors().ink, fontSize: 21 }}>
+            {t('webHub.title')}
+          </Text>
+          <Action id="web-hub-language" text={t('webHub.language')}
+            on={() => setAppLocale(appLocale() === 'en' ? 'zh-CN' : 'en')} />
+        </View>
+        <Text style={{ fontSize: 13, lineHeight: 19, color: colors().secondary }}>
+          {t('account.firstAdminHint')}
+        </Text>
+        <Field id="web-hub-origin-input" title={t('account.hubUrl')} value={origin} />
+        <Field id="web-hub-username-input" title={t('account.username')} value={username} />
+        <Field id="web-hub-password-input" title={t('account.password')} value={password}
+          secret submit={() => auth('login')} />
+        <If when={w.notice()}>
+          <Text style={{ color: colors().danger, fontSize: 13 }}>{w.notice()}</Text>
+        </If>
+        <View style={{ ...row, gap: 10 }}>
+          <Action id="web-hub-login-btn" primary size="md" disabled={w.busy()}
+            text={t('account.signIn')} on={() => auth('login')} />
+          <Action id="web-hub-register-btn" variant="outline" size="md" disabled={w.busy()}
+            text={t('webHub.register')} on={() => auth('register')} />
+        </View>
+      </View>
+    </View>
   );
 }
 
@@ -265,6 +314,7 @@ export function Shell(props: { w: Workspace; nativeQuickChatWindow?: boolean }) 
     if (mobileAvailable && (width === 0 ? platform.idiom === 'phone' : width < 720)) return true;
     return false;
   };
+  const welcome = () => !isMobile() && !w.hasLocalHost() && !w.account();
   return (
     <View
       testID="app-shell"
@@ -279,15 +329,19 @@ export function Shell(props: { w: Workspace; nativeQuickChatWindow?: boolean }) 
         <If
           when={isMobile()}
           else={
-            <If when={w.view() === 'Bot'} else={<StudioView w={w} />}>
-              <BotView w={w} />
+            <If when={welcome()} else={
+              <If when={w.view() === 'Bot'} else={<StudioView w={w} />}>
+                <BotView w={w} />
+              </If>
+            }>
+              <WebHubWelcome w={w} />
             </If>
           }
         >
           <MobileShell w={w} />
         </If>
       </View>
-      <If when={w.notice() && !w.settings()}>
+      <If when={w.notice() && !w.settings() && !welcome()}>
         <View
           style={{
             position: 'absolute',

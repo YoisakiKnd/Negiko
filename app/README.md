@@ -13,8 +13,9 @@ For mixed web packaging, put LLVM's clang and llvm-ar on PATH (Homebrew:
 resulting directory containing index.html as the Hub's static_dir. Install the
 wasm-bindgen CLI version matching the extension lockfile (currently 0.2.129).
 The web client defaults to the page origin; prefer same-origin HTTPS. Public
-Hub URLs require TLS. Cleartext is permitted on loopback, RFC 1918 IPv4,
-100.64.0.0/10 and .local/.lan names. Only use it on trusted networks: anyone
+Hub URLs require TLS except for the browser's own HTTP origin during testing.
+Cleartext is also permitted on loopback, RFC 1918 IPv4, 100.64.0.0/10 and
+.local/.lan/.ts.net names. Only use it on trusted networks: anyone
 on the path can read or change traffic, including credentials. NSH grants API
 paths, not CIDRs, so the client checks the canonical origin before dialing.
 Browser mixed-content and secure-context restrictions still apply.

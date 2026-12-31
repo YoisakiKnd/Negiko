@@ -17,7 +17,7 @@ mod threads;
 mod web;
 
 use anyhow::{Context, Result};
-use axum::Router;
+use axum::{Json, Router, extract::State, routing::get};
 pub use config::HubConfig;
 use std::{net::SocketAddr, sync::Arc};
 use tokio::{
@@ -65,6 +65,14 @@ impl Drop for ShutdownHandle {
     }
 }
 
+async fn health(State(app): State<App>) -> Json<serde_json::Value> {
+    Json(serde_json::json!({
+        "ok": true,
+        "version": env!("CARGO_PKG_VERSION"),
+        "cloud_workspace": app.cloud.is_some(),
+    }))
+}
+
 pub async fn start_hub_server(config: HubConfig) -> Result<(SocketAddr, ShutdownHandle)> {
     let stop = CancellationToken::new();
     let app = Arc::new(Hub {
@@ -95,6 +103,7 @@ pub async fn start_hub_server(config: HubConfig) -> Result<(SocketAddr, Shutdown
             .context("cannot seed shared provider")?;
     }
     let api = auth::routes()
+        .route("/health", get(health))
         .merge(providers::routes())
         .merge(threads::routes())
         .merge(studio::routes())
@@ -106,7 +115,7 @@ pub async fn start_hub_server(config: HubConfig) -> Result<(SocketAddr, Shutdown
     let mut router = Router::new().nest("/api/v1", api).with_state(app.clone());
     if let Some(dir) = config.static_dir {
         let index = ServeFile::new(dir.join("index.html"));
-        router = router.fallback_service(ServeDir::new(dir).not_found_service(index));
+        router = router.fallback_service(ServeDir::new(dir).fallback(index));
     }
     let listener = TcpListener::bind(config.bind_addr).await?;
     let addr = listener.local_addr()?;

@@ -1,0 +1,10 @@
+services:
+  negiko-hub:
+    build: .
+    restart: unless-stopped
+    stop_signal: SIGINT
+    ports: ["8787:8787"]
+    volumes: ["negiko-data:/data"]
+
+volumes:
+  negiko-data:

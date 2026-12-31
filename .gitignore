@@ -1,5 +1,8 @@
 /target
 .DS_Store
 *.db*
+/negiko-hub-data/
+/hub.toml
+hub.master.key
 .nsh/
 node_modules/

@@ -5,6 +5,7 @@ use clap::{Parser, Subcommand};
 use std::{net::SocketAddr, path::PathBuf};
 
 #[derive(Parser)]
+#[command(version)]
 struct Cli {
     /// Configuration directory or node.toml path.
     #[arg(long, global = true)]

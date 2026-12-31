@@ -5,17 +5,17 @@ Run one hub process per SQLite database. Use the shared provider configuration i
 `public_url = "https://chat.example.org"` (external origin behind a TLS proxy).
 
 ```sh
-# Generate once, save securely, and supply the same key on every restart.
-export NEGIKO_MASTER_KEY="$(openssl rand -hex 32)"
-cargo run -p negiko-hub -- --config hub.toml --bind 127.0.0.1:8787
+cargo run -p negiko-hub -- --bind 127.0.0.1:8787
 ```
 
-The CLI loads `./hub.toml` if present. `--bind` overrides the file. Only a
-32-byte hex or standard base64 key is accepted. Losing it makes stored credentials
+The CLI loads `./hub.toml` if present. `--bind` overrides the file. It defaults to
+`./negiko-hub-data/` for SQLite, workspaces and an auto-generated `hub.master.key`.
+Back up this key, or supply the same `NEGIKO_MASTER_KEY` (32 bytes, hex or base64)
+on every start. Library callers still need to provide a key. Losing it makes stored credentials
 unreadable. Prefer `api_key_env` over keys in the file. A configured shared ID
 is upserted on startup; removing it from the file does not delete the SQLite row.
 Serve only public assets from `static_dir`, never the database or configuration.
-Missing web routes serve `index.html` with HTTP 404. Unknown API routes do not
+Missing web routes serve `index.html`. Unknown API routes do not
 serve the SPA. File databases use SQLite WAL and a five-second busy timeout.
 
 ## Deployment boundaries

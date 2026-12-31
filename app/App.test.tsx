@@ -1,5 +1,6 @@
 import { expect, open, test, type StubRequest } from 'nsh/test';
 import { formatDroppedFileUris } from './src/components/TerminalPane';
+import { hubOrigin } from './src/Transport';
 import type { Provider } from './src/types';
 
 const base = 'http://127.0.0.1:8787/api/v1/';
@@ -419,6 +420,33 @@ test('Private Hub session restore validates the token, logout and 401 forget it'
   });
   await invalid.waitUntil(() => !invalid.storage()['negiko.session']);
 });
+test('Web Hub welcome supports Tailscale, inline login errors and registration', async () => {
+  const origin = 'http://box.tail1234.ts.net:8787';
+  expect(hubOrigin(origin)).toBe(origin);
+  const api = origin + '/api/v1/';
+  await using app = await open('./tests/Scenario.tsx', {
+    width: 1100, height: 820, platform: 'macos',
+    host: { params: { forceWebAuthGate: true } },
+    storage: { 'negiko.locale': 'en', 'negiko.hub': origin },
+    network: {
+      ['POST ' + api + 'auth/login']: { status: 401, body: { error: 'Bad credentials' } },
+      ['POST ' + api + 'auth/register']: { body: { user, token: 'session' } },
+      [api + 'providers']: { body: [] },
+      [api + 'bots']: { body: [] },
+      [api + 'studio/sessions']: { body: [] },
+    },
+  });
+  await app.waitFor('web-hub-welcome');
+  await app.press('web-hub-language');
+  await app.waitFor('注册账号');
+  await app.type('web-hub-username-input', 'operator');
+  await app.type('web-hub-password-input', 'secret');
+  await app.press('web-hub-login-btn');
+  await app.waitFor('Bad credentials');
+  await app.press('web-hub-register-btn');
+  await app.waitUntil(() => app.layout('web-hub-welcome') === null);
+});
+
 test('Public cleartext Hub is rejected before login', async () => {
   const app = await open('./tests/Scenario.tsx', {
     width: 1100,
@@ -2473,7 +2501,7 @@ for (const locale of ['zh-CN', 'en']) {
     const info = JSON.parse(app.clipboard()!);
     expect(info.locale).toBe(locale);
     expect(info.policy).toBe('full_trust');
-    expect(info.version).toBe('v0.2.0');
+    expect(info.version).toBe('v0.1.0-alpha.1');
   });
 }
 
@@ -2509,7 +2537,7 @@ test('Settings: validate the whole backup before applying preferences and theme,
   await app.waitUntil(() => !app.storage()['negiko.theme.custom']);
 });
 
-test('v0.2.0 Desktop: Mobile QR pairing center, LAN gateway, device trust/revoke & About v0.2.0', async () => {
+test('Desktop: Mobile QR pairing center, LAN gateway, device trust/revoke & About', async () => {
   await using app = await open('./tests/Scenario.tsx', {
     width: 1280,
     height: 1000,
@@ -2542,12 +2570,12 @@ test('v0.2.0 Desktop: Mobile QR pairing center, LAN gateway, device trust/revoke
   await app.press('mobile-revoke-ios-iphone-16');
   await app.waitUntil(() => app.layout('mobile-device-ios-iphone-16') === null);
 
-  // Verify v0.2.0 version string in About page & diagnostics JSON
+  // Verify the release version in About and diagnostics JSON.
   await app.press('About');
   await app.waitFor('settings-page-about');
-  expect(app.texts()).toContain('v0.2.0');
+  expect(app.texts()).toContain('v0.1.0-alpha.1');
   await app.press('copy-diagnostics-btn');
-  expect(JSON.parse(app.clipboard()!).version).toBe('v0.2.0');
+  expect(JSON.parse(app.clipboard()!).version).toBe('v0.1.0-alpha.1');
 });
 
 test('v0.2.0 fresh mobile install can sign into a Hub and work without a desktop', async () => {

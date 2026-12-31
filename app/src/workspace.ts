@@ -692,6 +692,9 @@ export class Workspace {
     }
   }
   private startupError?: unknown;
+  hasLocalHost(): boolean {
+    return Boolean(this.host);
+  }
   async init() {
     if (this.closed) return;
     if (this.startupError) this.fail(this.startupError);
@@ -880,7 +883,7 @@ export class Workspace {
       this.refreshLocal();
     }
   }
-  async login(origin: string, action: 'register' | 'login', username: string, password: string) {
+  async authenticate(action: 'register' | 'login', origin: string, username: string, password: string) {
     this.ensureIdle();
     const base = hubOrigin(origin);
     const session = await new Hub(base).api<Session>('auth/' + action, 'POST', { username, password });

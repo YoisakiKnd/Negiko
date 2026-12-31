@@ -1,4 +1,4 @@
-import { signal } from 'nsh';
+import { platform, signal, UrlScheme } from 'nsh';
 import { connect, type WebSocketConnection } from 'websocket';
 import { Protocol } from 'negiko-native';
 import { uuid, type Frame, type Mode, type NodeInfo } from './types';
@@ -18,14 +18,19 @@ export function hubOrigin(input: string) {
     ['localhost', '[::1]', '::1'].includes(host) ||
     host.endsWith('.local') ||
     host.endsWith('.lan') ||
+    host.endsWith('.ts.net') ||
     (/^\d+\.\d+\.\d+\.\d+$/.test(host) &&
       (a === 127 ||
         a === 10 ||
         (a === 172 && b >= 16 && b <= 31) ||
         (a === 192 && b === 168) ||
         (a === 100 && b >= 64 && b <= 127)));
+  // Native mobile hosts also lack an embedded node, but their launch links
+  // are not a browser origin and cannot grant a cleartext exception.
+  const page = platform.os === 'web' && !Protocol.isNativeHost() ? UrlScheme.url() : null;
+  const sameOriginHttp = url.protocol === 'http:' && !!page && new URL(page).origin === url.origin;
   if (
-    (url.protocol !== 'https:' && !(local && url.protocol === 'http:')) ||
+    (url.protocol !== 'https:' && !(local && url.protocol === 'http:') && !sameOriginHttp) ||
     !/^[a-z0-9.:[\]_-]+$/i.test(host) ||
     url.username ||
     url.password ||

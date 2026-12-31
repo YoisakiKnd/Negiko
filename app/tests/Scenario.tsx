@@ -2209,6 +2209,8 @@ const dial: Dial = async (url) => {
 };
 function Client() {
   const w = new Workspace(dial, false);
+  // Desktop scenarios simulate a local node without starting an EmbeddedNode.
+  if (host.params.forceWebAuthGate !== true) w.hasLocalHost = () => true;
   if (host.params.withLocalNode === true) {
     // Signed-in desktop sessions have a separate trusted loopback connection.
     queueMicrotask(() => w.local.open('ws://127.0.0.1/api/v1/ws?token=session'));

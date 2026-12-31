@@ -3,7 +3,7 @@
   "packages": [
     {
       "name": "negiko-native",
-      "version": "0.2.0",
+      "version": "0.1.0-alpha.1",
       "path": "ext/negiko-native",
       "module": "negiko-native"
     }

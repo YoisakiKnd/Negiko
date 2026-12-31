@@ -21,6 +21,7 @@ fn secure_endpoint(input: &str, tls: &str, clear: &str) -> Result<Url> {
         h == "localhost"
             || h.ends_with(".local")
             || h.ends_with(".lan")
+            || h.ends_with(".ts.net")
             || h.trim_matches(['[', ']'])
                 .parse::<IpAddr>()
                 .is_ok_and(|ip| match ip {
@@ -192,6 +193,7 @@ mod tests {
                 "100.127.255.254",
                 "Mac.local",
                 "pc.lan",
+                "box.tail1234.ts.net",
             ] {
                 assert!(accepts(host), "{host}");
             }
@@ -202,6 +204,7 @@ mod tests {
                 "100.128.0.1",
                 "8.8.8.8",
                 "localhost.example",
+                "box.ts.net.example",
                 "lan",
                 "[2001:db8::1]",
                 "box.lan@localhost",

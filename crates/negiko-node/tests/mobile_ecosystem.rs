@@ -217,7 +217,7 @@ async fn http_pwa_claim_encrypted_resume_and_live_revocation() -> Result<()> {
     let info = get("api/v1/mobile/info").await?;
     assert_eq!(info.headers()["access-control-allow-origin"], "*");
     let info: Value = info.json().await?;
-    assert_eq!(info["version"], "0.2.0");
+    assert_eq!(info["version"], env!("CARGO_PKG_VERSION"));
     let manifest: Value = get("manifest.webmanifest").await?.json().await?;
     assert_eq!(manifest["display"], "standalone");
     assert_eq!(manifest["icons"][0]["src"], "/apple-touch-icon.png");
