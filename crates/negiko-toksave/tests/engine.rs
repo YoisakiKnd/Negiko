@@ -292,6 +292,19 @@ fn acknowledged_activation_only_and_stable_hashmaps() {
     assert_eq!(initial.len(), 2);
     assert!(active.starts_with(&initial));
     assert_eq!(active[2].name, "browser_click");
+    let marker = vec![ToolSpec {
+        name: "browser".into(),
+        description: String::new(),
+        parameters: json!({}),
+    }];
+    let (lazy, saved) = project_tools(marker.clone(), &h[..1]);
+    assert_eq!(lazy.len(), 1);
+    assert_eq!(lazy[0].name, "activate_tool_group");
+    assert!(saved > 0);
+    let (enabled, _) = project_tools(marker, &h);
+    assert!(enabled.starts_with(&lazy));
+    assert!(enabled.iter().any(|s| s.name == "browser_batch"));
+    assert!(!enabled.iter().any(|s| s.name == "browser_decide"));
 }
 
 #[test]

@@ -5,6 +5,8 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+negiko-browser.workspace = true
+base64 = "0.22"
 negiko-toksave.workspace = true
 negiko-protocol.workspace = true
 negiko-llm.workspace = true

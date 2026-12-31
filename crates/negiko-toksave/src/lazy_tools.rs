@@ -122,7 +122,14 @@ pub fn project_tools(
     messages: &[CanonicalMessage],
 ) -> (Vec<ToolSpec>, u64) {
     const ACTIVATE: &str = "activate_tool_group";
-    if !tools.iter().any(|t| t.name == ACTIVATE) {
+    // An explicit browser marker opts this Bot into the built-in catalog.
+    // Keep the schemas out of the prompt until activation is acknowledged.
+    let browser = tools.iter().any(|t| t.name == "browser");
+    if browser {
+        tools.retain(|t| group(&t.name) != "browser");
+        tools.extend(negiko_protocol::browser_tools());
+    }
+    if !browser && !tools.iter().any(|t| t.name == ACTIVATE) {
         return (tools, 0);
     }
     tools.retain(|t| t.name != ACTIVATE);

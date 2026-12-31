@@ -79,6 +79,62 @@ pub struct ControlFrame {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", deny_unknown_fields)]
 pub enum ControlOp {
+    #[serde(rename = "browser.open")]
+    BrowserOpen {
+        url: String,
+        #[serde(default = "default_true")]
+        headless: bool,
+        #[serde(default)]
+        allow_private_network: bool,
+    },
+    #[serde(rename = "browser.snapshot")]
+    BrowserSnapshot {
+        session_id: Uuid,
+        #[serde(default)]
+        full: bool,
+    },
+    #[serde(rename = "browser.act")]
+    BrowserAct {
+        session_id: Uuid,
+        step: crate::BrowserStep,
+        #[serde(default)]
+        full: bool,
+    },
+    #[serde(rename = "browser.batch")]
+    BrowserBatch {
+        session_id: Uuid,
+        steps: Vec<crate::BrowserStep>,
+        #[serde(default)]
+        full: bool,
+    },
+    #[serde(rename = "browser.screenshot")]
+    BrowserScreenshot {
+        session_id: Uuid,
+        #[serde(default)]
+        target_ref: Option<String>,
+        #[serde(default)]
+        full_page: bool,
+    },
+    #[serde(rename = "browser.close")]
+    BrowserClose { session_id: Uuid },
+    #[serde(rename = "browser.session_output")]
+    BrowserSessionOutput {
+        session_id: Uuid,
+        output: crate::BrowserOutput,
+    },
+    /// Local operator only; never a model tool or a Hub request.
+    #[serde(rename = "browser.decide")]
+    BrowserDecide {
+        session_id: Uuid,
+        request_id: Uuid,
+        allow: bool,
+    },
+    #[serde(rename = "bot.browser_tool_call")]
+    BotBrowserToolCall {
+        thread_id: Uuid,
+        name: String,
+        arguments: serde_json::Value,
+    },
     #[serde(rename = "token.savings_query")]
     TokenSavingsQuery,
     #[serde(rename = "token.session_savings_query")]

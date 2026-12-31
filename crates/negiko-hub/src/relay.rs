@@ -294,6 +294,13 @@ impl Relay {
             | PtySnapshotRequest { session_id }
             | PtyForegroundQuery { session_id } => Some((session_id, Kind::Pty)),
             NodePing { .. }
+            | BrowserOpen { .. }
+            | BrowserSnapshot { .. }
+            | BrowserAct { .. }
+            | BrowserBatch { .. }
+            | BrowserScreenshot { .. }
+            | BrowserClose { .. }
+            | BotBrowserToolCall { .. }
             | TokenSavingsQuery
             | SessionTokenSavingsQuery { .. }
             | AcpSpawn { .. }
@@ -475,6 +482,7 @@ impl Relay {
                 self.routes.remove(run_id);
             }
             Ack
+            | BrowserSessionOutput { .. }
             | Error { .. }
             | NodePong { .. }
             | TokenSavingsState { .. }

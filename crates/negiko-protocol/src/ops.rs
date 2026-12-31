@@ -5,6 +5,82 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitCondition {
+    Selector(String),
+    Text(String),
+    DelayMs(u64),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum BrowserStep {
+    Navigate {
+        url: String,
+    },
+    Click {
+        target_ref: String,
+        #[serde(default)]
+        double: bool,
+    },
+    Hover {
+        target_ref: String,
+    },
+    Fill {
+        target_ref: String,
+        value: String,
+    },
+    Type {
+        target_ref: String,
+        text: String,
+    },
+    Press {
+        key: String,
+    },
+    Select {
+        target_ref: String,
+        value: String,
+    },
+    Scroll {
+        #[serde(default)]
+        target_ref: Option<String>,
+        delta_y: i32,
+    },
+    Wait {
+        condition: WaitCondition,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BrowserGate {
+    HumanVerificationRequired {
+        reason: String,
+        url: String,
+    },
+    ApprovalRequired {
+        target_ref: String,
+        label: String,
+        reason: String,
+    },
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowserOutput {
+    pub text: String,
+    pub delta: bool,
+    pub raw_tokens: u64,
+    pub emitted_tokens: u64,
+    pub completed_steps: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate: Option<BrowserGate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webp_base64: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SftpDirection {

@@ -12,16 +12,23 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufRead
 const LIMIT: u64 = 8 * 1024 * 1024;
 #[derive(Default)]
 struct Session {
+    browsers: negiko_node::browser::BrowserSessionManager,
     files: SessionFileTracker,
     ledger: TokenSavingsLedger,
     turn: u64,
 }
 fn tools() -> Value {
-    json!({"tools":[
+    let mut catalog = json!({"tools":[
         {"name":"toksave_exec","description":"Execute a program without a shell, returning compressed output and exit status.","inputSchema":{"type":"object","properties":{"command":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"cwd":{"type":"string"},"budget_tokens":{"type":"integer","minimum":1}},"required":["command"]}},
         {"name":"toksave_read","description":"Read UTF-8 source, or an inclusive 1-based line range. Large files show a symbol map.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"start_line":{"type":"integer","minimum":1},"end_line":{"type":"integer","minimum":1},"force_full":{"type":"boolean"}},"required":["path"]}},
         {"name":"toksave_stats","description":"Show current session and cumulative estimated savings.","inputSchema":{"type":"object","properties":{}}}
-    ]})
+    ]});
+    catalog["tools"].as_array_mut().unwrap().extend(
+        negiko_protocol::browser_tools()
+            .into_iter()
+            .map(|t| json!({"name":t.name,"description":t.description,"inputSchema":t.parameters})),
+    );
+    catalog
 }
 async fn bounded(reader: impl AsyncRead + Unpin) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
@@ -42,6 +49,32 @@ fn positive(args: &Value, key: &str, default: u64) -> Result<u64> {
     }
 }
 impl Session {
+    async fn browser(&mut self, dir: &Path, name: &str, args: Value) -> Result<Value> {
+        let (id, out) = self.browsers.tool(name, args).await?;
+        if let Some(data) = out.webp_base64 {
+            return Ok(json!({"content":[{"type":"image","mimeType":"image/webp","data":data}]}));
+        }
+        let failed = out.error.is_some() || out.gate.is_some();
+        let mut text = out.text;
+        if name == "browser_open" {
+            text = format!("session_id={id}\n{text}");
+        }
+        if failed {
+            text.push_str(&format!(
+                "\n{}",
+                json!({"gate":out.gate,"error":out.error,"completed_steps":out.completed_steps})
+            ));
+        }
+        if out.raw_tokens != 0 {
+            let delta = TokenSavingsLedger::default();
+            delta.record_tool(out.raw_tokens, estimate_tokens(&text), false);
+            self.ledger.merge(delta.snapshot());
+            if let Err(e) = savings::append(dir, delta.snapshot()) {
+                eprintln!("ledger: {e}");
+            }
+        }
+        Ok(json!({"content":[{"type":"text","text":text}],"isError":failed}))
+    }
     async fn call(&mut self, dir: &Path, name: &str, args: &Value) -> Result<(String, bool)> {
         let delta = TokenSavingsLedger::default();
         let result = match name {
@@ -201,12 +234,23 @@ pub async fn run(dir: &Path) -> Result<()> {
                     }
                     "tools/list" => success(tools()),
                     "tools/call"
-                        if !matches!(
-                            r["params"]["name"].as_str(),
-                            Some("toksave_exec" | "toksave_read" | "toksave_stats")
-                        ) || r["params"].get("arguments").is_some_and(|a| !a.is_object()) =>
+                        if !tools()["tools"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|t| t["name"] == r["params"]["name"])
+                            || r["params"].get("arguments").is_some_and(|a| !a.is_object()) =>
                     {
                         error(id.clone(), -32602, "invalid tool or arguments")
+                    }
+                    "tools/call"
+                        if r["params"]["name"]
+                            .as_str()
+                            .is_some_and(|s| s.starts_with("browser_")) =>
+                    {
+                        let params = &r["params"];
+                        let result=session.browser(dir,params["name"].as_str().unwrap(),params["arguments"].clone()).await.unwrap_or_else(|e|json!({"content":[{"type":"text","text":e.to_string()}],"isError":true}));
+                        success(result)
                     }
                     "tools/call" => {
                         let params = &r["params"];

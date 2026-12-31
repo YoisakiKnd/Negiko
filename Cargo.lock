@@ -1668,6 +1668,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "negiko-browser"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "futures-util",
+ "negiko-llm",
+ "negiko-protocol",
+ "negiko-toksave",
+ "reqwest",
+ "rustix",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite 0.28.0",
+]
+
+[[package]]
 name = "negiko-hub"
 version = "0.1.0"
 dependencies = [
@@ -1734,8 +1753,10 @@ dependencies = [
  "agent-client-protocol",
  "anyhow",
  "async-trait",
+ "base64 0.22.1",
  "cap-std",
  "futures-util",
+ "negiko-browser",
  "negiko-llm",
  "negiko-monitor",
  "negiko-protocol",

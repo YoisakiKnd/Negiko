@@ -97,7 +97,37 @@ async fn actual_proxy_session_and_breaker() {
     };
     assert_eq!(
         tools.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
-        ["toksave_exec", "toksave_read", "toksave_stats"]
+        [
+            "browser_act",
+            "browser_batch",
+            "browser_close",
+            "browser_open",
+            "browser_screenshot",
+            "browser_snapshot",
+            "toksave_exec",
+            "toksave_read",
+            "toksave_stats"
+        ]
+    );
+    assert!(
+        tool(
+            &node,
+            "browser_open",
+            json!({"url":"http://169.254.169.254/"}),
+            true
+        )
+        .await
+        .contains("blocked")
+    );
+    assert!(
+        tool(
+            &node,
+            "browser_open",
+            json!({"url":"http://127.0.0.1/","allow_private_network":true}),
+            true
+        )
+        .await
+        .contains("unknown browser tool field")
     );
     let path = dir.join("source.rs");
     let mut lines: Vec<_> = (1..=400)

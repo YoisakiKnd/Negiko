@@ -36,6 +36,13 @@ fn background_request(origin: Origin, op: &Op) -> bool {
         || matches!(
             op,
             Op::LocalExec { .. }
+                | Op::BrowserOpen { .. }
+                | Op::BrowserSnapshot { .. }
+                | Op::BrowserAct { .. }
+                | Op::BrowserBatch { .. }
+                | Op::BrowserScreenshot { .. }
+                | Op::BrowserClose { .. }
+                | Op::BotBrowserToolCall { .. }
                 | Op::LocalWorkspaceGit { .. }
                 | Op::LocalFsWrite { .. }
                 | Op::SftpReadFile { .. }

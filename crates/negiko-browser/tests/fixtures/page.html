@@ -1,0 +1,17 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Local catalog</title>
+<main><h1>Catalog</h1>
+<input type="search" aria-label="Search"><button onclick="document.querySelector('dialog').show()">Open Modal</button>
+<button style="display:none">Invisible</button><button style="visibility:hidden">Hidden</button>
+<div aria-hidden="true"><button>Off tree</button></div>
+<canvas width="150" height="80" aria-label="Preview"></canvas>
+<select aria-label="Sort"><option value="asc">Ascending</option><option value="desc">Descending</option></select>
+<input type="checkbox" aria-label="Visible only">
+<input type="password" aria-label="Secret" value="never-echo-this-password">
+<nav aria-label="Browse"><a href="/one">One</a> <a href="/two">Two</a> <a href="/three">Three</a></nav>
+<button onclick="this.innerText='Approved'">Confirm Purchase</button>
+<button onclick="this.innerText='Danger'">删除账号</button>
+<div role="status" aria-label="Ready" id="status">Status</div>
+<button onclick="document.body.insertAdjacentHTML('beforeend','<div class=cf-turnstile>Verify you are human</div>')">Challenge</button>
+<dialog aria-label="Editor"><form onsubmit="event.preventDefault();document.getElementById('status').setAttribute('aria-label','Saved '+this.elements.entry.value)">
+<input name="entry" aria-label="Project"><button>Save</button></form></dialog>
+</main></html>

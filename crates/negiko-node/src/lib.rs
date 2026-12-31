@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 //! Local middleware shared by the desktop app and headless daemon.
 pub mod acp_host;
+pub mod browser;
 pub mod config;
 pub mod hub_connector;
 pub mod local_ops;
@@ -130,6 +131,7 @@ struct Policy {
 }
 
 struct Core {
+    browsers: browser::BrowserSessionManager,
     mcp: mcp::Clients,
     auth: askpass::Broker,
     transfers: sftp::SftpTransferService,
@@ -192,6 +194,7 @@ impl NodeHandle {
             hub: Some(broadcast::channel(EVENT_CAPACITY).0),
         };
         Ok(Self(Arc::new(Core {
+            browsers: Default::default(),
             mcp: Default::default(),
             auth: Default::default(),
             transfers: sftp::SftpTransferService::new()?,
@@ -236,6 +239,7 @@ impl NodeHandle {
             let previous = state.mode;
             state.mode = security_mode;
             if security_mode == SecurityMode::LocalOnly {
+                self.0.browsers.clear_shared();
                 self.0.transfers.cancel_shared();
                 state.disconnect_epoch += 1;
             }
@@ -427,6 +431,14 @@ impl NodeHandle {
         self.authorize(origin)?;
         let core = &self.0;
         let reply = match op {
+            op @ (Op::BrowserOpen { .. }
+            | Op::BrowserSnapshot { .. }
+            | Op::BrowserAct { .. }
+            | Op::BrowserBatch { .. }
+            | Op::BrowserScreenshot { .. }
+            | Op::BrowserClose { .. }
+            | Op::BotBrowserToolCall { .. }
+            | Op::BrowserDecide { .. }) => self.browser_request(origin, id, op).await?,
             Op::SshAuthReply { prompt_id, secret } => {
                 core.auth.reply(origin, prompt_id, secret)?;
                 Op::Ack

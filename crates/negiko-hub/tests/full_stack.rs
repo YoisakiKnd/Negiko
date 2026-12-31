@@ -660,6 +660,22 @@ async fn hub_subagent_relay_web_ssrf_and_account_usage_telemetry() {
     let task = tokio::spawn(async move { bridge.connect_hub(creds).await });
     presence(&mut web, &nid, true).await;
 
+    // Even a FullTrust Hub client cannot enable a private-network browser.
+    send(
+        &mut web,
+        &nid,
+        "browser",
+        Op::BrowserOpen {
+            url: base.clone(),
+            headless: true,
+            allow_private_network: true,
+        },
+    )
+    .await;
+    let reply = control(&mut web).await;
+    assert_eq!(reply.target_node_id.as_deref(), Some(nid.as_str()));
+    assert!(matches!(reply.payload,Op::Error{message,..} if message.contains("public only")));
+
     // Verify account usage now reflects quota=1000, remaining=100%, online_nodes=1
     let usage1: AccountUsage = client
         .get(format!("{base}/api/v1/account/usage"))
