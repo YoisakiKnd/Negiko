@@ -214,8 +214,8 @@ function MobileBotChatView(props: { w: Workspace; bot: Resident; onBack: () => v
                   {(opt) => (
                     <Action
                       size="xs"
-                      primary={opt().kind === 'allow_once'}
-                      danger={opt().kind === 'deny'}
+                      primary={opt().id === 'allow_once' || opt().id === 'once'}
+                      danger={opt().id === 'deny'}
                       text={tDecisionLabel(opt().label)}
                       on={() => app().answer(opt().id)}
                     />

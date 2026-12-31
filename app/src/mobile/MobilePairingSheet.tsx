@@ -79,7 +79,7 @@ export function MobilePairingSheet(props: { w: Workspace; close: () => void }) {
               claimed = (await res.json()) as MobilePairClaimed;
             }
           } catch {
-            /* fall back to WS RPC when running over relay or mock */
+            /* fall back to WS RPC when claiming over an existing self-hosted/local session */
           }
         }
         if (!claimed) {

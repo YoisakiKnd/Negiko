@@ -18,7 +18,7 @@ function MobileNewSessionSheet(props: {
 }) {
   const { w, close, onLaunched } = props;
   const kind = signal<'acp' | 'pty'>('pty');
-  const nodeId = signal(w.activeNodeId() ?? w.nodes[0]?.node_id ?? '');
+  const nodeId = signal(w.activeMobileHost()?.node_id ?? w.activeNodeId() ?? w.nodes[0]?.node_id ?? '');
   const node = () => w.nodes.find((n) => n.node_id === nodeId()) ?? w.nodes[0];
   const agent = signal(node()?.agents[0] ?? 'codex');
   const cwd = signal(node()?.allowed_roots[0] ?? '/work');
@@ -102,19 +102,25 @@ function MobileNewSessionSheet(props: {
             <Text style={label}>{t('bot.onlineMachines')}</Text>
             <View style={wrap}>
               <Each of={w.nodes} key={(n) => n.node_id}>
-                {(n) => (
-                  <Action
-                    size="xs"
-                    variant="subtle"
-                    active={nodeId() === n().node_id}
-                    text={n().display_name}
-                    on={() => {
-                      nodeId.set(n().node_id);
-                      if (n().agents[0]) agent.set(n().agents[0]);
-                      if (n().allowed_roots[0]) cwd.set(n().allowed_roots[0]);
-                    }}
-                  />
-                )}
+                {(n) => {
+                  const icon = () =>
+                    n().is_cloud_workspace || n().node_id === 'cloud-server' ? '☁️ ' : '💻 ';
+                  return (
+                    <Action
+                      size="xs"
+                      variant="subtle"
+                      id={'mobile-node-chip-' + n().node_id.replace(/:/g, '-')}
+                      active={nodeId() === n().node_id}
+                      text={icon() + n().display_name}
+                      on={() => {
+                        nodeId.set(n().node_id);
+                        w.mobileTargetNodeId.set(n().node_id);
+                        if (n().agents[0]) agent.set(n().agents[0]);
+                        if (n().allowed_roots[0]) cwd.set(n().allowed_roots[0]);
+                      }}
+                    />
+                  );
+                }}
               </Each>
             </View>
           </View>

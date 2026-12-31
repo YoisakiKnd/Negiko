@@ -35,6 +35,7 @@ export type NodeInfo = {
   node_id: string;
   display_name: string;
   online: boolean;
+  is_cloud_workspace?: boolean;
   security_mode: Policy;
   agents: string[];
   recipes: string[];
@@ -755,6 +756,7 @@ export type StudioOp =
   | { op: 'local.git_commits'; commits: GitCommitEntry[] }
   | { op: 'local.git_stashes'; entries: GitStashEntry[] }
   | { op: 'local.git_branch_list'; current: string | null; branches: string[]; worktrees: WorktreeInfo[] }
+  | { op: 'local.git_cloned'; path: string }
   | { op: 'local.worktree_created'; worktree: WorktreeInfo }
   | { op: 'local.worktree_merged'; commit_hash: string; removed: boolean }
   | {

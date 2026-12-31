@@ -2550,25 +2550,41 @@ test('v0.2.0 Desktop: Mobile QR pairing center, LAN gateway, device trust/revoke
   expect(JSON.parse(app.clipboard()!).version).toBe('v0.2.0');
 });
 
-test('v0.2.0 iOS Mobile: 4-tab shell, PIN pairing, Pocket Approval, Congminal keybar & Remote Peek', async () => {
+test('v0.2.0 iOS Mobile: 4-tab shell, unified Cloud/Desktop/SSH Hosts, Cloud Git Clone, PIN pairing, Pocket Approval, Congminal keybar & Remote Peek', async () => {
   await using app = await open('./tests/Scenario.tsx', {
     width: 390,
     height: 844,
     platform: 'ios',
-    host: { params: { localScenario: true } },
+    host: { params: { localScenario: true, withCloudServer: true } },
     storage: { 'negiko.locale': 'zh-CN' },
   });
   await app.waitFor('mobile-shell');
+  await app.waitFor('mobile-host-pill');
   await app.waitFor('mobile-tab-bar');
   expect(app.layout('mobile-tab-inbox')).toBeTruthy();
   expect(app.layout('mobile-tab-bots')).toBeTruthy();
   expect(app.layout('mobile-tab-studio')).toBeTruthy();
   expect(app.layout('mobile-tab-nodes')).toBeTruthy();
 
-  // 1. Pair iPhone via 6-digit PIN in Nodes tab
+  // 1. Unified Hosts tab: verify ☁️ Self-Hosted Cloud Server, 💻 Desktop Daemon & 🔑 SSH Bare-Metal
   await app.press('mobile-tab-nodes');
   await app.waitFor('mobile-page-nodes');
+  await app.waitFor('mobile-host-cloud-server');
+  await app.waitFor('mobile-host-local');
+  await app.waitFor('mobile-ssh-host-gpu-box');
   await app.waitFor('mobile-mac-telemetry');
+
+  // 2. Cloud Server operation: clone Git repo directly on self-hosted headless server
+  await app.press('mobile-cloud-clone-btn');
+  await app.waitFor('mobile-cloud-clone-sheet');
+  await app.type('mobile-cloud-clone-url', 'https://github.com/negiko/demo-app.git');
+  await app.press('mobile-cloud-clone-confirm');
+  await app.waitFor('mobile-cloud-cloned-list');
+  expect(app.texts().join(' ')).toContain('/work/demo-app');
+  expect(app.texts().join(' ')).toContain('☁️ Self-Hosted Cloud');
+
+  // 3. Direct Computer Remote: switch back to Desktop host & pair iPhone via 6-digit PIN
+  await app.press('mobile-host-local');
   await app.press('mobile-open-pair-btn');
   await app.waitFor('mobile-pairing-sheet');
   await app.type('mobile-pair-pin-input', '482910');
@@ -2577,14 +2593,14 @@ test('v0.2.0 iOS Mobile: 4-tab shell, PIN pairing, Pocket Approval, Congminal ke
   expect(app.texts().join(' ')).toContain('Local Mac Studio');
   expect(JSON.parse(app.storage()['negiko.mobile.paired']).session_token).toContain('mob_tok_');
 
-  // 2. Approve pending desktop high-risk request from Inbox tab (mobile.decide)
+  // 4. Approve pending desktop high-risk request from Inbox tab (mobile.decide)
   await app.press('mobile-tab-inbox');
   await app.waitFor('mobile-approval-card-req-mobile-deploy-1');
   expect(app.texts().join(' ')).toContain('Run production migration');
   await app.press('mobile-approve-once-req-mobile-deploy-1');
   await app.waitUntil(() => app.layout('mobile-approval-card-req-mobile-deploy-1') === null);
 
-  // 3. Open Studio PTY, operate Congminal Mobile keybar (Ctrl+C + Send to AI)
+  // 5. Open Studio PTY, operate Congminal Mobile keybar (Ctrl+C + Send to AI)
   await app.press('mobile-tab-studio');
   await app.waitFor('mobile-page-studio');
   await app.press('mobile-new-session-btn');
@@ -2597,7 +2613,7 @@ test('v0.2.0 iOS Mobile: 4-tab shell, PIN pairing, Pocket Approval, Congminal ke
   await app.waitFor('mobile-bot-chat');
   expect(app.texts().join(' ')).toContain('@terminal');
 
-  // 4. Remote Peek: capture Mac window and attach screenshot to AI composer
+  // 6. Remote Peek: capture Mac window and attach screenshot to AI composer
   await app.press('mobile-tab-studio');
   await app.press('mobile-remote-peek-btn');
   await app.waitFor('mobile-peek-sheet');
@@ -2609,15 +2625,16 @@ test('v0.2.0 iOS Mobile: 4-tab shell, PIN pairing, Pocket Approval, Congminal ke
   expect(app.texts().join(' ')).toContain('🪟 Notes');
 });
 
-test('v0.2.0 Android Mobile: responsive layout, Bot master-detail chat & Remote Studio Agent', async () => {
+test('v0.2.0 Android Mobile: responsive layout, Bot master-detail chat & Cloud Server Studio Agent', async () => {
   await using app = await open('./tests/Scenario.tsx', {
     width: 412,
     height: 915,
     platform: 'android',
-    host: { params: { localScenario: true } },
+    host: { params: { localScenario: true, withCloudServer: true } },
     storage: { 'negiko.locale': 'en' },
   });
   await app.waitFor('mobile-shell');
+  await app.waitFor('mobile-host-pill');
   await app.waitFor('mobile-tab-bar');
 
   // 1. Bots master-detail navigation + voice dictation + chat + back
@@ -2633,16 +2650,20 @@ test('v0.2.0 Android Mobile: responsive layout, Bot master-detail chat & Remote 
   await app.press('mobile-chat-back');
   await app.waitUntil(() => app.layout('mobile-bot-chat') === null);
 
-  // 2. Remote Studio Agent (ACP) launch & prompt interaction
-  await app.press('mobile-tab-studio');
+  // 2. Select ☁️ Self-Hosted Cloud Server and launch a Cloud Studio Agent (ACP)
+  await app.press('mobile-host-pill');
+  await app.waitFor('mobile-host-cloud-server');
+  await app.press('mobile-select-host-cloud-server');
+  await app.press('mobile-cloud-open-studio-btn');
   await app.waitFor('mobile-page-studio');
   await app.press('mobile-new-session-btn');
   await app.waitFor('mobile-new-session-sheet');
   await app.press('mobile-launch-kind-acp');
+  await app.press('mobile-node-chip-cloud-server');
   await app.press('mobile-agent-pi');
   await app.press('mobile-launch-session-confirm');
   await app.waitFor('acp-input');
-  await app.type('acp-input', 'Check Android mobile flow');
+  await app.type('acp-input', 'Check Android cloud flow');
   await app.press('Prompt');
-  await app.waitUntil(() => app.texts().join(' ').includes('pi-reply:Check Android mobile flow'));
+  await app.waitUntil(() => app.texts().join(' ').includes('pi-reply:Check Android cloud flow'));
 });

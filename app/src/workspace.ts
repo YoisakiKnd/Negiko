@@ -197,6 +197,7 @@ export class Workspace {
   readonly mobileTab = signal<'inbox' | 'bots' | 'studio' | 'nodes'>('inbox');
   readonly mobileBotOpen = signal(false);
   readonly mobileStudioPaneId = signal<string | null>(null);
+  readonly mobileTargetNodeId = signal<string | null>(null);
   readonly mobileState = signal<MobileState | null>(null);
   readonly mobileApprovals = signal<PendingApprovalSummary[]>([]);
   readonly pairedMobileCred = signal<PairedMacCredential | null>(null);
@@ -286,7 +287,23 @@ export class Workspace {
     if (!this.local.nodes().some((n) => n.online)) throw Error('Local node required');
     return this.studio.request('local', payload);
   }
+  activeMobileHost() {
+    const preferred = this.mobileTargetNodeId();
+    if (preferred) {
+      const found = this.nodes.find((n) => n.node_id === preferred);
+      if (found) return found;
+    }
+    const activeId = this.activeNodeId();
+    return this.nodes.find((n) => n.node_id === activeId) ?? this.nodes[0] ?? null;
+  }
+  async requestHost(nodeId: string, payload: object) {
+    return this.studio.request(nodeId, payload);
+  }
   async requestMobileNode(payload: object) {
+    const preferred = this.mobileTargetNodeId();
+    if (preferred && this.nodes.some((n) => n.node_id === preferred)) {
+      return this.studio.request(preferred, payload);
+    }
     if (this.local.nodes().some((n) => n.online)) {
       return this.studio.request('local', payload);
     }
@@ -966,6 +983,9 @@ export class Workspace {
         void this.loadV7Settings();
         void this.refreshPendingApprovals();
         void this.refreshMobileState();
+        for (const n of p.nodes) {
+          if (n.online) void this.studio.refreshSshHosts(n.node_id);
+        }
         if (mode === this.mode()) void this.refreshBotRooms();
       }
     }

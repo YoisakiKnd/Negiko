@@ -24,13 +24,19 @@ export function MobilePeekSheet(props: { w: Workspace; close: () => void }) {
   const captured = signal<CapturedWindow | null>(null);
   const error = signal('');
 
+  const requestDesktop = (payload: object) => {
+    const desktopNode = w.nodes.find((n) => !n.is_cloud_workspace && n.node_id !== 'cloud-server');
+    if (desktopNode) return w.requestHost(desktopNode.node_id, payload);
+    return w.requestMobileNode(payload);
+  };
+
   const load = async () => {
     loading.set(true);
     error.set('');
     try {
       const [appsReply, portsReply] = await Promise.all([
-        w.requestMobileNode({ op: 'computer.list_apps' }).catch(() => null),
-        w.requestMobileNode({ op: 'probe.active_ports' }).catch(() => null),
+        requestDesktop({ op: 'computer.list_apps' }).catch(() => null),
+        requestDesktop({ op: 'probe.active_ports' }).catch(() => null),
       ]);
       if (appsReply && appsReply.op === 'computer.output' && appsReply.output.apps) {
         apps.set(appsReply.output.apps);
@@ -51,12 +57,11 @@ export function MobilePeekSheet(props: { w: Workspace; close: () => void }) {
     hapticSelection();
     capturing.set(true);
     error.set('');
-    void w
-      .requestMobileNode({
-        op: 'computer.capture_window_quick',
-        pid,
-        window_id: windowId,
-      })
+    void requestDesktop({
+      op: 'computer.capture_window_quick',
+      pid,
+      window_id: windowId,
+    })
       .then((r) => {
         if (r.op === 'computer.window_captured' && r.png_base64) {
           captured.set({

@@ -25,14 +25,21 @@ export function collectPendingApprovals(w: Workspace): UnifiedApprovalItem[] {
 
   for (const bot of w.bots()) {
     const app = bot.approval();
-    if (!app || map.has(app.request_id)) continue;
-    map.set(app.request_id, {
+    if (!app) continue;
+    const reqId = 'bot-' + bot.spec().id;
+    if (map.has(reqId)) continue;
+    const mappedOptions: Decision[] = app.options.map((o) => ({
+      id: o.id,
+      label: o.label,
+      kind: o.id === 'deny' ? 'deny' : o.id.includes('session') ? 'allow_session' : 'allow_once',
+    }));
+    map.set(reqId, {
       kind: 'acp',
-      session_id: app.session_id,
-      request_id: app.request_id,
+      session_id: bot.spec().id,
+      request_id: reqId,
       title: `${bot.spec().name}: ${app.title}`,
-      detail: app.detail,
-      options: app.options,
+      detail: app.patch || app.detail,
+      options: mappedOptions,
       created_at_ms: Date.now(),
       source: 'bot',
       botId: bot.spec().id,
@@ -197,7 +204,7 @@ export function MobileInboxTab(props: { w: Workspace }) {
         list.push({
           id: 'pane-' + pane.id,
           title: pane.title(),
-          detail: lastTurn.text().slice(0, 120) || t('status.idle'),
+          detail: lastTurn.data().text.slice(0, 120) || t('status.idle'),
           kind: pane.kind,
         });
       }

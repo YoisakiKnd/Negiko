@@ -23,6 +23,16 @@ const dial: Dial = async (url) => {
   const sizes = new Map<string, string>();
   const foregroundJobs = new Map<string, string | null>();
   const sshHosts = new Map<string, Record<string, unknown>>();
+  if (host.params.withCloudServer === true && !url.startsWith('ws://127.0.0.1/api/')) {
+    sshHosts.set('gpu-box', {
+      id: 'gpu-box',
+      label: 'GPU Server',
+      host: '10.0.0.8',
+      user: 'ubuntu',
+      port: 22,
+      default_dir: '/srv/train',
+    });
+  }
   const sftpFiles = new Map<string, string>([
     ['/srv/train/train.py', 'print("epoch 1")\n'],
     ['/srv/train/AGENTS.md', 'Use FP16 on remote GPU.\n'],
@@ -318,7 +328,7 @@ const dial: Dial = async (url) => {
         return;
       }
       const { id, payload: p, target_node_id: target } = JSON.parse(data);
-      const reply = (payload: object) => emit(id, payload, localMode ? undefined : 'n1');
+      const reply = (payload: object) => emit(id, payload, localMode ? undefined : (target || 'n1'));
       const acp = (event: object, sid: string = agent) =>
         reply({ op: 'acp.event', session_id: sid, event });
       const emitPiState = () =>
@@ -383,7 +393,8 @@ const dial: Dial = async (url) => {
         if (!localMode && /^(settings|skills|prompts|memory|search|cron|secrets)\.|^probe\.(?!active_ports$)/.test(p.op)) {
           throw Error('Local-only operation sent to Hub: ' + p.op);
         }
-        if (!localMode && target !== 'n1' && p.op !== 'ai.assist') throw Error('Missing target node');
+        if (!localMode && target !== 'n1' && target !== 'cloud-server' && p.op !== 'ai.assist')
+          throw Error('Missing target node');
         switch (p.op) {
           case 'mobile.status':
             return reply(mobileStatePayload());
@@ -1131,6 +1142,23 @@ const dial: Dial = async (url) => {
           case 'local.fs_delete':
             files.delete(p.path);
             return reply({ op: 'ack' });
+          case 'local.fs_mkdir':
+            if (p.path) folders.set(String(p.path), []);
+            return reply({ op: 'ack' });
+          case 'local.git_clone': {
+            const rawUrl = String(p.url || '').trim();
+            if (!rawUrl) throw Error('Missing repository URL');
+            const fallbackDir =
+              rawUrl
+                .split('/')
+                .filter(Boolean)
+                .pop()
+                ?.replace(/\.git$/i, '') || 'cloned-repo';
+            const dir = String(p.directory_name || fallbackDir).replace(/[^a-zA-Z0-9._-]/g, '-');
+            const clonedPath = '/work/' + dir;
+            folders.set(clonedPath, []);
+            return reply({ op: 'local.git_cloned', path: clonedPath });
+          }
           case 'local.git_branches':
             if (p.cwd === '/work/projects/norepo' && !noRepoInited) {
               throw Error('git: not a git repository');
@@ -1378,9 +1406,11 @@ const dial: Dial = async (url) => {
               !['codex', 'agy'].includes(p.agent) ||
               (!p.ssh_host_id &&
                 !(
+                  folders.has(p.cwd) ||
                   ['/work', '/work/main', '/work/cli', '/work/projects/app-a', '/work/main/src'].includes(
                     p.cwd,
-                  ) || p.cwd.startsWith('/work/.negiko/worktrees/')
+                  ) ||
+                  p.cwd.startsWith('/work/.negiko/worktrees/')
                 ))
             )
               throw Error('Wrong agent');
@@ -1679,22 +1709,36 @@ const dial: Dial = async (url) => {
         }
       }
       if (p.op === 'node.ping') return reply({ op: 'node.pong', timestamp_ms: p.timestamp_ms });
-      if (p.op === 'node.list')
-        emit(id, {
-          op: 'node.presence',
-          nodes: [
-            {
-              node_id: nodeId,
-              display_name: 'Build Mac',
-              os_info: 'macOS',
-              online: true,
-              security_mode: localMode ? 'full_trust' : 'prompt_high_risk',
-              agents: ['claude', 'codex', 'pi', 'agy'],
-              allowed_roots: ['/work'],
-              recipes: ['lint', 'watch'],
-            },
-          ],
-        });
+      if (p.op === 'node.list') {
+        const nodes: Record<string, unknown>[] = [];
+        if (!localMode && host.params.withCloudServer === true) {
+          nodes.push({
+            node_id: 'cloud-server',
+            display_name: 'Self-Hosted Cloud',
+            os_info: 'Linux',
+            online: true,
+            is_cloud_workspace: true,
+            security_mode: 'full_trust',
+            agents: ['claude', 'codex', 'pi', 'agy'],
+            allowed_roots: ['/work'],
+            recipes: ['lint', 'watch'],
+          });
+        }
+        if (localMode || host.params.withCloudServer !== true || host.params.localScenario !== true) {
+          nodes.push({
+            node_id: nodeId,
+            display_name: 'Build Mac',
+            os_info: 'macOS',
+            online: true,
+            is_cloud_workspace: false,
+            security_mode: localMode ? 'full_trust' : 'prompt_high_risk',
+            agents: ['claude', 'codex', 'pi', 'agy'],
+            allowed_roots: ['/work'],
+            recipes: ['lint', 'watch'],
+          });
+        }
+        emit(id, { op: 'node.presence', nodes });
+      }
       if (p.op === 'bot.turn_cancel') emit(id, { op: 'ack' });
       if (p.op !== 'bot.turn_start') return;
       const event = (event: object) => emit(id, { op: 'bot.event', event, thread_id: p.thread_id });
@@ -1950,6 +1994,9 @@ function Client() {
     w.selected.set(bot);
     queueMicrotask(() => {
       w.local.open('ws://127.0.0.1/api/v1/ws?token=session');
+      if (host.params.withCloudServer === true) {
+        w.cloud.open('ws://127.0.0.1:8787/api/v1/ws?token=session');
+      }
     });
   }
   return <Shell w={w} />;

@@ -98,6 +98,17 @@ export function MobileShell(props: { w: Workspace }) {
     { id: 'nodes', testID: 'mobile-tab-nodes', icon: 'server', labelKey: 'mobile.tabNodes' },
   ];
 
+  const activeHostLabel = () => {
+    const host = w.activeMobileHost();
+    if (host) {
+      const icon = host.is_cloud_workspace || host.node_id === 'cloud-server' ? '☁️' : '💻';
+      return `${icon} ${host.display_name}`;
+    }
+    const paired = w.pairedMobileCred();
+    if (paired) return `💻 ${paired.node_display_name}`;
+    return `💻 ${t('mobile.noHostSelected')}`;
+  };
+
   return (
     <View
       testID="mobile-shell"
@@ -110,6 +121,60 @@ export function MobileShell(props: { w: Workspace }) {
         paddingBottom: 'env(safe-area-inset-bottom)',
       }}
     >
+      <View
+        style={{
+          flexDirection: 'row',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          height: 36,
+          paddingHorizontal: 14,
+          borderBottomWidth: 1,
+          borderColor: colors().line,
+          backgroundColor: colors().sidebar,
+        }}
+      >
+        <View
+          role="button"
+          testID="mobile-host-pill"
+          accessibilityLabel={activeHostLabel()}
+          onPress={() => selectTab('nodes')}
+          activeStyle={{ opacity: 0.72 }}
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 6,
+            paddingHorizontal: 9,
+            paddingVertical: 4,
+            borderRadius: 999,
+            backgroundColor: colors().soft,
+            cursor: 'pointer',
+          }}
+        >
+          <View
+            style={{
+              width: 6,
+              height: 6,
+              borderRadius: 3,
+              backgroundColor: w.nodes.length > 0 ? colors().jade : colors().muted,
+            }}
+          />
+          <Text
+            style={{
+              fontSize: 11.5,
+              fontWeight: 600,
+              color: colors().ink,
+              numberOfLines: 1,
+            }}
+          >
+            {activeHostLabel()}
+          </Text>
+          <Icon name="chevronDown" size={11} color={colors().secondary} />
+        </View>
+        <Text style={{ fontSize: 11, color: colors().muted }}>
+          {t('mobile.hostsCount', { count: w.nodes.length })}
+        </Text>
+      </View>
+
       <View style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
         <If when={w.mobileTab() === 'inbox'}>
           <MobileInboxTab w={w} />
