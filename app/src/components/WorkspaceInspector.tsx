@@ -8,6 +8,7 @@ import { useTitleBar } from './Chrome';
 import { Icon } from './icons';
 import { Action, Flag, Segments, card, row, wrap } from './kit';
 import { Patch } from './StreamMessage';
+import { ArtifactsPane, extractArtifactsFromText, type ExtractedArtifact } from './ArtifactsPane';
 import type { InspectorTab } from '../workspace';
 import type {
   FileEntry,
@@ -246,6 +247,7 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
     commitsOpen = signal(false),
     worktreesOpen = signal(false),
     confirmDiscardPath = signal<string | null>(null),
+    aiCommitting = signal(false),
     busy = signal(false);
 
   const isSsh = () => !!p.sshHostId;
@@ -660,6 +662,51 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
     openFile(full);
   };
 
+  const generateAiCommitMessage = () => {
+    if (aiCommitting() || isSsh()) return;
+    aiCommitting.set(true);
+    void (async () => {
+      try {
+        const changedNames = (p.git()?.changes ?? []).map((c) => c.path);
+        const r = await s.request(p.node, {
+          op: 'ai.assist',
+          kind: 'git_commit_message',
+          cwd: p.cwd,
+          files: changedNames,
+        });
+        if (r.op === 'ai.assist_result' && r.text.trim()) {
+          commitMsg.set(r.text.trim());
+          return;
+        }
+      } catch {
+        /* heuristic fallback */
+      } finally {
+        aiCommitting.set(false);
+      }
+      const names = (p.git()?.changes ?? []).map((c) => leaf(c.path)).slice(0, 3);
+      commitMsg.set(
+        names.length ? `chore: update ${names.join(', ')}` : 'chore: update workspace changes',
+      );
+    })();
+  };
+
+  const paneArtifacts = () => {
+    const out: ExtractedArtifact[] = [];
+    for (const turn of p.turns()) {
+      const txt = turn.data().text;
+      if (txt) out.push(...extractArtifactsFromText(txt, 'acp'));
+    }
+    const bot = s.w.selected();
+    if (!out.length && bot) {
+      for (const m of bot.thread().messages) {
+        if (m.role !== 'assistant') continue;
+        const txt = m.blocks.map((b) => (b.type === 'text' ? b.text : '')).join('\n');
+        out.push(...extractArtifactsFromText(txt, m.id));
+      }
+    }
+    return out;
+  };
+
   const commit = () => {
     const msg = commitMsg().trim();
     if (!msg || busy()) return;
@@ -981,13 +1028,18 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
 
         <Segments
           size="xs"
-          items={['Files', 'Git & Worktrees', 'Monitor', 'Recipes']}
+          items={['Files', 'Git & Worktrees', 'Artifacts', 'Monitor', 'Recipes']}
+          testIDs={{ Artifacts: 'inspector-tab-artifacts' }}
           labels={{
             Files: isSsh() ? t('ssh.sftpFiles') : t('inspector.tab.files'),
             'Git & Worktrees':
               totalChanges() > 0
                 ? `${t('inspector.tab.git')} (${totalChanges()})`
                 : t('inspector.tab.git'),
+            Artifacts:
+              paneArtifacts().length > 0
+                ? `${t('inspector.tab.artifacts')} (${paneArtifacts().length})`
+                : t('inspector.tab.artifacts'),
             Monitor: t('inspector.tab.monitor'),
             Recipes: t('inspector.tab.recipes'),
           }}
@@ -1562,6 +1614,10 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
           </If>
         </If>
 
+        <If when={tab() === 'Artifacts'}>
+          <ArtifactsPane w={s.w} artifacts={paneArtifacts()} workspaceDir={p.cwd} nodeId={p.node} />
+        </If>
+
         <If when={tab() === 'Git & Worktrees'}>
           <If
             when={isNotGitRepo()}
@@ -1903,6 +1959,14 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
                       onChange={(e) => commitMsg.set(e.value)}
                       onSubmit={commit}
                       style={compactInputStyle()}
+                    />
+                    <Action
+                      size="xs"
+                      variant="subtle"
+                      id="git-ai-commit-btn"
+                      text={aiCommitting() ? t('git.aiGenerating') : t('git.aiCommit')}
+                      disabled={aiCommitting() || busy()}
+                      on={generateAiCommitMessage}
                     />
                     <Action
                       size="xs"

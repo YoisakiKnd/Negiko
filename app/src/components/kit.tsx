@@ -298,6 +298,7 @@ export function Flag(p: { text: string; checked: boolean; set: (v: boolean) => v
 export function Segments(p: {
   items: string[];
   labels?: Record<string, string>;
+  testIDs?: Record<string, string>;
   value: string;
   set: (v: string) => void;
   size?: 'xs' | 'sm';
@@ -323,7 +324,7 @@ export function Segments(p: {
           return (
             <Toggle
               accessibilityLabel={display()}
-              testID={item()}
+              testID={p.testIDs?.[item()] ?? item()}
               pressed={active()}
               onChange={() => p.set(item())}
               style={{

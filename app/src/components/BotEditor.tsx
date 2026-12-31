@@ -8,7 +8,46 @@ import { newBot, type BotSpec, type Resident } from '../resident';
 import { joinPath } from '../studio';
 import type { FileEntry } from '../types';
 
-export function Tune(props: { spec: Signal<BotSpec> }) {
+const EXPERT_TEMPLATES = [
+  {
+    id: 'architect',
+    nameZh: '架构师',
+    nameEn: 'Architect',
+    badge: 'AR',
+    color: '#2563EB',
+    prompt:
+      'You are a Principal Systems Architect. Design clean module boundaries, strict wire contracts, and zero-conflict scalable architectures before coding.',
+  },
+  {
+    id: 'designer',
+    nameZh: '前端审美官',
+    nameEn: 'UI Aestheticist',
+    badge: 'UI',
+    color: '#7C3AED',
+    prompt:
+      'You are a High-Craft UI Designer & Frontend Engineer. Focus on spacing rhythm, clear visual hierarchy, dark-mode contrast, and responsive precision.',
+  },
+  {
+    id: 'security',
+    nameZh: '安全审计',
+    nameEn: 'Security Auditor',
+    badge: 'SC',
+    color: '#BE466E',
+    prompt:
+      'You are a Security Auditor. Inspect SSRF boundaries, credential redaction, command injection risks, and permission gates ruthlessly.',
+  },
+  {
+    id: 'qa',
+    nameZh: '测试专家',
+    nameEn: 'QA Engineer',
+    badge: 'QA',
+    color: '#0D9488',
+    prompt:
+      'You are a Verification & E2E QA Engineer. Write deterministic assertions, edge-case coverage, and verify every workflow end to end.',
+  },
+];
+
+export function Tune(props: { spec: Signal<BotSpec>; w?: Workspace }) {
   const { spec } = props;
   const set = (patch: Partial<BotSpec>) => spec.update((b) => ({ ...b, ...patch }));
   const effort = ['Auto', 'Low', 'Med', 'High'];
@@ -67,6 +106,50 @@ export function Tune(props: { spec: Signal<BotSpec> }) {
           checked={!!spec().computer_tools}
           set={(computer_tools) => set({ computer_tools })}
         />
+        <Flag
+          id="bot-memory-tools-switch"
+          text={t('editor.enableMemoryTools')}
+          checked={!!spec().memory_tools}
+          set={(memory_tools) => set({ memory_tools })}
+        />
+        <If when={props.w && props.w.choices.length > 1}>
+          <View style={{ gap: 5 }}>
+            <Text style={label}>{t('editor.fallbackTargets')}</Text>
+            <View style={{ ...wrap, gap: 5 }}>
+              <Each of={props.w!.choices}>
+                {(c) => {
+                  const key = () => `${c().provider.provider_id}:${c().model}`;
+                  const active = () =>
+                    (spec().fallback_targets ?? []).some(
+                      (ft) => ft.provider_id === c().provider.provider_id && ft.model === c().model,
+                    );
+                  return (
+                    <Action
+                      size="xs"
+                      variant="subtle"
+                      id={'fallback-choice-' + key().replace(/:/g, '-')}
+                      active={active()}
+                      text={`${c().provider.display_name} · ${c().model}`}
+                      on={() => {
+                        const cur = spec().fallback_targets ?? [];
+                        const next = active()
+                          ? cur.filter(
+                              (ft) =>
+                                !(
+                                  ft.provider_id === c().provider.provider_id &&
+                                  ft.model === c().model
+                                ),
+                            )
+                          : [...cur, { provider_id: c().provider.provider_id, model: c().model }];
+                        set({ fallback_targets: next });
+                      }}
+                    />
+                  );
+                }}
+              </Each>
+            </View>
+          </View>
+        </If>
         <Text style={label}>{t('editor.reasoningEffort')}</Text>
         <Segments
           items={effort}
@@ -177,6 +260,29 @@ export function BotEditor(props: { w: Workspace; bot?: Resident; close: () => vo
     });
   return (
     <Sheet title={bot ? t('editor.editBot') : t('editor.newBot')} close={close} notice={w.notice()}>
+      <If when={!bot}>
+        <View style={{ gap: 6 }}>
+          <Text style={label}>{t('editor.expertTemplates')}</Text>
+          <View style={{ ...wrap, gap: 6 }}>
+            <Each of={EXPERT_TEMPLATES} key={(tpl) => tpl.id}>
+              {(tpl) => (
+                <Action
+                  size="xs"
+                  variant="subtle"
+                  icon="sparkles"
+                  id={'expert-tpl-' + tpl().id}
+                  text={tpl().nameZh}
+                  on={() => {
+                    name.set(tpl().nameZh);
+                    badge.set(tpl().badge);
+                    patch({ color: tpl().color, system_prompt: tpl().prompt, tools: true });
+                  }}
+                />
+              )}
+            </Each>
+          </View>
+        </View>
+      </If>
       <View style={row}>
         <View style={{ flex: 1 }}>
           <Field title={t('editor.name')} id="bot-name" value={name} submit={save} />
@@ -369,7 +475,7 @@ export function BotEditor(props: { w: Workspace; bot?: Resident; close: () => vo
         </If>
       </View>
       <View style={card}>
-        <Tune spec={spec} />
+        <Tune spec={spec} w={w} />
       </View>
       <View style={row}>
         <If when={bot}>

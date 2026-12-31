@@ -169,7 +169,7 @@ test('Production App mounts, connects the embedded Node and runs a local PTY', a
   });
   await app.waitFor('Online');
   await app.press('Settings');
-  await app.press('Nodes');
+  await app.press('Nodes & CLI');
   await app.waitFor('Allow workspace');
   await app.press('Close');
   await app.press('Studio');
@@ -296,12 +296,12 @@ test('Pending reasoning opens live; Stop discards the incomplete assistant turn'
 
 test('Admin quota and pairing code preserve zeroes', async () => {
   const app = await signedIn();
-  await app.press('Admin');
+  await app.press('Secrets & Data');
   await app.press('operator');
   await app.type('quota', '120');
   await app.press('Save quota');
   await app.waitFor('120');
-  await app.press('Nodes');
+  await app.press('Nodes & CLI');
   await app.press('Generate pairing code');
   await app.waitFor('012345');
   await app.press('Copy command');
@@ -469,7 +469,7 @@ test('Production App seeds a sandboxed Bot and switches Obsidian, Light and Syst
   expect(app.viewStyle('app-shell')!.backgroundColor).toBe('#16161bff');
   await app.press('Settings');
   await app.waitFor('settings-sidebar');
-  await app.press('General');
+  await app.press('Appearance');
   await app.press('Light');
   await app.waitUntil(() => app.storage()['negiko.theme'] === 'light');
   expect(app.viewStyle('app-shell')!.backgroundColor).toBe('#ffffffff');
@@ -539,7 +539,7 @@ test('Settings edits a provider, probes models and manages CLI and recipes', asy
   const app = await signedIn();
   await app.press('Providers');
   await app.press('edit-byok');
-  await app.waitFor('EDIT PROVIDER');
+  await app.waitFor('Test & Fetch Models');
   await app.press('Test & Fetch Models');
   await app.waitFor('model-Delta');
   await app.press('model-Delta');
@@ -551,28 +551,32 @@ test('Settings edits a provider, probes models and manages CLI and recipes', asy
     api_key: null,
     models: [{ id: 'Beta' }, { id: 'Delta' }],
   });
-  await app.press('CLI & Recipes');
-  await app.waitFor('config-id');
-  for (const [kind, id] of [
-    ['agent', 'custom'],
-    ['recipe', 'lint'],
-  ]) {
-    if (kind === 'recipe') await app.press('Recipes');
+  await app.press('Nodes & CLI');
+  for (const [kind, btnId, cardPrefix, id] of [
+    ['agent', 'kind-cli', 'cli-', 'custom'],
+    ['recipe', 'kind-recipe', 'recipe-', 'lint'],
+  ] as const) {
+    await app.press(btnId);
+    await app.waitFor('config-id');
     await app.type('config-id', id);
     await app.type('config-label', 'Initial');
     await app.type('config-command', 'program');
+    await app.clear('config-args');
     await app.type('config-args', '["--test"]');
-    if (kind === 'agent') await app.type('config-env', '{"A":"B"}');
-    else await app.press('Run in PTY');
+    if (kind === 'agent') {
+      await app.clear('config-env');
+      await app.type('config-env', '{"A":"B"}');
+    } else await app.press('Run in PTY');
     await app.press('Save ' + kind);
-    await app.waitFor('Edit ' + id);
-    await app.press('Edit ' + id);
+    await app.waitFor('nodes-cli-card-' + cardPrefix + id);
+    await app.press('nodes-cli-card-' + cardPrefix + id);
     await app.clear('config-label');
     await app.type('config-label', 'Updated');
     await app.press('Save ' + kind);
-    await app.waitFor('Updated · ' + id);
-    await app.press('Remove ' + id);
-    await app.waitUntil(() => !app.texts().includes('Updated · ' + id));
+    await app.waitFor('Updated');
+    await app.press('nodes-cli-item-actions');
+    await app.press('nodes-cli-delete-item');
+    await app.waitUntil(() => !app.layout('nodes-cli-card-' + cardPrefix + id));
   }
 });
 
@@ -1253,17 +1257,19 @@ test('Stage 3 BotView multi-topic, 1/N branching, Web/Rules/MCP tools, Definitio
   expect(app.texts().join(' ')).toContain('Negiko Guide');
   expect(app.texts().join(' ')).toContain('mcp:demo:ping:v3');
 
-  // Settings -> CLI, Recipes & MCP: create Pi RPC agent + HTTP MCP server + Probe Tools
+  // Settings -> Nodes & CLI: create Pi RPC agent + HTTP MCP server + Probe Tools via P1 Capability Test
   await app.press('Settings');
-  await app.press('CLI & Recipes');
+  await app.press('Nodes & CLI');
+  await app.press('kind-cli');
   await app.waitFor('config-id');
   await app.type('config-id', 'my-pi');
   await app.type('config-label', 'My Pi');
   await app.press('Pi RPC');
   await app.type('config-command', 'pi');
+  await app.clear('config-args');
   await app.type('config-args', '["--mode","rpc"]');
   await app.press('Save agent');
-  await app.waitFor('My Pi · my-pi (Pi RPC)');
+  await app.waitFor('nodes-cli-card-cli-my-pi');
 
   await app.press('MCP Servers');
   await app.type('config-id', 'demo');
@@ -1271,8 +1277,8 @@ test('Stage 3 BotView multi-topic, 1/N branching, Web/Rules/MCP tools, Definitio
   await app.press('HTTP');
   await app.type('mcp-url', 'https://mcp.example.org/mcp');
   await app.press('Save MCP server');
-  await app.waitFor('Demo MCP · demo (http)');
-  await app.press('Probe Tools demo');
+  await app.waitFor('nodes-cli-card-mcp-demo');
+  await app.press('nodes-cli-run-test');
   await app.waitFor('Tools: ping');
 });
 
@@ -1303,16 +1309,16 @@ test('Default zh-CN launch, 1-click provider presets & live language toggle', as
   await app.waitFor('deepseek-chat');
   expect(app.texts().join(' ')).toContain('本机私有  /  Completions 对话');
 
-  // Switch to General in 2-column sidebar -> Language & Theme controls
+  // Switch to General in 4-group sidebar -> Language controls
   await app.press('General');
   await app.waitFor('界面语言');
   expect(app.texts()).toContain('简体中文');
   expect(app.texts()).toContain('English');
-  expect(app.texts()).toContain('外观主题');
 
   // Live toggle to English
   await app.press('English');
   await app.waitFor('Language');
+  await app.press('Appearance');
   expect(app.texts()).toContain('Appearance');
   await app.press('Providers');
   await app.waitFor('Save provider');
@@ -1323,7 +1329,6 @@ test('Default zh-CN launch, 1-click provider presets & live language toggle', as
   await app.press('General');
   await app.press('简体中文');
   await app.waitFor('界面语言');
-  expect(app.texts()).toContain('外观主题');
   await app.press('Providers');
   await app.waitFor('保存供应商');
   await app.waitUntil(() => app.storage()['negiko.locale'] === 'zh-CN');
@@ -1932,18 +1937,16 @@ test('Congminal UI polish: zero legacy terminal toolbar, collapsed clean Inspect
 
 test('VS Code Source Control (empty repo init, branch popover, commits, stash, discard) & 2-column Sidebar Settings', async () => {
   await using app = await signedIn('macos', { 'negiko.locale': 'zh-CN' }, 1280);
-  // 1. Verify 2-column left-sidebar Settings window switches cleanly across categories
+  // 1. Verify 4-group 13-page Settings window switches cleanly across categories
   await app.waitFor('settings-sidebar');
   await app.press('General');
   await app.waitFor('系统资源监控告警');
   await app.press('85%');
   await app.press('Providers');
   await app.waitFor('已配置模型库');
-  await app.press('Nodes');
+  await app.press('Nodes & CLI');
   await app.waitFor('当前账号已绑定设备');
-  await app.press('CLI & Recipes');
-  await app.waitFor('config-id');
-  await app.press('Account');
+  await app.press('Secrets & Data');
   await app.waitFor('operator · admin');
   await app.press('Close');
 
@@ -2093,16 +2096,21 @@ test('v6: Token Savings Ledger, ComputerUse Doctor, External CLI MCP Proxy, Lazy
   await local.waitFor('sidebar-toksave-pill');
   expect(local.texts()).toContain('已省 5.0k');
 
-  // Clicking sidebar-toksave-pill opens Settings -> General with settings-toksave-card
+  // Clicking sidebar-toksave-pill opens Settings -> Token Saver with settings-toksave-card & MCP Proxy card
   await local.press('sidebar-toksave-pill');
+  await local.waitFor('settings-page-toksave');
   await local.waitFor('settings-toksave-card');
   expect(local.texts().join(' ')).toContain('Token 节省账本');
   expect(local.texts().join(' ')).toContain('5.0k');
   expect(local.texts().join(' ')).toContain('4.8k → 1.2k');
   expect(local.texts().join(' ')).toContain('75%');
+  await local.waitFor('settings-mcp-proxy-card');
+  await local.press('copy-mcp-proxy-config');
+  expect(local.clipboard()).toContain('"negikod"');
+  expect(local.clipboard()).toContain('"mcp-proxy"');
 
-  // Nodes tab: ComputerUse Doctor queries computer.doctor and rechecks
-  await local.press('Nodes');
+  // ComputerUse tab: ComputerUse Doctor queries computer.doctor and rechecks
+  await local.press('ComputerUse');
   await local.waitFor('settings-computer-doctor');
   await local.waitFor('已就绪');
   expect(local.texts().join(' ')).toContain('无障碍控制 (AX)');
@@ -2110,13 +2118,6 @@ test('v6: Token Savings Ledger, ComputerUse Doctor, External CLI MCP Proxy, Lazy
   expect(local.texts().join(' ')).toContain('请在系统设置中启用屏幕录制权限。');
   await local.press('refresh-computer-doctor');
   await local.waitUntil(() => !local.texts().join(' ').includes('请在系统设置中启用屏幕录制权限。'));
-
-  // CLI & Recipes tab: External CLI MCP Proxy card + 1-click copy
-  await local.press('CLI & Recipes');
-  await local.waitFor('settings-mcp-proxy-card');
-  await local.press('copy-mcp-proxy-config');
-  expect(local.clipboard()).toContain('"negikod"');
-  expect(local.clipboard()).toContain('"mcp-proxy"');
   await local.press('Close');
 
   // 2. Resident Bot: enable BrowserUse & ComputerUse switches, run lazy activation + approval gates
@@ -2166,4 +2167,179 @@ test('v6: Token Savings Ledger, ComputerUse Doctor, External CLI MCP Proxy, Lazy
   await runCmd(local, 'terminal-transcript');
   expect(local.texts().join(' ')).toContain('askpass_reply=s3cr3t-pass');
   await local.press('Close');
+});
+
+test('v7 Settings Center: 4-group 13-page search, 10-theme live switch, P1 Master-Detail + Live Test & 3 Engine pages', async () => {
+  await using app = await open('./tests/Scenario.tsx', {
+    width: 1280,
+    height: 1000,
+    platform: 'macos',
+    host: { params: { localScenario: true } },
+    storage: { 'negiko.locale': 'zh-CN' },
+  });
+
+  await app.press('Settings');
+  await app.waitFor('settings-modal');
+  await app.waitFor('settings-search-input');
+
+  // 1. Live search across all 13 pages -> jump to Appearance -> live switch Tokyo Night theme
+  await app.type('settings-search-input', 'tokyo');
+  await app.waitFor('Appearance');
+  await app.press('Appearance');
+  await app.waitFor('settings-page-appearance');
+  await app.waitFor('theme-card-tokyo-night');
+  await app.press('theme-card-tokyo-night');
+  await app.waitUntil(() => app.storage()['negiko.theme.preset'] === 'tokyo-night');
+  expect(app.viewStyle('app-shell')!.backgroundColor).toBe('#1a1b26ff');
+  await app.clear('settings-search-input');
+
+  // 2. Providers P1 Master-Detail + Capability Test (Streaming Chat & TTFT Probe)
+  await app.press('Providers');
+  await app.waitFor('providers-master-detail');
+  await app.press('providers-test-cap-probe_chat');
+  await app.press('providers-run-test');
+  await app.waitFor('providers-test-output');
+  expect(app.texts().join(' ')).toContain('Pong from provider capability probe!');
+
+  // 3. Nodes & CLI P1 Master-Detail + 1-click Curated MCP Preset (Context7) + CLI Probe
+  await app.press('Nodes & CLI');
+  await app.waitFor('nodes-cli-master-detail');
+  await app.press('nodes-cli-add-btn');
+  await app.waitFor('nodes-cli-add-mcp-preset-context7');
+  await app.press('nodes-cli-add-mcp-preset-context7');
+  await app.waitFor('Save MCP server');
+  await app.press('Save MCP server');
+  await app.waitFor('nodes-cli-card-mcp-context7');
+
+  // 4. Token Saver page + Compression Preview Lab
+  await app.press('Token Saver');
+  await app.waitFor('settings-page-toksave');
+  await app.waitFor('toksave-preview-lab');
+  await app.press('run-toksave-preview');
+  await app.waitFor('toksave-lab-result');
+  expect(app.texts().join(' ')).toContain('[toksave folded]');
+
+  // 5. BrowserUse page: MV3 Extension Relay export + copy chrome://extensions
+  await app.press('BrowserUse');
+  await app.waitFor('settings-page-browser');
+  await app.waitFor('browser-relay-panel');
+  await app.press('browser-relay-export');
+  await app.waitUntil(() => app.texts().join(' ').includes('~/Negiko/browser-extension'));
+  await app.press('browser-copy-ext-url');
+  expect(app.clipboard()).toBe('chrome://extensions');
+
+  // 6. ComputerUse page: privacy opener + Approved Apps allowlist grant/revoke
+  await app.press('ComputerUse');
+  await app.waitFor('settings-page-computer');
+  await app.waitFor('computer-approved-apps');
+  await app.press('open-ax-privacy');
+  await app.type('grant-app-name', 'Music');
+  await app.type('grant-app-bundle', 'com.apple.Music');
+  await app.press('grant-app-btn');
+  await app.waitFor('revoke-app-com.apple.Music');
+
+  // 7. Group 4: Prompts & Skills, Memory, Search & Cron, Secrets & Data
+  await app.press('Prompts & Skills');
+  await app.waitFor('settings-page-skills');
+  expect(app.texts().join(' ')).toContain('rust-review');
+  await app.press('Memory');
+  await app.waitFor('settings-page-memory');
+  await app.type('memory-add-input', 'Prefer pure Rust SQLite FTS5');
+  await app.press('memory-add-btn');
+  await app.waitUntil(() => app.texts().join(' ').includes('Prefer pure Rust SQLite FTS5'));
+  await app.press('Search & Cron');
+  await app.waitFor('settings-page-search-cron');
+  await app.press('probe-web-search-btn');
+  await app.waitUntil(() => app.texts().join(' ').includes('Negiko v7 Architecture'));
+  await app.press('Secrets & Data');
+  await app.waitFor('settings-secrets-vault');
+  await app.type('secret-name-input', 'GITHUB_TOKEN');
+  await app.type('secret-value-input', 'ghp_super_secret');
+  await app.press('save-secret-btn');
+  await app.waitUntil(() => app.texts().join(' ').includes('${SECRET:GITHUB_TOKEN}'));
+  expect(app.texts().join(' ')).not.toContain('ghp_super_secret');
+  await app.press('Close');
+});
+
+test('v7 Productivity Suite: Artifacts, Window Capture, Universal @Mention, In-flight Queue + Goal Loop, AI Commit, Active Ports, Global Search & Bot Rooms', async () => {
+  await using app = await signedIn('macos', { 'negiko.locale': 'zh-CN' }, 1280);
+  await app.press('Close');
+
+  // 1. Artifacts live preview + Quote chip + Telemetry Popover in BotView
+  await app.type('composer', 'artifact-demo');
+  await app.press('Send');
+  await app.waitFor('bot-artifacts-toggle');
+  await app.press('bot-artifacts-toggle');
+  await app.waitFor('artifacts-pane');
+  await app.waitFor('artifact-mermaid-preview');
+
+  // 2. Window capture quick attachment (🪟 截取窗口)
+  await app.press('capture-window-btn');
+  await app.waitFor('capture-window-popover');
+  await app.press('capture-win-7001');
+  await app.waitUntil(() => app.texts().join(' ').includes('🪟 Notes'));
+
+  // 3. Universal @ mention (@git-diff)
+  await app.press('Mention file');
+  await app.waitFor('mention-browser');
+  await app.press('git');
+  await app.press('mention-insert-git-diff');
+  await app.waitUntil(() => app.texts().join(' ').includes('@git-diff'));
+
+  // 4. Goal Loop trigger + In-Flight Queue bar while streaming
+  await app.press('goal-loop-trigger');
+  await app.waitFor('goal-loop-popover');
+  await app.type('goal-loop-condition-input', '直到测试全部通过');
+  await app.press('start-goal-loop-btn');
+  await app.waitFor('goal-loop-active-banner');
+  await app.press('stop-goal-loop');
+
+  await app.type('composer', 'hold');
+  await app.press('Send');
+  await app.waitFor('Stop');
+  await app.type('composer', 'queued follow up task');
+  await app.press('enqueue-inflight-btn');
+  await app.waitFor('inflight-queue-bar');
+  expect(app.texts().join(' ')).toContain('queued follow up task');
+  await app.press('Stop');
+
+  // 5. Multi-Bot Collaborative Room (+ 协作室)
+  await app.press('new-bot-room-btn');
+  await app.waitFor('room-name-input');
+  await app.type('room-name-input', '架构评审室');
+  await app.type('room-goal-input', '核对 v7 接口契约');
+  await app.press('confirm-create-room');
+  await app.waitFor('bot-room-view');
+  await app.type('bot-room-input', '检查前后端协议是否一致');
+  await app.press('bot-room-send');
+  await app.waitUntil(() => app.texts().join(' ').includes('Concurred on'));
+  await app.press('leave-bot-room');
+
+  // 6. Global Cross-Session Search (⌘⇧F via Command Palette)
+  await runCmd(app, 'global-search');
+  await app.waitFor('global-search-modal');
+  await app.type('global-search-input', 'v7');
+  await app.waitFor('search-hit-hit-studio-1');
+  await app.keyboard.press('escape');
+  await app.waitUntil(() => !app.layout('global-search-modal'));
+
+  // 7. Studio: Active Local Port pill (:5173) + Git AI Commit Message + Inspector Artifacts tab
+  await app.press('Studio');
+  await app.press('launch-pty-in-n1-/work');
+  await app.press('打开终端');
+  await app.waitFor('terminal-grid');
+  await app.waitFor('active-port-pill');
+  expect(app.texts().join(' ')).toContain(':5173');
+
+  await app.press('toggle-inspector');
+  await app.waitFor('workspace-inspector');
+  await app.press('inspector-tab-artifacts');
+  await app.waitFor('artifacts-pane');
+
+  await app.press('Git & Worktrees');
+  await app.waitFor('git-ai-commit-btn');
+  await app.press('git-ai-commit-btn');
+  await app.waitUntil(() =>
+    app.texts().join(' ').includes('feat(v7): update lib.rs with clean commit summary'),
+  );
 });

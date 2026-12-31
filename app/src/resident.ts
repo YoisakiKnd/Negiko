@@ -9,6 +9,9 @@ import {
   type BrowserOutput,
   type Choice,
   type ComputerReport,
+  type FallbackTarget,
+  type GoalLoopState,
+  type InFlightItem,
   type Thread,
   type Message,
   type Frame,
@@ -38,6 +41,8 @@ export type BotSpec = {
   mcp_tools?: boolean;
   browser_tools?: boolean;
   computer_tools?: boolean;
+  memory_tools?: boolean;
+  fallback_targets?: FallbackTarget[];
   effort: string;
   budget: string;
   temperature: number;
@@ -63,6 +68,8 @@ export const newBot = (name: string, node: string): BotSpec => ({
   mcp_tools: false,
   browser_tools: false,
   computer_tools: false,
+  memory_tools: false,
+  fallback_targets: [],
   effort: '',
   budget: '',
   temperature: 0.7,
@@ -189,6 +196,14 @@ export class Resident {
   readonly activeTopicId = signal('');
   readonly prompt = signal('');
   readonly attachments = signal<FileChip[]>([]);
+  readonly quote = signal<{ author: string; text: string } | null>(null);
+  readonly queuedPrompts = signal<InFlightItem[]>([]);
+  readonly goalLoop = signal<GoalLoopState>({
+    active: false,
+    condition: '',
+    maxRounds: 3,
+    currentRound: 0,
+  });
   readonly draft = signal<Draft | null>(null);
   readonly approval = signal<Pending | null>(null);
   readonly loading = signal(false);
@@ -394,6 +409,9 @@ export class Resident {
     this.snippet.set('');
     this.prompt.set('');
     this.attachments.set([]);
+    this.quote.set(null);
+    this.queuedPrompts.set([]);
+    this.goalLoop.set({ active: false, condition: '', maxRounds: 3, currentRound: 0 });
     this.topics.update((list) =>
       list.map((t) =>
         t.id === this.activeTopicId()
@@ -501,10 +519,121 @@ export class Resident {
     this.session = '';
   }
 
+  enqueuePrompt(text: string, mode?: 'follow_up' | 'steer') {
+    const clean = text.trim();
+    if (!clean) return;
+    const resolvedMode = mode ?? this.w.v7Settings().chat.inflight_behavior;
+    const item: InFlightItem = {
+      id: uuid(),
+      text: clean,
+      mode: resolvedMode,
+      created_at_ms: Date.now(),
+    };
+    this.queuedPrompts.update((list) => [...list, item]);
+    this.prompt.set('');
+    if (resolvedMode === 'steer' && this.running()) {
+      this.steerNow(item.id);
+    }
+  }
+
+  removeQueued(id: string) {
+    this.queuedPrompts.update((list) => list.filter((x) => x.id !== id));
+  }
+
+  steerNow(id: string) {
+    const target = this.queuedPrompts().find((x) => x.id === id);
+    if (!target) return;
+    this.queuedPrompts.update((list) => list.filter((x) => x.id !== id));
+    if (this.running()) {
+      this.stop();
+    }
+    this.prompt.set(target.text);
+    this.send();
+  }
+
+  startGoalLoop(condition: string, maxRounds: number) {
+    const clean = condition.trim();
+    if (!clean) return;
+    const clamped = Math.max(1, Math.min(8, Math.round(maxRounds) || 3));
+    this.goalLoop.set({
+      active: true,
+      condition: clean,
+      maxRounds: clamped,
+      currentRound: 0,
+      lastVerdict: undefined,
+    });
+  }
+
+  stopGoalLoop() {
+    this.goalLoop.update((g) => ({ ...g, active: false }));
+  }
+
+  estimatedContextTokens(): number {
+    const msgs = this.thread().messages;
+    let chars = this.spec().system_prompt.length;
+    for (const m of msgs) {
+      for (const b of m.blocks) {
+        if (b.type === 'text' || b.type === 'thinking') chars += b.text.length;
+        else if (b.type === 'tool_result') chars += b.content.length;
+        else if (b.type === 'tool_use') chars += b.input_json.length;
+      }
+    }
+    const lastDetail = [...msgs]
+      .reverse()
+      .map((m) => this.details()[m.id])
+      .find((d) => d?.usage?.input_tokens);
+    if (lastDetail?.usage?.input_tokens) {
+      return lastDetail.usage.input_tokens + (lastDetail.usage.output_tokens ?? 0);
+    }
+    return Math.round(chars / 3.6);
+  }
+
+  compactContext() {
+    if (this.running()) return;
+    const cur = this.thread();
+    if (cur.messages.length <= 2) return;
+    const keep = cur.messages.slice(-2);
+    const summaryText = cur.messages
+      .slice(0, -2)
+      .map((m) => `${m.role}: ${textOf(m).slice(0, 140)}`)
+      .join('\n');
+    const compacted: Message = message('user', [
+      {
+        type: 'text',
+        text: `[Compacted context summary (${cur.messages.length - 2} earlier messages)]\n${summaryText}`,
+      },
+    ]);
+    this.resetSession();
+    this.branch = true;
+    this.thread.set({ ...cur, id: uuid(), messages: [compacted, ...keep] });
+    void this.w.persist(this).catch(() => {});
+  }
+
+  exportMarkdown(): string {
+    const b = this.spec();
+    const lines = [`# ${b.name} — ${this.thread().title || 'Conversation'}`, ''];
+    for (const m of this.thread().messages) {
+      if (m.role === 'tool') continue;
+      lines.push(`## ${m.role === 'user' ? 'User' : b.name}`);
+      lines.push('');
+      lines.push(textOf(m));
+      lines.push('');
+    }
+    return lines.join('\n');
+  }
+
   send() {
-    if (this.active || this.loading() || this.disposed || this.remote) return;
-    const b = this.spec(),
-      text = this.prompt().trim();
+    if (this.active) {
+      if (this.prompt().trim()) this.enqueuePrompt(this.prompt());
+      return;
+    }
+    if (this.loading() || this.disposed || this.remote) return;
+    const b = this.spec();
+    const quoted = this.quote();
+    const rawText = this.prompt().trim();
+    const text = quoted
+      ? `> ${quoted.author}: ${quoted.text.replace(/\n/g, '\n> ')}\n\n${rawText}`.trim()
+      : rawText;
     const blocks: Block[] = [
       ...(text ? [{ type: 'text' as const, text }] : []),
       ...this.attachments().map((f) => f.block),
@@ -533,6 +662,7 @@ export class Resident {
       b.mcp_tools ||
       b.browser_tools ||
       b.computer_tools ||
+      b.memory_tools ||
       this.w.mode() === 'Local';
     if (needsNode && !this.node()) {
       this.w.fail('Bot machine is offline');
@@ -557,6 +687,7 @@ export class Resident {
     this.w.notice.set('');
     this.prompt.set('');
     this.attachments.set([]);
+    this.quote.set(null);
     if (!a.previous.messages.length)
       this.thread.set({ ...a.previous, title: text.slice(0, 48) || b.name });
     this.append(user);
@@ -609,11 +740,15 @@ export class Resident {
       if (b.computer_tools) {
         activeTools.push({ name: 'computer', description: '', parameters: {} });
       }
+      if (b.memory_tools) {
+        activeTools.push({ name: 'memory', description: '', parameters: {} });
+      }
       if (
         b.web_tools ||
         (b.mcp_tools && a.mcpMap.size > 0) ||
         b.browser_tools ||
-        b.computer_tools
+        b.computer_tools ||
+        b.memory_tools
       ) {
         activeTools.push({ name: 'activate_tool_group', description: '', parameters: {} });
       }
@@ -679,6 +814,7 @@ export class Resident {
         thinking_budget_tokens: b.budget ? Number(b.budget) : undefined,
         max_output_tokens: b.max ? Number(b.max) : undefined,
         parse_think_tags: b.parse,
+        ...(b.fallback_targets?.length ? { fallback_targets: b.fallback_targets } : {}),
       },
       a.id,
     );
@@ -794,10 +930,20 @@ export class Resident {
     const elapsed = d.elapsed ?? (d.since ? Date.now() - d.since : undefined);
     switch (e.kind) {
       case 'thinking_delta':
-        this.draft.set({ ...d, reason: d.reason + e.text, since: d.since ?? Date.now() });
+        this.draft.set({
+          ...d,
+          reason: d.reason + e.text,
+          since: d.since ?? Date.now(),
+          firstTokenAt: d.firstTokenAt ?? Date.now(),
+        });
         break;
       case 'text_delta':
-        this.draft.set({ ...d, text: d.text + e.text, elapsed });
+        this.draft.set({
+          ...d,
+          text: d.text + e.text,
+          elapsed,
+          firstTokenAt: d.firstTokenAt ?? Date.now(),
+        });
         break;
       case 'tool_call_started':
         this.setTool(e.call_id, { kind: e.name, name: e.title || e.name, status: 'Calling' });
@@ -825,9 +971,23 @@ export class Resident {
         this.draft.set(null);
         this.append(reply);
         a.committed = true;
+        const durationMs = Math.max(1, Date.now() - a.started);
+        const ttftMs = d.firstTokenAt ? Math.max(1, d.firstTokenAt - a.started) : undefined;
+        const outTokens = e.usage?.output_tokens ?? 0;
+        const tokensPerSec =
+          outTokens > 0 && durationMs > 0 ? Number(((outTokens / durationMs) * 1000).toFixed(1)) : undefined;
+        const savedTokens = e.usage?.saved_input_tokens ?? 0;
         this.details.update((prev) => ({
           ...prev,
-          [reply.id]: { tools: d.tools, elapsed, duration: Date.now() - a.started, usage: e.usage },
+          [reply.id]: {
+            tools: d.tools,
+            elapsed,
+            duration: durationMs,
+            ttftMs,
+            tokensPerSec,
+            savedTokens,
+            usage: e.usage,
+          },
         }));
         const calls = reply.blocks.filter((b): b is Call => b.type === 'tool_use');
         const hasTools =
@@ -835,7 +995,8 @@ export class Resident {
           this.spec().web_tools ||
           this.spec().mcp_tools ||
           this.spec().browser_tools ||
-          this.spec().computer_tools;
+          this.spec().computer_tools ||
+          this.spec().memory_tools;
         if (calls.length && hasTools && this.spec().backend === 'api') {
           void this.continue(a, reply.id, calls).catch((err) => this.failed(a, err));
           return;
@@ -845,11 +1006,13 @@ export class Resident {
         this.branch = false;
         this.running.set(false);
         this.approval.set(null);
-        this.snippet.set((textOf(reply) || textOf(a.user)).slice(0, 100));
+        const replyText = textOf(reply);
+        this.snippet.set((replyText || textOf(a.user)).slice(0, 100));
         this.updated.set(Date.now());
         void this.w.persist(this).catch((err) => this.w.fail(err));
         void this.w.refreshTokenSavings();
         if (this.w.mode() === 'Cloud') void this.w.refreshUsage();
+        this.postTurnAutomation(replyText);
         break;
       }
     }
@@ -1148,8 +1311,30 @@ export class Resident {
           name: 'activate_tool_group',
           arguments: { group: 'computer' },
         });
+      } else if (group === 'memory') {
+        await this.request({
+          op: 'bot.memory_tool_call',
+          thread_id: this.thread().id,
+          name: 'activate_tool_group',
+          arguments: { group: 'memory' },
+        });
       }
       return `Activated tool group: ${group}`;
+    }
+
+    // Memory tools
+    if (c.name.startsWith('memory_')) {
+      const r = await this.request({
+        op: 'bot.memory_tool_call',
+        thread_id: this.thread().id,
+        name: c.name,
+        arguments: args,
+      });
+      if (r.op === 'bot.memory_tool_result' || r.op === 'memory.tool_output') {
+        if (r.is_error) throw Error(r.content);
+        return r.content;
+      }
+      throw Error('Unexpected memory tool response');
     }
 
     // BrowserUse tools
@@ -1402,6 +1587,73 @@ export class Resident {
     }
     if (b.backend === 'acp') this.resetSession();
     this.abort('Stopped');
+  }
+
+  private postTurnAutomation(replyText: string) {
+    if (this.disposed) return;
+    const queued = this.queuedPrompts();
+    if (queued.length > 0) {
+      const [next, ...rest] = queued;
+      this.queuedPrompts.set(rest);
+      queueMicrotask(() => {
+        if (!this.disposed && !this.running()) {
+          this.prompt.set(next.text);
+          this.send();
+        }
+      });
+      return;
+    }
+    const loop = this.goalLoop();
+    if (!loop.active) return;
+    const nextRound = loop.currentRound + 1;
+    if (nextRound >= loop.maxRounds) {
+      this.goalLoop.set({
+        ...loop,
+        active: false,
+        currentRound: nextRound,
+        lastVerdict: 'Max rounds reached',
+      });
+      return;
+    }
+    this.goalLoop.set({ ...loop, currentRound: nextRound });
+    void (async () => {
+      let achieved = false;
+      let reason = '';
+      try {
+        const r = await this.w.requestNode({
+          op: 'ai.assist',
+          kind: 'goal_verdict',
+          condition: loop.condition,
+          last_reply: replyText,
+          round: nextRound,
+          max_rounds: loop.maxRounds,
+        });
+        if (r.op === 'ai.assist_result') {
+          achieved = !!r.achieved || /\b(achieved|goal_met|done)\b/i.test(r.text);
+          reason = r.reason || r.text;
+        }
+      } catch {
+        achieved =
+          replyText.toLowerCase().includes('all tests pass') ||
+          replyText.toLowerCase().includes('goal achieved');
+      }
+      if (this.disposed || !this.goalLoop().active) return;
+      if (achieved) {
+        this.goalLoop.set({
+          ...this.goalLoop(),
+          active: false,
+          lastVerdict: reason || 'Achieved',
+        });
+        return;
+      }
+      this.goalLoop.update((g) => ({ ...g, lastVerdict: reason || undefined }));
+      if (!this.running()) {
+        this.prompt.set(
+          `[Goal Loop ${nextRound + 1}/${loop.maxRounds}] Continue toward goal: ${loop.condition}`,
+        );
+        this.send();
+      }
+    })();
   }
 
   private failed(a: Flight, e: unknown) {

@@ -244,6 +244,27 @@ export type Usage = {
   reasoning_tokens: number;
 };
 
+export type TokenSavingsSourceStat = {
+  source: string;
+  raw_tokens: number;
+  compressed_tokens: number;
+  saved_tokens: number;
+  count: number;
+  avg_time_us?: number;
+};
+
+export type TokenSavingsEntry = {
+  id: string;
+  source: string;
+  timestamp_ms: number;
+  raw_tokens: number;
+  compressed_tokens: number;
+  saved_tokens?: number;
+  saved_percent?: number;
+  elapsed_us?: number;
+  duration_us?: number;
+};
+
 export type TokenSavingsSnapshot = {
   raw_tool_tokens: number;
   compressed_tool_tokens: number;
@@ -253,6 +274,250 @@ export type TokenSavingsSnapshot = {
   provider_cache_read_tokens: number;
   provider_cache_write_tokens: number;
   provider_uncached_input_tokens: number;
+  by_source?: TokenSavingsSourceStat[];
+  recent?: TokenSavingsEntry[];
+};
+
+export type TokenPreviewResult = {
+  raw_tokens: number;
+  compressed_tokens: number;
+  saved_tokens?: number;
+  saved_percent?: number;
+  elapsed_us?: number;
+  duration_us?: number;
+  compressed_text?: string;
+  compressed?: string;
+};
+
+export type BrowserDriver = 'extension_relay' | 'isolated_cdp';
+
+export type BrowserRelayStatus = {
+  connected: boolean;
+  browser_name?: string | null;
+  extension_version?: string | null;
+  extension_dir: string;
+  port?: number;
+  relay_port?: number;
+  token?: string;
+  auth_token_preview?: string;
+};
+
+export type BrowserConfig = {
+  driver: BrowserDriver;
+  cdp_browser_path?: string;
+  chrome_path?: string;
+  cdp_headless?: boolean;
+  headless?: boolean;
+  cdp_viewport_width?: number;
+  viewport_w?: number;
+  cdp_viewport_height?: number;
+  viewport_h?: number;
+  allowed_local_ports: number[];
+  strict_high_risk?: boolean;
+  require_high_risk_approval?: boolean;
+  webp_quality: number;
+  relay_port?: number;
+};
+
+export type ComputerConfig = {
+  ask_before_new_app: boolean;
+  strict_high_risk: boolean;
+  action_logging: boolean;
+};
+
+export type ApprovedAppEntry = {
+  bundle_id: string;
+  name?: string;
+  app_name?: string;
+  last_used_ms?: number | null;
+  last_used_at_ms?: number | null;
+};
+
+export type ComputerActionLogEntry = {
+  id: string;
+  timestamp_ms: number;
+  app_name: string;
+  bundle_id: string;
+  action?: string;
+  action_summary?: string;
+  target?: string;
+  window_title?: string;
+  outcome: string;
+};
+
+export type SkillSource = 'personal' | 'claude' | 'codex' | 'project';
+
+export type SkillSummary = {
+  id: string;
+  name: string;
+  description: string;
+  source: SkillSource;
+  path: string;
+  enabled: boolean;
+  content?: string;
+};
+
+export type PromptTemplate = {
+  id: string;
+  name?: string;
+  title?: string;
+  category: string;
+  content: string;
+  updated_at_ms?: number;
+};
+
+export type MemoryItem = {
+  id: string;
+  content: string;
+  tags: string[];
+  workspace?: string | null;
+  created_at_ms: number;
+  updated_at_ms: number;
+};
+
+export type SearchHit = {
+  id: string;
+  kind: 'bot' | 'studio' | 'terminal' | 'memory';
+  title: string;
+  snippet: string;
+  target_id: string;
+  timestamp_ms: number;
+  workspace?: string | null;
+};
+
+export type CronJob = {
+  id: string;
+  name: string;
+  schedule: string;
+  enabled: boolean;
+  target_kind: 'bot' | 'recipe';
+  target_id: string;
+  prompt?: string;
+  prompt_or_cmd?: string;
+  cwd?: string | null;
+  last_run_ms?: number | null;
+  last_status?: string | null;
+};
+
+export type SecretEntry = {
+  name: string;
+  description?: string | null;
+  updated_at_ms?: number;
+};
+
+export type ProbeResult = {
+  ok: boolean;
+  latency_ms: number;
+  summary: string;
+  detail?: string | null;
+  version?: string | null;
+  binary_path?: string | null;
+  models?: string[];
+};
+
+export type ActivePortInfo = {
+  port: number;
+  pid: number;
+  process?: string;
+  process_name?: string;
+  url: string;
+};
+
+export type BotRoomMessage = {
+  id: string;
+  sender_kind?: 'user' | 'bot';
+  author_kind?: 'user' | 'bot';
+  sender_id?: string;
+  author_id?: string;
+  sender_name?: string;
+  author_name?: string;
+  sender_color?: string;
+  text: string;
+  timestamp_ms?: number;
+  created_at_ms?: number;
+};
+
+export type BotRoom = {
+  id: string;
+  name?: string;
+  title?: string;
+  goal: string;
+  workspace_dir: string;
+  bot_ids: string[];
+  max_rounds: number;
+  messages: BotRoomMessage[];
+  updated_at_ms: number;
+};
+
+export type FallbackTarget = {
+  provider_id: string;
+  model: string;
+};
+
+export type WebSearchEngine = 'duckduckgo' | 'brave' | 'tavily' | 'searxng';
+
+export type NegikoSettings = {
+  general: {
+    tool_model?: string | null;
+    vision_enabled: boolean;
+    vision_model?: string | null;
+    default_harness: string;
+    startup_view: 'last' | 'Bot' | 'Studio';
+    keep_awake: boolean;
+  };
+  chat: {
+    send_key: 'enter' | 'mod_enter';
+    fold_thinking: boolean;
+    tool_expand: 'commands_only' | 'collapsed' | 'auto';
+    copy_on_select: boolean;
+    auto_compact_pct: 70 | 80 | 90;
+    inflight_behavior: 'follow_up' | 'steer';
+    default_shell: string;
+    cursor_blink: boolean;
+    confirm_close_terminal: boolean;
+  };
+  toksave: {
+    enabled: boolean;
+    cli_folding: boolean;
+    ansi_scrub: boolean;
+    read_dedup: boolean;
+    skeleton_lines: number;
+    strip_lockfile_diffs: boolean;
+    lazy_tool_schema: boolean;
+    prompt_cache_pin: boolean;
+    tool_token_budget: number;
+  };
+  memory: {
+    enabled: boolean;
+    auto_inject: boolean;
+  };
+  search: {
+    engine: WebSearchEngine;
+    api_key_secret: string;
+    searxng_url: string;
+  };
+  proxy: {
+    http_proxy: string;
+    socks5_proxy: string;
+    scope_llm: boolean;
+    scope_search: boolean;
+    scope_mcp: boolean;
+  };
+};
+
+export type InFlightItem = {
+  id: string;
+  text: string;
+  mode: 'follow_up' | 'steer';
+  created_at_ms: number;
+};
+
+export type GoalLoopState = {
+  active: boolean;
+  condition: string;
+  maxRounds: number;
+  currentRound: number;
+  lastVerdict?: string;
 };
 
 export type BrowserGate =
@@ -471,6 +736,60 @@ export type StudioOp =
   | { op: 'pty.opened'; session_id: string }
   | { op: 'pty.foreground_state'; session_id: string; foreground_program: string | null; live_cwd?: string | null }
   | { op: 'token.savings_state'; snapshot: TokenSavingsSnapshot }
+  | ({ op: 'token.preview_result' } & TokenPreviewResult)
+  | ({ op: 'token.preview_compressed' } & TokenPreviewResult)
+  | { op: 'settings.state'; settings: Partial<NegikoSettings> }
+  | { op: 'browser.config_state'; config: BrowserConfig; relay?: BrowserRelayStatus }
+  | { op: 'browser.relay_exported'; extension_dir: string; ok: boolean }
+  | { op: 'browser.relay_launched'; browser_name?: string; extension_dir?: string }
+  | { op: 'browser.relay_token_state'; token: string; port?: number }
+  | { op: 'browser.relay_token_value'; token: string; port?: number }
+  | {
+      op: 'computer.config_state';
+      config: ComputerConfig;
+      approved_apps?: ApprovedAppEntry[];
+      approvals?: ApprovedAppEntry[];
+    }
+  | { op: 'computer.action_log_state'; entries: ComputerActionLogEntry[] }
+  | { op: 'computer.action_log'; entries: ComputerActionLogEntry[] }
+  | {
+      op: 'computer.window_captured';
+      png_base64: string;
+      title: string;
+      app_name: string;
+      width?: number;
+      height?: number;
+    }
+  | { op: 'skills.state'; skills: SkillSummary[] }
+  | { op: 'skills.entries'; skills: SkillSummary[] }
+  | { op: 'skills.content'; id: string; content: string }
+  | { op: 'prompts.state'; prompts: PromptTemplate[] }
+  | { op: 'prompts.entries'; templates: PromptTemplate[] }
+  | { op: 'memory.state'; items: MemoryItem[]; total?: number }
+  | { op: 'memory.entries'; items: MemoryItem[]; total?: number }
+  | { op: 'search.results'; hits: SearchHit[] }
+  | { op: 'cron.state'; jobs: CronJob[] }
+  | { op: 'cron.entries'; jobs: CronJob[] }
+  | { op: 'cron.ran'; id: string; status: string; output?: string }
+  | { op: 'secrets.state'; secrets: SecretEntry[] }
+  | { op: 'secrets.entries'; secrets: SecretEntry[] }
+  | ({ op: 'probe.result' } & ProbeResult)
+  | { op: 'probe.active_ports_state'; ports: ActivePortInfo[] }
+  | { op: 'probe.ports'; ports: ActivePortInfo[] }
+  | {
+      op: 'ai.assist_result';
+      text: string;
+      ttft_ms?: number;
+      latency_ms?: number;
+      model?: string;
+      achieved?: boolean;
+      reason?: string;
+      ok?: boolean;
+    }
+  | { op: 'rooms.state'; rooms: BotRoom[] }
+  | { op: 'rooms.entries'; rooms: BotRoom[] }
+  | { op: 'bot.memory_tool_result'; content: string; is_error: boolean }
+  | { op: 'memory.tool_output'; content: string; is_error: boolean }
   | { op: 'browser.session_output'; session_id: string; output: BrowserOutput }
   | { op: 'computer.output'; session_id: string | null; output: ComputerReport }
   | { op: 'ssh.host_entries'; configured: SshHostProfile[]; discovered: SshHostProfile[] }

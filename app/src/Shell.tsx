@@ -4,6 +4,7 @@ import { StudioView } from './views/StudioView';
 import { BotView } from './views/BotView';
 import { SettingsModal } from './components/SettingsModal';
 import { CommandPalette } from './components/CommandPalette';
+import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { Icon } from './components/icons';
 import { Action, row } from './components/kit';
 import { colors, initTheme } from './theme';
@@ -134,6 +135,12 @@ export function Shell(props: { w: Workspace }) {
     }),
     keymap.bind('f1', togglePalette),
     keymap.bind('mod+b', () => w.sidebarVisible.set(!w.sidebarVisible())),
+    keymap.bind('mod+shift+f', () => {
+      if (!w.settings()) w.globalSearchOpen.set(!w.globalSearchOpen());
+    }),
+    keymap.bind('mod+j', () => {
+      if (w.view() === 'Studio') w.toggleInspector();
+    }),
     keymap.bind('mod+i', () => {
       if (w.view() === 'Studio') w.toggleInspector();
     }),
@@ -373,6 +380,9 @@ export function Shell(props: { w: Workspace }) {
       </If>
       <If when={w.commandPalette()}>
         <CommandPalette w={w} close={() => w.commandPalette.set(false)} />
+      </If>
+      <If when={w.globalSearchOpen()}>
+        <GlobalSearchModal w={w} close={() => w.globalSearchOpen.set(false)} />
       </If>
       <If when={w.sshAuthPrompt()}>
         <SshAuthDialog w={w} />

@@ -1,5 +1,5 @@
-import { effect, Overlay, Scroll, signal, View, Text } from 'nsh';
-import { ContextMenu, Input, ResizablePanelGroup, ResizablePanel } from 'nsh/base';
+import { Clipboard, effect, Overlay, Scroll, signal, View, Text } from 'nsh';
+import { ContextMenu, Input, Popover, ResizablePanelGroup, ResizablePanel } from 'nsh/base';
 import { AcpAgentPane } from '../components/AcpAgentPane';
 import { TerminalPane } from '../components/TerminalPane';
 import { WorkspaceInspector } from '../components/WorkspaceInspector';
@@ -928,6 +928,14 @@ export function StudioView(props: { w: Workspace }) {
   const defaultSshNode = () =>
     s.selectedNode() || props.w.nodes[0]?.node_id || 'local';
   const showRight = () => props.w.studioInspector() && !!s.focused();
+  const portsOpen = signal(false);
+  effect(() => {
+    const hasOpenPty = s.panes().some((p) => p.kind === 'pty' && !p.closed());
+    if (!hasOpenPty || props.w.view() !== 'Studio') return;
+    void props.w.refreshActivePorts();
+    const timer = setInterval(() => void props.w.refreshActivePorts(), 12000);
+    return () => clearInterval(timer);
+  });
 
   let lastHandledNonce = 0;
   effect(() => {
@@ -1059,6 +1067,66 @@ export function StudioView(props: { w: Workspace }) {
                   />
                   <If when={compact() || s.tabs().length === 0}>
                     <View style={{ flex: 1 }} />
+                  </If>
+                  <If when={props.w.activePorts().length > 0}>
+                    <Popover
+                      open={portsOpen()}
+                      onOpenChange={(e) => portsOpen.set(e.open)}
+                      placement="bottom"
+                      popupStyle={{
+                        ...card,
+                        width: 260,
+                        padding: 10,
+                        gap: 6,
+                        borderColor: colors().lineStrong,
+                        boxShadow: colors().shadowMd,
+                      }}
+                      trigger={
+                        <View
+                          role="button"
+                          testID="active-port-pill"
+                          hoverStyle={{ backgroundColor: colors().hover }}
+                          style={{
+                            ...row,
+                            height: 26,
+                            paddingHorizontal: 8,
+                            gap: 4,
+                            borderRadius: 7,
+                            backgroundColor: colors().soft,
+                            borderWidth: 1,
+                            borderColor: colors().focusRing,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          <Icon name="globe" size={12} color={colors().jade} />
+                          <Text style={{ fontFamily: 'monospace', fontSize: 11, fontWeight: 600, color: colors().jade }}>
+                            {':' + (props.w.activePorts()[0]?.port ?? '')}
+                          </Text>
+                        </View>
+                      }
+                    >
+                      <View style={{ gap: 6 }}>
+                        <Text style={label}>{t('ports.activeTitle')}</Text>
+                        <Each of={props.w.activePorts()} key={(pt) => String(pt.port)}>
+                          {(pt) => (
+                            <View style={{ ...row, gap: 6 }}>
+                              <Text style={{ flex: 1, fontFamily: 'monospace', fontSize: 11.5, color: colors().ink }}>
+                                {`${pt().url} (${pt().process_name ?? pt().process ?? 'dev'})`}
+                              </Text>
+                              <Action
+                                size="xs"
+                                variant="subtle"
+                                text={t('ports.copyUrl')}
+                                on={() => {
+                                  void Clipboard.writeText(pt().url);
+                                  portsOpen.set(false);
+                                }}
+                              />
+                            </View>
+                          )}
+                        </Each>
+                      </View>
+                    </Popover>
                   </If>
                   <View
                     role="button"

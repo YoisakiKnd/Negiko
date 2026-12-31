@@ -349,6 +349,15 @@ export function CommandPalette(props: { w: Workspace; close: () => void }) {
         run: () => w.view.set('Bot'),
       },
       {
+        id: 'global-search',
+        group: gView,
+        label: t('palette.cmd.globalSearch'),
+        keywords: 'global search find full-text fts5 sessions bots 全局 搜索 全文',
+        icon: 'search',
+        shortcut: '⌘⇧F',
+        run: () => w.globalSearchOpen.set(true),
+      },
+      {
         id: 'open-settings',
         group: gView,
         label: t('palette.cmd.openSettings'),
