@@ -35,6 +35,7 @@ export type NodeInfo = {
   node_id: string;
   display_name: string;
   online: boolean;
+  is_cloud_workspace?: boolean;
   security_mode: Policy;
   agents: string[];
   recipes: string[];
@@ -678,6 +679,61 @@ export type WorkspaceNotice = {
   timestamp: number;
 };
 
+export type PairedMobileDevice = {
+  device_id: string;
+  device_name: string;
+  platform: string;
+  ed25519_pubkey_b64: string;
+  x25519_pubkey_b64: string;
+  can_approve_high_risk: boolean;
+  paired_at_ms: number;
+  last_seen_ms: number;
+};
+
+export type MobileGatewayConfig = {
+  lan_enabled: boolean;
+  bind_port: number;
+  static_web_dir?: string | null;
+};
+
+export type MobileState = {
+  config: MobileGatewayConfig;
+  listening_addr?: string | null;
+  lan_urls: string[];
+  node_ed25519_pubkey_b64: string;
+  node_x25519_pubkey_b64: string;
+  devices: PairedMobileDevice[];
+};
+
+export type MobilePairTicket = {
+  ticket_id: string;
+  pin: string;
+  pairing_uri: string;
+  qr_svg: string;
+  lan_urls: string[];
+  node_ed25519_pubkey_b64: string;
+  node_x25519_pubkey_b64: string;
+  expires_at_ms: number;
+};
+
+export type MobilePairClaimed = {
+  device_id: string;
+  session_token: string;
+  node_display_name: string;
+  node_ed25519_pubkey_b64: string;
+  node_x25519_pubkey_b64: string;
+};
+
+export type PendingApprovalSummary = {
+  kind: 'acp' | 'browser' | 'computer' | 'ssh_auth' | string;
+  session_id: string;
+  request_id: string;
+  title: string;
+  detail: string;
+  options: Decision[];
+  created_at_ms: number;
+};
+
 export type NodeConfig = {
   op: 'local.config_state';
   agents: AgentDefinition[];
@@ -700,6 +756,7 @@ export type StudioOp =
   | { op: 'local.git_commits'; commits: GitCommitEntry[] }
   | { op: 'local.git_stashes'; entries: GitStashEntry[] }
   | { op: 'local.git_branch_list'; current: string | null; branches: string[]; worktrees: WorktreeInfo[] }
+  | { op: 'local.git_cloned'; path: string }
   | { op: 'local.worktree_created'; worktree: WorktreeInfo }
   | { op: 'local.worktree_merged'; commit_hash: string; removed: boolean }
   | {
@@ -781,4 +838,8 @@ export type StudioOp =
   | { op: 'local.fs_entries'; entries: FileEntry[] }
   | { op: 'local.fs_content'; content: string; truncated: boolean }
   | { op: 'local.recipe_started'; run_id: string; pty_session_id: string | null }
-  | { op: 'local.recipe_finished'; run_id: string; exit_code: number | null; output: string };
+  | { op: 'local.recipe_finished'; run_id: string; exit_code: number | null; output: string }
+  | ({ op: 'mobile.state' } & MobileState)
+  | ({ op: 'mobile.pair_ticket' } & MobilePairTicket)
+  | ({ op: 'mobile.pair_claimed' } & MobilePairClaimed)
+  | { op: 'mobile.approvals_state'; items: PendingApprovalSummary[] };

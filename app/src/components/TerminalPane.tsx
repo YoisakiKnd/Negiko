@@ -425,6 +425,7 @@ export function TerminalPane(props: { studio: Studio; pane: Pane }) {
                 }}
                 testID="terminal-input"
                 accessibilityLabel={t('term.inputAria')}
+                ios={{ inputAccessoryViewID: 'negiko-term-accessory' }}
                 value={edit()}
                 autoCapitalize="none"
                 autoCorrect={false}
