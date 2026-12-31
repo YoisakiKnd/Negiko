@@ -1,10 +1,10 @@
 //! 已准入的临时拥有者；data 必须先于额度析构。缓存可原子接管已有额度。
-pub(crate) struct Tracked<T> {
-    pub(crate) data: T,
-    pub(crate) memory: super::Lease,
+pub struct Tracked<T> {
+    pub data: T,
+    pub memory: super::Lease,
 }
 impl<T> Tracked<T> {
-    pub(crate) fn new(data: T, memory: super::Lease) -> Self {
+    pub fn new(data: T, memory: super::Lease) -> Self {
         Self { data, memory }
     }
     pub(crate) fn map<U>(self, map: impl FnOnce(T) -> U) -> Tracked<U> {

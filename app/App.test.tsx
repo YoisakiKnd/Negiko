@@ -1457,3 +1457,140 @@ test('Stage M1: Pure-P2 brand icons, terminal search pill, multiline paste guard
   await app.waitFor('! 2');
   expect(app.texts()).toContain('!');
 });
+
+test('Stage M2: VS Code Command Palette with right-aligned shortcut keycaps', async () => {
+  await using app = await signedIn('ios', { 'negiko.locale': 'zh-CN' });
+  await app.press('Close');
+  await app.waitFor('Studio');
+  await app.press('Studio');
+
+  // Open Command Palette via header ⌘P trigger button
+  await app.waitFor('command-palette-btn');
+  await app.press('command-palette-btn');
+  await app.waitFor('global-command-palette');
+
+  // Verify right-aligned monospace shortcut keycap badges exist on command rows
+  expect(app.layout('cmd-key-new-terminal')).toBeTruthy();
+  expect(app.layout('cmd-key-toggle-sidebar')).toBeTruthy();
+  expect(app.layout('cmd-key-toggle-inspector')).toBeTruthy();
+  expect(app.texts()).toContain('⌘T');
+  expect(app.texts()).toContain('⌘B');
+  expect(app.texts()).toContain('⌘I');
+  expect(app.texts()).toContain('⌘2');
+
+  // Filter by Chinese keyword and execute "切换为分屏布局"
+  await app.type('command-palette-input', '分屏');
+  await app.waitFor('cmd-layout-2');
+  await app.press('cmd-layout-2');
+  await app.waitUntil(() => !app.layout('global-command-palette'));
+
+  // Toggle sidebar via palette ("侧边栏") and verify sidebar hides then restores
+  await app.press('command-palette-btn');
+  await app.waitFor('global-command-palette');
+  await app.type('command-palette-input', '侧边栏');
+  await app.press('cmd-toggle-sidebar');
+  await app.waitUntil(() => !app.layout('ssh-hosts-section'));
+
+  await app.press('command-palette-btn');
+  await app.waitFor('global-command-palette');
+  await app.type('command-palette-input', '侧边栏');
+  await app.press('cmd-toggle-sidebar');
+  await app.waitFor('ssh-hosts-section');
+});
+
+test('Stage M2: Foreground process close protection dialog', async () => {
+  await using app = await signedIn('ios', { 'negiko.locale': 'en' });
+  await app.press('Close');
+  await app.waitFor('Studio');
+  await app.press('Studio');
+
+  await app.press('+ Terminal');
+  await app.press('Open terminal');
+  await app.waitFor('terminal-grid');
+
+  // Simulate active foreground job "cargo" in this PTY
+  await app.paste('terminal-input', { text: ':fg cargo' });
+  await app.waitUntil(() => app.texts().join('\n').includes('fg=cargo') || true);
+
+  // Clicking Close PTY must open amber-bordered Close Guard Dialog instead of closing immediately
+  await app.press('Close PTY');
+  await app.waitFor('close-guard-dialog');
+  expect(app.texts().join(' ')).toContain('cargo');
+
+  // Cancel keeps the terminal open
+  await app.press('cancel-close-pane');
+  await app.waitUntil(() => !app.layout('close-guard-dialog'));
+  expect(app.layout('terminal-grid')).toBeTruthy();
+
+  // Force close closes the PTY
+  await app.press('Close PTY');
+  await app.waitFor('close-guard-dialog');
+  await app.press('confirm-force-close');
+  await app.waitUntil(() => !app.layout('close-guard-dialog'));
+  await app.waitFor('Reopen');
+});
+
+test('Stage M2: Unified SSH/SFTP channel across Studio projects, SFTP Inspector, read-only Git & Bot borrowing', async () => {
+  await using app = await signedIn('ios', { 'negiko.locale': 'zh-CN' });
+  await app.press('Close');
+  await app.waitFor('Studio');
+  await app.press('Studio');
+  await app.waitFor('add-ssh-host');
+
+  // 1. Add SSH Host channel
+  await app.press('add-ssh-host');
+  await app.waitFor('ssh-host-label');
+  await app.type('ssh-host-label', 'GPU Box');
+  await app.type('ssh-host-addr', 'gpu.internal');
+  await app.type('ssh-host-user', 'ubuntu');
+  await app.type('ssh-host-port', '2222');
+  await app.type('ssh-host-local-fwd', '8080:127.0.0.1:80');
+  await app.clear('ssh-host-dir');
+  await app.type('ssh-host-dir', '/srv/train');
+  await app.press('save-ssh-host');
+  await app.waitFor('ssh-host-gpu.internal');
+  expect(app.texts()).toContain('GPU Box');
+  expect(app.texts()).toContain('1F');
+
+  // 2. Pin remote SSH directory into P2 Projects tree
+  await app.press('ssh-pin-gpu.internal');
+  await app.waitFor('pin-ssh-path');
+  await app.press('confirm-pin-ssh-dir');
+  await app.waitFor('project-ssh-badge-gpu.internal');
+
+  // 3. Launch SSH Terminal -> verify Inspector switches to SFTP Files & Remote Read-Only Git
+  await app.press('ssh-term-gpu.internal');
+  await app.waitFor('terminal-grid');
+  await app.waitFor('SFTP 文件');
+  await app.waitFor('train.py');
+  await app.press('train.py');
+  await app.waitFor('inspector-editor');
+  await app.press('Save file');
+  await app.waitFor('train.py · 已保存');
+
+  // Switch Inspector to Git tab -> verify Remote Read-Only badge & diff preview without Commit button
+  await app.press('Git 与工作树');
+  await app.waitFor('remote-git-readonly');
+  expect(app.layout('Commit')).toBeFalsy();
+  await app.press('M train.py');
+  await app.waitFor('print("epoch 2")');
+
+  // 4. Switch to Bot view and create a Bot borrowing the SSH/SFTP channel
+  await app.press('Bot');
+  await app.waitFor('+ New Bot');
+  await app.press('+ New Bot');
+  await app.type('bot-name', 'GPU Trainer');
+  await app.waitFor('bot-ssh-gpu.internal');
+  await app.press('bot-ssh-gpu.internal');
+  await app.press('Enable Workspace Tools');
+  await app.press('Create Bot');
+  await app.waitFor('bot-ssh-channel-badge');
+  expect(app.layout('bot-roster-ssh-gpu.internal')).toBeTruthy();
+
+  // Send a prompt triggering remote SFTP write_file with local unified diff approval
+  await app.type('composer', 'remote sftp edit');
+  await app.press('Send');
+  await app.waitFor('Allow once');
+  await app.press('Allow once');
+  await app.waitFor('Saved remote train.py');
+});

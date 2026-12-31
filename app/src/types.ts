@@ -169,6 +169,7 @@ export type SavedStudioTurn = {
 export type StudioSessionRecord = {
   id: string;
   node_id: string;
+  ssh_host_id?: string | null;
   cwd: string;
   worktree_path?: string | null;
   agent_or_program: string;
@@ -274,6 +275,19 @@ export type AccountUsage = {
   online_nodes: number;
 };
 
+export type SshHostProfile = {
+  id: string;
+  label: string;
+  host: string;
+  user?: string | null;
+  port?: number | null;
+  identity_file?: string | null;
+  jump_host?: string | null;
+  local_forwards?: string[];
+  remote_forwards?: string[];
+  default_dir?: string | null;
+};
+
 export type NodeConfig = {
   op: 'local.config_state';
   agents: AgentDefinition[];
@@ -321,6 +335,9 @@ export type StudioOp =
       external_session_id?: string | null;
     }
   | { op: 'pty.opened'; session_id: string }
+  | { op: 'pty.foreground_state'; session_id: string; foreground_program: string | null }
+  | { op: 'ssh.host_entries'; configured: SshHostProfile[]; discovered: SshHostProfile[] }
+  | { op: 'sftp.entries'; path: string; entries: FileEntry[] }
   | { op: 'acp.closed'; session_id: string; reason: string }
   | { op: 'acp.event'; session_id: string; event: AgentEvent }
   | { op: 'pty.closed'; session_id: string; exit_code: number | null }

@@ -1,8 +1,9 @@
-import { cleanup, View, Text } from 'nsh';
+import { cleanup, keymap, View, Text } from 'nsh';
 import { ToastStack } from 'nsh/base';
 import { StudioView } from './views/StudioView';
 import { BotView } from './views/BotView';
 import { SettingsModal } from './components/SettingsModal';
+import { CommandPalette } from './components/CommandPalette';
 import { Action, row } from './components/kit';
 import { colors, initTheme } from './theme';
 import { initLocale, t } from './i18n';
@@ -10,7 +11,50 @@ import type { Workspace } from './workspace';
 
 export function Shell(props: { w: Workspace }) {
   const { w } = props;
-  cleanup(() => w.close());
+  const togglePalette = () => w.commandPalette.set(!w.commandPalette());
+  const stops = [
+    keymap.bind('mod+shift+p', togglePalette),
+    keymap.bind('mod+p', () => {
+      if (!w.settings()) togglePalette();
+    }),
+    keymap.bind('f1', togglePalette),
+    keymap.bind('mod+b', () => w.sidebarVisible.set(!w.sidebarVisible())),
+    keymap.bind('mod+i', () => {
+      if (w.view() === 'Studio') w.toggleInspector();
+    }),
+    keymap.bind('mod+,', () => {
+      if (w.settings()) w.settings.set(null);
+      else w.openSettings();
+    }),
+    keymap.bind('mod+t', () => {
+      if (w.view() === 'Studio' && !w.settings() && !w.commandPalette()) {
+        w.dispatchCommand('new-pty');
+      }
+    }),
+    keymap.bind('mod+n', () => {
+      if (w.settings() || w.commandPalette()) return;
+      w.dispatchCommand(w.view() === 'Studio' ? 'new-acp' : 'new-bot');
+    }),
+    keymap.bind('mod+w', () => {
+      if (w.view() === 'Studio' && !w.settings() && !w.commandPalette()) {
+        const f = w.studio.focused();
+        if (f) w.studio.end(f);
+      }
+    }),
+    keymap.bind('mod+1', () => {
+      if (w.view() === 'Studio') w.studio.arrange(1);
+    }),
+    keymap.bind('mod+2', () => {
+      if (w.view() === 'Studio') w.studio.arrange(2);
+    }),
+    keymap.bind('mod+4', () => {
+      if (w.view() === 'Studio') w.studio.arrange(4);
+    }),
+  ];
+  cleanup(() => {
+    for (const stop of stops) stop();
+    w.close();
+  });
   queueMicrotask(() => {
     void initLocale().catch((e) => w.fail(e));
     void initTheme().catch((e) => w.fail(e));
@@ -145,6 +189,9 @@ export function Shell(props: { w: Workspace }) {
       </If>
       <If when={w.settings()}>
         <SettingsModal w={w} />
+      </If>
+      <If when={w.commandPalette()}>
+        <CommandPalette w={w} close={() => w.commandPalette.set(false)} />
       </If>
     </View>
   );

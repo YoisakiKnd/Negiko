@@ -7,7 +7,8 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use negiko_protocol::{
     AgentDriver, CliSessionState, ContentBlock, ControlOp as Op, McpServerDefinition,
-    PermissionKind as Kind, PermissionOption, PromptDelivery, UnifiedEvent as Event,
+    PermissionKind as Kind, PermissionOption, PromptDelivery, SshHostProfile,
+    UnifiedEvent as Event,
 };
 use std::{
     cell::RefCell,
@@ -45,6 +46,8 @@ pub(super) enum Control {
 pub(super) struct Launch {
     pub agent: String,
     pub cwd: PathBuf,
+    pub ssh_host: Option<SshHostProfile>,
+    pub remote_cwd: Option<String>,
     pub bus: Bus,
     pub origin: Origin,
     pub policy: watch::Receiver<Policy>,
@@ -218,7 +221,21 @@ impl std::ops::Deref for Host {
     }
 }
 impl Host {
-    pub fn command(&self, cfg: AgentConfig) -> Command {
+    pub fn command(&self, cfg: AgentConfig) -> Result<Command> {
+        if let Some(profile) = &self.ssh_host {
+            let remote_dir = self
+                .remote_cwd
+                .as_deref()
+                .unwrap_or_else(|| self.cwd.to_str().unwrap_or("."));
+            let (program, args) = crate::ssh::remote_harness_args(profile, remote_dir, &cfg)?;
+            let mut cmd = Command::new(program);
+            cmd.args(args)
+                .env("PATH", enriched_path())
+                .kill_on_drop(true)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped());
+            return Ok(cmd);
+        }
         let mut cmd = Command::new(cfg.command);
         cmd.args(cfg.args)
             .env("PATH", enriched_path())
@@ -227,7 +244,7 @@ impl Host {
             .kill_on_drop(true)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
-        cmd
+        Ok(cmd)
     }
     pub fn initialized(&self) -> Result<()> {
         self.publish();

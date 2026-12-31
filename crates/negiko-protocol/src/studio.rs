@@ -15,6 +15,8 @@ pub type StudioSessionSummary = StudioSessionRecord;
 pub struct StudioSessionRecord {
     pub id: String,
     pub node_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_host_id: Option<String>,
     pub cwd: String,
     pub worktree_path: Option<String>,
     pub agent_or_program: String,

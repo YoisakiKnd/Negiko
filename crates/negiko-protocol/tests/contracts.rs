@@ -94,7 +94,8 @@ fn exact_dispatch_envelope_and_unknown_ops_fail_closed() {
         ControlOp::AcpSpawn {
             agent: "codex".into(),
             resume_session: None,
-            cwd: "/work".into()
+            cwd: "/work".into(),
+            ssh_host_id: None,
         }
     );
     assert_eq!(SecurityMode::default(), SecurityMode::PromptHighRisk);
@@ -339,6 +340,7 @@ fn stage1_cli_controls_and_studio_records_roundtrip_and_bound_size() {
     let mut record = StudioSessionRecord {
         id: "../escape".into(),
         node_id: "local".into(),
+        ssh_host_id: None,
         cwd: "/work".into(),
         worktree_path: None,
         agent_or_program: "pi".into(),

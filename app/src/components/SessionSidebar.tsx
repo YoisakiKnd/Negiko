@@ -16,6 +16,7 @@ import {
   type TreeRow,
 } from '../sessions';
 import type { Pane, Studio } from '../studio';
+import type { SshHostProfile } from '../types';
 
 type SidebarProps = {
   s: Studio;
@@ -23,6 +24,9 @@ type SidebarProps = {
   child?: (p: Pane) => void;
   hide: () => void;
   compact: boolean;
+  onAddSsh?: () => void;
+  onEditSsh?: (node: string, host: SshHostProfile) => void;
+  onPinSsh?: (node: string, host: SshHostProfile) => void;
 };
 
 function BranchRow(props: {
@@ -436,6 +440,34 @@ function ProjectFolderSection(props: {
               >
                 {folderName()}
               </Text>
+              <If when={project().sshHostId}>
+                {(sshId) => (
+                  <View
+                    testID={'project-ssh-badge-' + sshId()}
+                    style={{
+                      paddingHorizontal: 5,
+                      paddingVertical: 1,
+                      borderRadius: 5,
+                      backgroundColor: colors().soft,
+                      borderWidth: 1,
+                      borderColor: colors().focusRing,
+                      flexShrink: 0,
+                    }}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 10,
+                        fontWeight: 600,
+                        color: colors().jade,
+                        numberOfLines: 1,
+                        maxWidth: 64,
+                      }}
+                    >
+                      {s.sshHostLabel(project().node, sshId())}
+                    </Text>
+                  </View>
+                )}
+              </If>
             </View>
             <Action
               size="xs"
@@ -791,6 +823,151 @@ export function SessionSidebar(props: SidebarProps) {
               </Each>
             </View>
           </If>
+
+          <View
+            testID="ssh-hosts-section"
+            style={{
+              marginTop: 12,
+              paddingTop: 10,
+              borderTopWidth: 1,
+              borderColor: colors().line,
+              gap: 4,
+            }}
+          >
+            <View style={{ ...row, paddingHorizontal: 6, height: 24, gap: 4 }}>
+              <Text
+                style={{
+                  fontSize: 12,
+                  fontWeight: 600,
+                  color: colors().muted,
+                  flex: 1,
+                  fontSmoothing: 'antialiased',
+                }}
+              >
+                {t('ssh.sectionTitle')}
+              </Text>
+              <Action
+                size="xs"
+                variant="ghost"
+                compact
+                icon="plus"
+                id="add-ssh-host"
+                text={t('ssh.addHost')}
+                on={() => props.onAddSsh?.()}
+              />
+            </View>
+            <If
+              when={s.allSshHosts().length > 0}
+              else={
+                <Text style={{ fontSize: 11, color: colors().muted, paddingHorizontal: 8 }}>
+                  {t('ssh.empty')}
+                </Text>
+              }
+            >
+              <Each of={s.allSshHosts()} key={(item) => item.node + ':' + item.host.id}>
+                {(item) => {
+                  const fwdCount = () =>
+                    (item().host.local_forwards?.length ?? 0) +
+                    (item().host.remote_forwards?.length ?? 0);
+                  return (
+                    <View
+                      testID={'ssh-host-' + item().host.id}
+                      hoverStyle={{ backgroundColor: colors().hover }}
+                      style={{
+                        ...row,
+                        height: 30,
+                        paddingHorizontal: 6,
+                        gap: 5,
+                        borderRadius: 7,
+                        borderCurve: 'continuous',
+                      }}
+                    >
+                      <View
+                        role="button"
+                        accessibilityLabel={item().host.label}
+                        onPress={() => props.onEditSsh?.(item().node, item().host)}
+                        style={{ ...row, flex: 1, minWidth: 0, gap: 6, cursor: 'pointer' }}
+                      >
+                        <Icon name="server" size={13} color={colors().jade} />
+                        <Text
+                          style={{
+                            fontSize: 12.5,
+                            fontWeight: 500,
+                            color: colors().ink,
+                            flex: 1,
+                            numberOfLines: 1,
+                          }}
+                        >
+                          {item().host.label}
+                        </Text>
+                        <If when={fwdCount() > 0}>
+                          <Text
+                            style={{
+                              fontSize: 10,
+                              fontFamily: 'monospace',
+                              color: colors().jade,
+                              backgroundColor: colors().soft,
+                              paddingHorizontal: 4,
+                              paddingVertical: 1,
+                              borderRadius: 4,
+                            }}
+                          >
+                            {fwdCount() + 'F'}
+                          </Text>
+                        </If>
+                        <If when={item().discovered}>
+                          <Text
+                            style={{
+                              fontSize: 9.5,
+                              color: colors().muted,
+                              backgroundColor: colors().subtle,
+                              paddingHorizontal: 4,
+                              paddingVertical: 1,
+                              borderRadius: 4,
+                            }}
+                          >
+                            {t('ssh.discoveredTag')}
+                          </Text>
+                        </If>
+                      </View>
+                      <Action
+                        size="xs"
+                        variant="ghost"
+                        compact
+                        icon="terminal"
+                        id={'ssh-term-' + item().host.id}
+                        text={t('ssh.openTerminal', { name: item().host.label })}
+                        on={() => {
+                          hide();
+                          void s
+                            .launch(
+                              'pty',
+                              item().node,
+                              item().host.default_dir || '~',
+                              '',
+                              undefined,
+                              undefined,
+                              undefined,
+                              item().host.id,
+                            )
+                            .catch(s.fail);
+                        }}
+                      />
+                      <Action
+                        size="xs"
+                        variant="ghost"
+                        compact
+                        icon="folderPlus"
+                        id={'ssh-pin-' + item().host.id}
+                        text={t('ssh.pinRemoteDir', { name: item().host.label })}
+                        on={() => props.onPinSsh?.(item().node, item().host)}
+                      />
+                    </View>
+                  );
+                }}
+              </Each>
+            </If>
+          </View>
         </Scroll>
 
         <If when={machines()}>

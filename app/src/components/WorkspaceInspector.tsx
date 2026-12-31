@@ -50,12 +50,21 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
     diffTruncated = signal(false),
     busy = signal(false);
 
+  const isSsh = () => !!p.sshHostId;
   const loadDir = (path: string) => {
     dir.set(path);
+    const req = p.sshHostId
+      ? { op: 'sftp.list_dir', ssh_host_id: p.sshHostId, path }
+      : { op: 'local.fs_tree', path };
     void s
-      .request(p.node, { op: 'local.fs_tree', path })
+      .request(p.node, req)
       .then((r) => {
-        if (r.op === 'local.fs_entries' && dir() === path) entries.set(r.entries);
+        if (r.op === 'sftp.entries' && dir() === path) {
+          if (r.path) dir.set(r.path);
+          entries.set(r.entries);
+        } else if (r.op === 'local.fs_entries' && dir() === path) {
+          entries.set(r.entries);
+        }
       })
       .catch(s.fail);
   };
@@ -63,8 +72,11 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
   const openFile = (path: string) => {
     statusMsg.set('');
     renaming.set(false);
+    const req = p.sshHostId
+      ? { op: 'sftp.read_file', ssh_host_id: p.sshHostId, path, max_bytes: 262144 }
+      : { op: 'local.fs_read', path, max_bytes: 262144 };
     void s
-      .request(p.node, { op: 'local.fs_read', path, max_bytes: 262144 })
+      .request(p.node, req)
       .then(async (r) => {
         if (r.op === 'local.fs_content') {
           selectedPath.set(path);
@@ -81,13 +93,16 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
     if (!path || saving()) return;
     saving.set(true);
     statusMsg.set('');
+    const req = p.sshHostId
+      ? { op: 'sftp.write_file', ssh_host_id: p.sshHostId, path, content: editorText() }
+      : {
+          op: 'local.fs_save',
+          path,
+          content: editorText(),
+          expected_sha256: expectedSha(),
+        };
     void s
-      .request(p.node, {
-        op: 'local.fs_save',
-        path,
-        content: editorText(),
-        expected_sha256: expectedSha(),
-      })
+      .request(p.node, req)
       .then((r) => {
         if (r.op === 'local.fs_saved') {
           expectedSha.set(r.sha256);
@@ -104,8 +119,11 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
     const name = newName().trim();
     if (!name) return;
     const path = joinPath(dir(), name);
+    const req = p.sshHostId
+      ? { op: 'sftp.write_file', ssh_host_id: p.sshHostId, path, content: '' }
+      : { op: 'local.fs_save', path, content: '', expected_sha256: 'absent' };
     void s
-      .request(p.node, { op: 'local.fs_save', path, content: '', expected_sha256: 'absent' })
+      .request(p.node, req)
       .then((r) => {
         if (r.op === 'local.fs_saved') {
           newName.set('');
@@ -124,8 +142,11 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
     const name = newName().trim();
     if (!name) return;
     const path = joinPath(dir(), name);
+    const req = p.sshHostId
+      ? { op: 'sftp.mkdir', ssh_host_id: p.sshHostId, path }
+      : { op: 'local.mkdir', path };
     void s
-      .request(p.node, { op: 'local.mkdir', path })
+      .request(p.node, req)
       .then(() => {
         newName.set('');
         loadDir(dir());
@@ -139,8 +160,11 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
     if (!from || !name) return;
     const slash = Math.max(from.lastIndexOf('/'), from.lastIndexOf('\\'));
     const to = joinPath(from.slice(0, slash), name);
+    const req = p.sshHostId
+      ? { op: 'sftp.rename', ssh_host_id: p.sshHostId, from_path: from, to_path: to }
+      : { op: 'local.fs_rename', from_path: from, to_path: to };
     void s
-      .request(p.node, { op: 'local.fs_rename', from_path: from, to_path: to })
+      .request(p.node, req)
       .then(() => {
         selectedPath.set(to);
         renaming.set(false);
@@ -152,8 +176,11 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
   };
 
   const doDelete = (path: string) => {
+    const req = p.sshHostId
+      ? { op: 'sftp.remove', ssh_host_id: p.sshHostId, path }
+      : { op: 'local.fs_delete', path };
     void s
-      .request(p.node, { op: 'local.fs_delete', path })
+      .request(p.node, req)
       .then(() => {
         if (selectedPath() === path) {
           selectedPath.set('');
@@ -168,6 +195,12 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
 
   const refreshBranches = () => {
     s.refreshGit(p);
+    if (p.sshHostId) {
+      currentBranch.set(null);
+      branches.set([]);
+      worktrees.set([]);
+      return;
+    }
     void s
       .request(p.node, { op: 'local.git_branches', cwd: p.cwd })
       .then((r) => {
@@ -186,14 +219,17 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
     baseRef?: string | null,
     cwdOverride?: string,
   ) => {
+    const req = p.sshHostId
+      ? { op: 'ssh.git_diff', ssh_host_id: p.sshHostId, cwd: cwdOverride ?? p.cwd, path }
+      : {
+          op: 'local.git_diff',
+          cwd: cwdOverride ?? p.cwd,
+          path,
+          staged,
+          base_ref: baseRef ?? null,
+        };
     void s
-      .request(p.node, {
-        op: 'local.git_diff',
-        cwd: cwdOverride ?? p.cwd,
-        path,
-        staged,
-        base_ref: baseRef ?? null,
-      })
+      .request(p.node, req)
       .then((r) => {
         if (r.op === 'local.git_diff_preview') {
           diffPath.set(path || baseRef || t('inspector.workspaceDiff'));
@@ -405,7 +441,9 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
       <View style={{ flex: 1, minHeight: 0, padding: 10, gap: 8 }}>
         <View style={{ gap: 6, paddingBottom: 8, borderBottomWidth: 1, borderColor: colors().line }}>
           <Text style={{ fontSize: 11, color: colors().muted, numberOfLines: 1 }}>
-            {s.machine(p.node) + ' · ' + p.cwd}
+            {(isSsh() ? 'ssh://' + s.sshHostLabel(p.node, p.sshHostId) : s.machine(p.node)) +
+              ' · ' +
+              p.cwd}
           </Text>
           <View style={{ ...wrap, gap: 4 }}>
             <Action
@@ -421,26 +459,28 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
               }}
             />
           </View>
-          <View style={{ ...wrap, gap: 4 }}>
-            <Each of={Object.entries(editors)}>
-              {(item) => (
-                <Action
-                  size="xs"
-                  variant="subtle"
-                  icon="externalLink"
-                  text={item()[1]}
-                  on={() => s.openApp(p, item()[0])}
-                />
-              )}
-            </Each>
-          </View>
+          <If when={!isSsh()}>
+            <View style={{ ...wrap, gap: 4 }}>
+              <Each of={Object.entries(editors)}>
+                {(item) => (
+                  <Action
+                    size="xs"
+                    variant="subtle"
+                    icon="externalLink"
+                    text={item()[1]}
+                    on={() => s.openApp(p, item()[0])}
+                  />
+                )}
+              </Each>
+            </View>
+          </If>
         </View>
 
         <Segments
           size="xs"
           items={['Files', 'Git & Worktrees', 'Recipes']}
           labels={{
-            Files: t('inspector.tab.files'),
+            Files: isSsh() ? t('ssh.sftpFiles') : t('inspector.tab.files'),
             'Git & Worktrees': t('inspector.tab.git'),
             Recipes: t('inspector.tab.recipes'),
           }}
@@ -597,6 +637,24 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
                     branch: currentBranch() || p.git()?.branch || t('inspector.detached'),
                   })}
                 </Text>
+                <If when={isSsh()}>
+                  <Text
+                    testID="remote-git-readonly"
+                    style={{
+                      fontSize: 10.5,
+                      fontWeight: 600,
+                      color: colors().amber,
+                      backgroundColor: colors().subtle,
+                      borderWidth: 1,
+                      borderColor: colors().amber,
+                      paddingHorizontal: 6,
+                      paddingVertical: 1,
+                      borderRadius: 5,
+                    }}
+                  >
+                    {t('ssh.remoteReadOnly')}
+                  </Text>
+                </If>
                 <Action
                   size="xs"
                   compact
@@ -606,36 +664,45 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
                   on={refreshBranches}
                 />
               </View>
-              <View style={{ ...wrap, gap: 4 }}>
-                <Each of={branches()} key={(b) => b}>
-                  {(b) => (
-                    <Action
-                      size="xs"
-                      variant="subtle"
-                      text={b()}
-                      active={b() === (currentBranch() || p.git()?.branch)}
-                      on={() => checkout(b(), false)}
-                    />
-                  )}
-                </Each>
-              </View>
-              <View style={{ ...row, gap: 4 }}>
-                <Input
-                  testID="git-new-branch"
-                  placeholder={t('inspector.newBranchPlaceholder')}
-                  value={newBranch()}
-                  onChange={(e) => newBranch.set(e.value)}
-                  onSubmit={() => checkout(newBranch(), true)}
-                  style={compactInputStyle()}
-                />
-                <Action
-                  size="xs"
-                  variant="subtle"
-                  id="+ Branch"
-                  text={t('inspector.addBranch')}
-                  on={() => checkout(newBranch(), true)}
-                />
-              </View>
+              <If
+                when={!isSsh()}
+                else={
+                  <Text style={{ fontSize: 11, color: colors().muted }}>
+                    {t('ssh.remoteReadOnlyHint')}
+                  </Text>
+                }
+              >
+                <View style={{ ...wrap, gap: 4 }}>
+                  <Each of={branches()} key={(b) => b}>
+                    {(b) => (
+                      <Action
+                        size="xs"
+                        variant="subtle"
+                        text={b()}
+                        active={b() === (currentBranch() || p.git()?.branch)}
+                        on={() => checkout(b(), false)}
+                      />
+                    )}
+                  </Each>
+                </View>
+                <View style={{ ...row, gap: 4 }}>
+                  <Input
+                    testID="git-new-branch"
+                    placeholder={t('inspector.newBranchPlaceholder')}
+                    value={newBranch()}
+                    onChange={(e) => newBranch.set(e.value)}
+                    onSubmit={() => checkout(newBranch(), true)}
+                    style={compactInputStyle()}
+                  />
+                  <Action
+                    size="xs"
+                    variant="subtle"
+                    id="+ Branch"
+                    text={t('inspector.addBranch')}
+                    on={() => checkout(newBranch(), true)}
+                  />
+                </View>
+              </If>
             </View>
 
             <View style={{ ...card, padding: 10, gap: 6 }}>
@@ -643,7 +710,7 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
                 <Text style={{ fontSize: 11, fontWeight: 600, color: colors().muted, flex: 1 }}>
                   {t('inspector.stagedHeader', { n: stagedChanges().length })}
                 </Text>
-                <If when={unstagedChanges().length > 0}>
+                <If when={!isSsh() && unstagedChanges().length > 0}>
                   <Action
                     size="xs"
                     id="Stage All"
@@ -662,12 +729,14 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
                         on={() => inspectDiff(c().path, true)}
                       />
                     </View>
-                    <Action
-                      size="xs"
-                      id="Unstage"
-                      text={t('inspector.unstage')}
-                      on={() => stageFiles([c().path], false)}
-                    />
+                    <If when={!isSsh()}>
+                      <Action
+                        size="xs"
+                        id="Unstage"
+                        text={t('inspector.unstage')}
+                        on={() => stageFiles([c().path], false)}
+                      />
+                    </If>
                   </View>
                 )}
               </Each>
@@ -686,33 +755,37 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
                         on={() => inspectDiff(c().path, false)}
                       />
                     </View>
-                    <Action
-                      size="xs"
-                      id="Stage"
-                      text={t('inspector.stage')}
-                      on={() => stageFiles([c().path], true)}
-                    />
+                    <If when={!isSsh()}>
+                      <Action
+                        size="xs"
+                        id="Stage"
+                        text={t('inspector.stage')}
+                        on={() => stageFiles([c().path], true)}
+                      />
+                    </If>
                   </View>
                 )}
               </Each>
-              <View style={{ ...row, gap: 4, paddingTop: 2 }}>
-                <Input
-                  testID="git-commit-msg"
-                  placeholder={t('inspector.commitPlaceholder')}
-                  value={commitMsg()}
-                  onChange={(e) => commitMsg.set(e.value)}
-                  onSubmit={commit}
-                  style={compactInputStyle()}
-                />
-                <Action
-                  size="xs"
-                  primary
-                  id="Commit"
-                  text={t('inspector.commit')}
-                  disabled={busy() || !commitMsg().trim()}
-                  on={commit}
-                />
-              </View>
+              <If when={!isSsh()}>
+                <View style={{ ...row, gap: 4, paddingTop: 2 }}>
+                  <Input
+                    testID="git-commit-msg"
+                    placeholder={t('inspector.commitPlaceholder')}
+                    value={commitMsg()}
+                    onChange={(e) => commitMsg.set(e.value)}
+                    onSubmit={commit}
+                    style={compactInputStyle()}
+                  />
+                  <Action
+                    size="xs"
+                    primary
+                    id="Commit"
+                    text={t('inspector.commit')}
+                    disabled={busy() || !commitMsg().trim()}
+                    on={commit}
+                  />
+                </View>
+              </If>
             </View>
 
             <If when={diffPatch()}>
@@ -727,82 +800,86 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
               </View>
             </If>
 
-            <View style={{ ...card, padding: 10, gap: 6 }}>
-              <Text style={{ fontSize: 11, fontWeight: 600, color: colors().muted }}>
-                {t('inspector.worktreesHeader', { n: worktrees().length })}
-              </Text>
-              <View style={{ ...row, gap: 4 }}>
-                <Input
-                  testID="worktree-name"
-                  placeholder={t('inspector.worktreePlaceholder')}
-                  value={wtName()}
-                  onChange={(e) => wtName.set(e.value)}
-                  onSubmit={addWorktree}
-                  style={compactInputStyle()}
-                />
-                <Action
-                  size="xs"
-                  variant="subtle"
-                  id="+ Worktree"
-                  text={t('inspector.addWorktree')}
-                  on={addWorktree}
-                />
+            <If when={!isSsh()}>
+              <View style={{ ...card, padding: 10, gap: 6 }}>
+                <Text style={{ fontSize: 11, fontWeight: 600, color: colors().muted }}>
+                  {t('inspector.worktreesHeader', { n: worktrees().length })}
+                </Text>
+                <View style={{ ...row, gap: 4 }}>
+                  <Input
+                    testID="worktree-name"
+                    placeholder={t('inspector.worktreePlaceholder')}
+                    value={wtName()}
+                    onChange={(e) => wtName.set(e.value)}
+                    onSubmit={addWorktree}
+                    style={compactInputStyle()}
+                  />
+                  <Action
+                    size="xs"
+                    variant="subtle"
+                    id="+ Worktree"
+                    text={t('inspector.addWorktree')}
+                    on={addWorktree}
+                  />
+                </View>
+                <Each of={worktrees()} key={(w) => w.path}>
+                  {(wt) => (
+                    <View
+                      style={{
+                        gap: 4,
+                        paddingVertical: 5,
+                        borderTopWidth: 1,
+                        borderColor: colors().line,
+                      }}
+                    >
+                      <Text style={{ fontSize: 12, fontWeight: 600, color: colors().ink }}>
+                        {(wt().branch || t('inspector.detached')) +
+                          (wt().is_main ? t('inspector.mainTag') : '')}
+                      </Text>
+                      <Text style={{ fontSize: 11, color: colors().muted, numberOfLines: 1 }}>
+                        {wt().path}
+                      </Text>
+                      <If when={!wt().is_main}>
+                        <View style={{ ...wrap, gap: 4 }}>
+                          <Action
+                            size="xs"
+                            variant="subtle"
+                            id="Diff vs Base"
+                            text={t('inspector.diffVsBase')}
+                            on={() =>
+                              inspectDiff(
+                                null,
+                                false,
+                                worktrees().find((w) => w.is_main)?.branch ||
+                                  currentBranch() ||
+                                  'main',
+                                wt().path,
+                              )
+                            }
+                          />
+                          <Action
+                            size="xs"
+                            active
+                            id="Merge & Remove"
+                            text={t('inspector.mergeRemove')}
+                            disabled={busy()}
+                            on={() => mergeWorktree(wt())}
+                          />
+                          <Action
+                            size="xs"
+                            danger
+                            id="Remove worktree"
+                            text={t('inspector.removeWorktree')}
+                            disabled={busy()}
+                            on={() => removeWorktree(wt())}
+                          />
+                        </View>
+                      </If>
+                    </View>
+                  )}
+                </Each>
               </View>
-              <Each of={worktrees()} key={(w) => w.path}>
-                {(wt) => (
-                  <View
-                    style={{
-                      gap: 4,
-                      paddingVertical: 5,
-                      borderTopWidth: 1,
-                      borderColor: colors().line,
-                    }}
-                  >
-                    <Text style={{ fontSize: 12, fontWeight: 600, color: colors().ink }}>
-                      {(wt().branch || t('inspector.detached')) +
-                        (wt().is_main ? t('inspector.mainTag') : '')}
-                    </Text>
-                    <Text style={{ fontSize: 11, color: colors().muted, numberOfLines: 1 }}>
-                      {wt().path}
-                    </Text>
-                    <If when={!wt().is_main}>
-                      <View style={{ ...wrap, gap: 4 }}>
-                        <Action
-                          size="xs"
-                          variant="subtle"
-                          id="Diff vs Base"
-                          text={t('inspector.diffVsBase')}
-                          on={() =>
-                            inspectDiff(
-                              null,
-                              false,
-                              worktrees().find((w) => w.is_main)?.branch || currentBranch() || 'main',
-                              wt().path,
-                            )
-                          }
-                        />
-                        <Action
-                          size="xs"
-                          active
-                          id="Merge & Remove"
-                          text={t('inspector.mergeRemove')}
-                          disabled={busy()}
-                          on={() => mergeWorktree(wt())}
-                        />
-                        <Action
-                          size="xs"
-                          danger
-                          id="Remove worktree"
-                          text={t('inspector.removeWorktree')}
-                          disabled={busy()}
-                          on={() => removeWorktree(wt())}
-                        />
-                      </View>
-                    </If>
-                  </View>
-                )}
-              </Each>
-            </View>
+            </If>
           </Scroll>
         </If>
 

@@ -132,11 +132,23 @@ export function BotEditor(props: { w: Workspace; bot?: Resident; close: () => vo
     dirs = signal<FileEntry[]>([]),
     confirm = signal(false);
   const machine = () => nodes().find((n) => n.node_id === spec().node_id);
+  const sshHosts = () => w.studio.allSshHosts(spec().node_id);
   const patch = (p: Partial<BotSpec>) => spec.update((s) => ({ ...s, ...p }));
   const browse = (path: string) =>
     w.run(async () => {
-      const r = await w.studio.request(spec().node_id, { op: 'local.fs_tree', path });
-      if (r.op === 'local.fs_entries') {
+      const sshId = spec().ssh_host_id;
+      const r = sshId
+        ? await w.studio.request(spec().node_id, {
+            op: 'sftp.list_dir',
+            ssh_host_id: sshId,
+            path,
+          })
+        : await w.studio.request(spec().node_id, { op: 'local.fs_tree', path });
+      if (r.op === 'sftp.entries') {
+        folder.set(r.path || path);
+        auto.set(false);
+        dirs.set(r.entries.filter((e) => e.is_dir));
+      } else if (r.op === 'local.fs_entries') {
         folder.set(path);
         auto.set(false);
         dirs.set(r.entries.filter((e) => e.is_dir));
@@ -203,7 +215,42 @@ export function BotEditor(props: { w: Workspace; bot?: Resident; close: () => vo
         <If when={!machine()}>
           <Text style={label}>{t('editor.pairFirst')}</Text>
         </If>
-        <If when={spec().node_id === 'local'}>
+        <If when={sshHosts().length > 0}>
+          <Text style={label}>{t('ssh.borrowChannel')}</Text>
+          <View style={wrap}>
+            <Action
+              size="xs"
+              icon="cpu"
+              id="bot-ssh-none"
+              text={t('ssh.localChannel')}
+              active={!spec().ssh_host_id}
+              on={() => {
+                patch({ ssh_host_id: null });
+                folder.set(machine()?.allowed_roots[0] ?? '');
+                auto.set(!bot && spec().node_id === 'local');
+                dirs.set([]);
+              }}
+            />
+            <Each of={sshHosts()} key={(item) => item.host.id}>
+              {(item) => (
+                <Action
+                  size="xs"
+                  icon="server"
+                  id={'bot-ssh-' + item().host.id}
+                  text={'ssh:' + item().host.label}
+                  active={spec().ssh_host_id === item().host.id}
+                  on={() => {
+                    patch({ ssh_host_id: item().host.id });
+                    auto.set(false);
+                    folder.set(item().host.default_dir || '~/work');
+                    dirs.set([]);
+                  }}
+                />
+              )}
+            </Each>
+          </View>
+        </If>
+        <If when={spec().node_id === 'local' && !spec().ssh_host_id}>
           <Flag
             id="Auto-create dedicated folder"
             text={t('editor.autoFolder')}
@@ -225,13 +272,15 @@ export function BotEditor(props: { w: Workspace; bot?: Resident; close: () => vo
             }
           />
         </If>
-        <If when={!auto()}>
+        <If when={!auto() || !!spec().ssh_host_id}>
           <Field title={t('editor.dedicatedWorkspace')} value={folder} id="bot-workspace" />
-          <View style={wrap}>
-            <Each of={machine()?.allowed_roots}>
-              {(r) => <Action icon="folder" text={r()} on={() => browse(r())} />}
-            </Each>
-          </View>
+          <If when={!spec().ssh_host_id}>
+            <View style={wrap}>
+              <Each of={machine()?.allowed_roots}>
+                {(r) => <Action icon="folder" text={r()} on={() => browse(r())} />}
+              </Each>
+            </View>
+          </If>
           <View style={wrap}>
             <Each of={dirs()}>
               {(d) => (
@@ -245,12 +294,18 @@ export function BotEditor(props: { w: Workspace; bot?: Resident; close: () => vo
             icon="plus"
             on={() =>
               w.run(async () => {
-                await w.studio.request(spec().node_id, { op: 'local.mkdir', path: folder() });
+                const sshId = spec().ssh_host_id;
+                await w.studio.request(
+                  spec().node_id,
+                  sshId
+                    ? { op: 'sftp.mkdir', ssh_host_id: sshId, path: folder() }
+                    : { op: 'local.mkdir', path: folder() },
+                );
                 dirs.set([]);
               })
             }
           />
-          <If when={spec().node_id === 'local'}>
+          <If when={spec().node_id === 'local' && !spec().ssh_host_id}>
             <Text style={label}>{t('editor.grantHint')}</Text>
           </If>
         </If>

@@ -16,6 +16,7 @@ import { Composer, Browser } from '../components/Composer';
 function DispatchSheet(props: { w: Workspace; through: number; close: () => void }) {
   const { w, through, close } = props;
   const id = signal(w.selected()?.spec().node_id ?? w.nodes[0]?.node_id ?? ''),
+    sshHostId = signal<string | null>(w.selected()?.spec().ssh_host_id ?? null),
     note = signal('');
   const node = () => w.nodes.find((n) => n.node_id === id());
   const agent = signal(node()?.agents[0] ?? ''),
@@ -35,6 +36,7 @@ function DispatchSheet(props: { w: Workspace; through: number; close: () => void
               active={id() === n().node_id}
               on={() => {
                 id.set(n().node_id);
+                sshHostId.set(null);
                 agent.set(n().agents[0] ?? '');
                 cwd.set(n().allowed_roots[0] ?? '');
               }}
@@ -42,7 +44,19 @@ function DispatchSheet(props: { w: Workspace; through: number; close: () => void
           )}
         </Each>
       </View>
-      <WorkspacePicker s={w.studio} node={id} cwd={cwd} />
+      <If
+        when={!sshHostId()}
+        else={
+          <View style={{ gap: 6 }}>
+            <Text style={{ fontSize: 12, fontWeight: 600, color: colors().jade }}>
+              {'SSH · ' + w.studio.sshHostLabel(id(), sshHostId())}
+            </Text>
+            <Field id="dispatch-remote-cwd" title={t('ssh.remotePath')} value={cwd} />
+          </View>
+        }
+      >
+        <WorkspacePicker s={w.studio} node={id} cwd={cwd} />
+      </If>
       <Text style={label}>{t('bot.cliAgent')}</Text>
       <View style={wrap}>
         <Each of={node()?.agents}>
@@ -56,7 +70,7 @@ function DispatchSheet(props: { w: Workspace; through: number; close: () => void
         primary
         on={() => {
           try {
-            w.handoff(id(), agent(), cwd(), note(), through);
+            w.handoff(id(), agent(), cwd(), note(), through, sshHostId());
             close();
           } catch (e) {
             error.set(String(e));
@@ -257,12 +271,46 @@ function Roster(props: { w: Workspace; create: () => void; hide: () => void }) {
                             : t('bot.apiChooseModel')
                           : 'CLI · ' + b().spec().agent}
                       </Text>
-                      <View style={{ ...row, gap: 3, flexShrink: 1 }}>
-                        <Icon name="folder" size={11} color={colors().muted} />
-                        <Text style={{ fontSize: 11, color: colors().muted, numberOfLines: 1 }}>
-                          {leaf(b().spec().workspace_dir)}
-                        </Text>
-                      </View>
+                      <If
+                        when={b().spec().ssh_host_id}
+                        else={
+                          <View style={{ ...row, gap: 3, flexShrink: 1 }}>
+                            <Icon name="folder" size={11} color={colors().muted} />
+                            <Text style={{ fontSize: 11, color: colors().muted, numberOfLines: 1 }}>
+                              {leaf(b().spec().workspace_dir)}
+                            </Text>
+                          </View>
+                        }
+                      >
+                        {(sshId) => (
+                          <View
+                            testID={'bot-roster-ssh-' + sshId()}
+                            style={{
+                              ...row,
+                              gap: 3,
+                              paddingHorizontal: 5,
+                              paddingVertical: 1,
+                              borderRadius: 5,
+                              backgroundColor: colors().soft,
+                              borderWidth: 1,
+                              borderColor: colors().focusRing,
+                              flexShrink: 1,
+                            }}
+                          >
+                            <Icon name="server" size={10} color={colors().jade} />
+                            <Text
+                              style={{
+                                fontSize: 10.5,
+                                fontWeight: 600,
+                                color: colors().jade,
+                                numberOfLines: 1,
+                              }}
+                            >
+                              {'ssh:' + w.studio.sshHostLabel(b().spec().node_id, sshId())}
+                            </Text>
+                          </View>
+                        )}
+                      </If>
                     </View>
                     <Text
                       style={{
@@ -445,12 +493,26 @@ function Stage(props: { w: Workspace; bot: Resident; models: () => void; edit: (
         <Action
           size="xs"
           variant="subtle"
-          icon="folderOpen"
-          text={leaf(bot.spec().workspace_dir)}
-          id="workspace-browser"
+          icon={bot.spec().ssh_host_id ? 'server' : 'folderOpen'}
+          text={
+            bot.spec().ssh_host_id
+              ? t('ssh.borrowedBanner', {
+                  label: w.studio.sshHostLabel(bot.spec().node_id, bot.spec().ssh_host_id),
+                  dir: leaf(bot.spec().workspace_dir),
+                })
+              : leaf(bot.spec().workspace_dir)
+          }
+          id={bot.spec().ssh_host_id ? 'bot-ssh-channel-badge' : 'workspace-browser'}
           on={() => browse.set(true)}
         />
         <View style={{ flex: 1 }} />
+        <Action
+          size="xs"
+          variant="ghost"
+          id="command-palette-btn"
+          text="⌘P"
+          on={() => w.commandPalette.set(true)}
+        />
         <Action
           size="xs"
           compact
@@ -674,6 +736,14 @@ export function BotView(props: { w: Workspace }) {
       if (!w.settings()) palette.set(true);
     }),
   );
+  let lastCmdNonce = 0;
+  effect(() => {
+    const cmd = w.commandAction();
+    if (!cmd || cmd.nonce === lastCmdNonce || w.view() !== 'Bot') return;
+    lastCmdNonce = cmd.nonce;
+    if (cmd.kind === 'new-bot') create();
+    else if (cmd.kind === 'switch-model') palette.set(true);
+  });
 
   return (
     <View style={{ flex: 1 }} onLayout={(e) => compact.set(e.bounds.size.width < 680)}>
@@ -701,8 +771,14 @@ export function BotView(props: { w: Workspace }) {
         style={{ flex: 1 }}
         handleStyle={{ width: 1, backgroundColor: colors().line }}
       >
-        <ResizablePanel fixed size={276} minSize={220} maxSize={420} visible={!compact() || show()}>
-          <If when={!compact() || show()}>
+        <ResizablePanel
+          fixed
+          size={276}
+          minSize={220}
+          maxSize={420}
+          visible={(!compact() && w.sidebarVisible()) || show()}
+        >
+          <If when={(!compact() && w.sidebarVisible()) || show()}>
             <Roster w={w} create={create} hide={() => show.set(false)} />
           </If>
         </ResizablePanel>
@@ -720,7 +796,16 @@ export function BotView(props: { w: Workspace }) {
                     borderBottomWidth: 1,
                     borderColor: colors().line,
                   }}
-                />
+                >
+                  <View style={{ flex: 1 }} />
+                  <Action
+                    size="xs"
+                    variant="ghost"
+                    id="command-palette-btn"
+                    text="⌘P"
+                    on={() => w.commandPalette.set(true)}
+                  />
+                </View>
               </If>
               <View
                 style={{

@@ -62,6 +62,8 @@ impl NodeHandle {
                 Launch {
                     agent: agent.clone(),
                     cwd: effective_cwd.clone(),
+                    ssh_host: None,
+                    remote_cwd: None,
                     bus: scoped_bus.clone(),
                     origin,
                     policy: self.0.policy.subscribe(),

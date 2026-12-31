@@ -24,6 +24,7 @@ export type BotSpec = {
   color: string;
   backend: 'api' | 'acp';
   node_id: string;
+  ssh_host_id?: string | null;
   workspace_dir: string;
   agent: string;
   model: string;
@@ -46,6 +47,7 @@ export const newBot = (name: string, node: string): BotSpec => ({
   color: '#2563EB',
   backend: 'api',
   node_id: node,
+  ssh_host_id: null,
   workspace_dir: '',
   agent: '',
   model: '',
@@ -590,9 +592,29 @@ export class Resident {
     if (a.rulesPrompt === undefined && b.tools && b.project_rules !== false && b.workspace_dir && this.node()) {
       a.rulesPrompt = '';
       try {
-        const r = await this.request({ op: 'local.workspace_rules', workspace: b.workspace_dir });
-        if (r.op === 'local.workspace_rules_loaded' && r.combined_prompt.trim()) {
-          a.rulesPrompt = r.combined_prompt.trim();
+        if (b.ssh_host_id) {
+          const chunks: string[] = [];
+          for (const fname of ['AGENTS.md', 'CLAUDE.md']) {
+            try {
+              const r = await this.request({
+                op: 'sftp.read_file',
+                ssh_host_id: b.ssh_host_id,
+                path: b.workspace_dir.replace(/\/+$/, '') + '/' + fname,
+                max_bytes: 32768,
+              });
+              if (r.op === 'local.fs_content' && r.content.trim()) {
+                chunks.push(`# ${fname}\n\n${r.content.trim()}`);
+              }
+            } catch {
+              /* Optional remote rule file */
+            }
+          }
+          a.rulesPrompt = chunks.join('\n\n');
+        } else {
+          const r = await this.request({ op: 'local.workspace_rules', workspace: b.workspace_dir });
+          if (r.op === 'local.workspace_rules_loaded' && r.combined_prompt.trim()) {
+            a.rulesPrompt = r.combined_prompt.trim();
+          }
         }
       } catch {
         /* Optional rules endpoint */
@@ -637,7 +659,12 @@ export class Resident {
     this.draft.set(fresh(b.agent));
     const blocks = [...a.user.blocks];
     if (!this.session) {
-      const r = await this.request({ op: 'acp.spawn', agent: b.agent, cwd: b.workspace_dir });
+      const r = await this.request({
+        op: 'acp.spawn',
+        agent: b.agent,
+        cwd: b.workspace_dir,
+        ...(b.ssh_host_id ? { ssh_host_id: b.ssh_host_id } : {}),
+      });
       if (r.op !== 'acp.spawned') throw Error('ACP launch failed');
       if (this.active !== a) return this.closeSession(r.session_id);
       this.session = r.session_id;
@@ -945,6 +972,13 @@ export class Resident {
 
     const path = args.path ?? '.';
     if (typeof path !== 'string') throw Error('Invalid path');
+    const sshHostId = this.spec().ssh_host_id?.trim() || null;
+    const remoteJoin = (rel: string) => {
+      const clean = rel.trim();
+      if (!clean || clean === '.') return workspace;
+      if (clean.startsWith('/')) return clean;
+      return workspace.replace(/\/+$/, '') + '/' + clean.replace(/^\.\//, '');
+    };
     const run = (op: string, extra: object = {}) => this.request({ op, workspace, ...extra });
     const job = async (payload: object) => {
       if (this.active !== a) throw Error('Stopped');
@@ -955,6 +989,83 @@ export class Resident {
         a.job = undefined;
       }
     };
+    if (sshHostId) {
+      switch (c.name) {
+        case 'list_dir': {
+          const r = await this.request({
+            op: 'sftp.list_dir',
+            ssh_host_id: sshHostId,
+            path: remoteJoin(path),
+          });
+          if (r.op === 'sftp.entries') return JSON.stringify(r.entries);
+          break;
+        }
+        case 'read_file': {
+          const r = await this.request({
+            op: 'sftp.read_file',
+            ssh_host_id: sshHostId,
+            path: remoteJoin(path),
+            max_bytes: 262144,
+          });
+          if (r.op === 'local.fs_content') return r.content + (r.truncated ? '\n[truncated]' : '');
+          break;
+        }
+        case 'write_file': {
+          const content = args.content;
+          if (typeof content !== 'string') throw Error('Missing content');
+          const targetPath = remoteJoin(path);
+          const r = await this.request({
+            op: 'sftp.diff',
+            ssh_host_id: sshHostId,
+            path: targetPath,
+            content,
+          });
+          if (this.active !== a || r.op !== 'local.fs_diff_preview') throw Error('Preview failed');
+          update({ path, diff: r.unified_diff, status: 'Review' });
+          if (!(await this.allow(c.name, path, r.unified_diff)) || this.active !== a)
+            throw Error('Write denied');
+          const saved = await job({
+            op: 'sftp.write_file',
+            ssh_host_id: sshHostId,
+            path: targetPath,
+            content,
+          });
+          if (saved.op === 'local.fs_saved') return 'Saved ' + path;
+          break;
+        }
+        case 'run_command': {
+          const command = args.command;
+          if (typeof command !== 'string' || !command.trim()) throw Error('Missing command');
+          if (this.node()?.security_mode !== 'full_trust' && !(await this.allow(c.name, command)))
+            throw Error('Command denied');
+          const r = await job({
+            op: 'ssh.exec',
+            ssh_host_id: sshHostId,
+            cwd: workspace,
+            command,
+          });
+          if (r.op === 'local.exec_output') {
+            const output =
+              (r.timed_out ? 'Timed out' : 'Exit ' + r.exit_code) + '\n' + r.stdout + r.stderr;
+            if (r.timed_out || r.exit_code !== 0) throw Error(output);
+            return output;
+          }
+          break;
+        }
+        case 'git_status': {
+          const r = await this.request({
+            op: 'ssh.git_status',
+            ssh_host_id: sshHostId,
+            cwd: workspace,
+          });
+          if (r.op === 'local.git_state') return JSON.stringify(r);
+          break;
+        }
+        default:
+          throw Error('Unknown tool: ' + c.name);
+      }
+      throw Error('Unexpected tool response');
+    }
     switch (c.name) {
       case 'list_dir': {
         const r = await run('local.workspace_tree', { path });

@@ -128,6 +128,7 @@ async fn run() {
             args: vec![],
             rows: 16,
             cols: 80,
+            ssh_host_id: None,
         },
     )
     .await;
@@ -336,6 +337,7 @@ async fn studio_sessions_rest_crud_and_tenant_isolation() {
     let make_record = |id: &str, title: &str, text: &str, updated_at_ms: i64| StudioSessionRecord {
         id: id.into(),
         node_id: "node-1".into(),
+        ssh_host_id: None,
         cwd: "/work".into(),
         worktree_path: None,
         agent_or_program: "pi".into(),

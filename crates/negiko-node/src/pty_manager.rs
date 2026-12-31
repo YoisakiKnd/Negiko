@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 struct Session {
     shared: bool,
+    shell_pid: Option<u32>,
     screen: Arc<Mutex<ScreenState>>,
     master: Mutex<Box<dyn MasterPty + Send>>,
     writer: Mutex<Box<dyn Write + Send>>,
@@ -41,7 +42,7 @@ impl PtyManager {
     }
     pub async fn open(
         &self,
-        cwd: PathBuf,
+        cwd: Option<PathBuf>,
         program: Option<String>,
         args: Vec<String>,
         size: (u16, u16),
@@ -68,15 +69,19 @@ impl PtyManager {
                 ensure!(args.is_empty(), "shell arguments require a program");
                 CommandBuilder::new_default_prog()
             };
-            cmd.cwd(cwd);
+            if let Some(cwd) = cwd {
+                cmd.cwd(cwd);
+            }
             cmd.env("PATH", crate::config::enriched_path());
             cmd.env("TERM", "xterm-256color");
             cmd.env("COLORTERM", "truecolor");
             let mut child = pair.slave.spawn_command(cmd)?;
+            let shell_pid = child.process_id();
             drop(pair.slave);
             let session_id = Uuid::new_v4();
             let session = Session {
                 shared: bus.hub.is_some(),
+                shell_pid,
                 screen: screen.clone(),
                 master: Mutex::new(pair.master),
                 writer: Mutex::new(writer),
@@ -216,6 +221,14 @@ impl PtyManager {
             Packet::binary(FrameKind::ScreenSnapshot, id, &screen.encode_snapshot())
         }));
         packets
+    }
+    pub fn foreground(&self, id: Uuid) -> Result<Option<String>> {
+        let session = self.session(id)?;
+        let master = session.master.lock().unwrap();
+        Ok(crate::pty_foreground::query_foreground(
+            master.as_ref(),
+            session.shell_pid,
+        ))
     }
     pub fn close(&self, id: Uuid) -> Result<()> {
         self.session(id)?.killer.lock().unwrap().kill()?;

@@ -1,10 +1,11 @@
 import type { Pane } from './studio';
 import type { AppLocale } from './i18n';
 
-export type Project = { node: string; path: string };
+export type Project = { node: string; path: string; sshHostId?: string | null };
 export type SessionInfo = {
   id: string;
   node: string;
+  sshHostId?: string | null;
   cwd: string;
   worktreePath?: string | null;
   name: string;
@@ -20,7 +21,8 @@ export type SessionInfo = {
   closedReason?: string | null;
 };
 export type SavedStudio = { pins: Project[]; sessions: SessionInfo[] };
-export const projectKey = (p: Project) => JSON.stringify([p.node, p.path]);
+export const projectKey = (p: Project) =>
+  p.sshHostId ? JSON.stringify([p.node, p.sshHostId, p.path]) : JSON.stringify([p.node, p.path]);
 export const leaf = (path: string) => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
 export function inside(root: string, path: string) {
   const windows = /^[A-Za-z]:|^\\\\/.test(root);
@@ -87,7 +89,13 @@ const branchOrder = (a: Branch, b: Branch) =>
 function buildBranches(panes: Pane[], filter: Project | null): Branch[] {
   const nodes = new Map<string, Branch>();
   for (const p of panes) {
-    if (filter && (p.node !== filter.node || !inside(filter.path, p.cwd))) continue;
+    if (
+      filter &&
+      (p.node !== filter.node ||
+        (p.sshHostId ?? null) !== (filter.sshHostId ?? null) ||
+        !inside(filter.path, p.cwd))
+    )
+      continue;
     nodes.set(p.id, {
       pane: p,
       children: [],
@@ -193,10 +201,11 @@ export function projectGroups(
     let best: Project | null = null;
     for (const proj of known) {
       if (proj.node !== pane.node) continue;
+      if ((proj.sshHostId ?? null) !== (pane.sshHostId ?? null)) continue;
       if (!inside(proj.path, pane.cwd)) continue;
       if (!best || proj.path.length > best.path.length) best = proj;
     }
-    return best ?? { node: pane.node, path: pane.cwd };
+    return best ?? { node: pane.node, path: pane.cwd, sshHostId: pane.sshHostId ?? null };
   };
 
   const branches = buildBranches(panes, null);

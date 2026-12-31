@@ -281,6 +281,7 @@ mod tests {
                     cols: 40,
                     program: Some("/bin/sh".into()),
                     args: vec!["-c".into(), "printf live; exec /bin/cat".into()],
+                    ssh_host_id: None,
                 };
                 let Packet::Control(reply) = node.request(origin, frame(open)).await else {
                     panic!()

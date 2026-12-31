@@ -530,7 +530,7 @@ pub(super) async fn run(
         edits: RefCell::default(),
         terminals: RefCell::default(),
     });
-    let mut child = host.command(cfg).spawn()?;
+    let mut child = host.command(cfg)?.spawn()?;
     let input = child
         .stdin
         .take()

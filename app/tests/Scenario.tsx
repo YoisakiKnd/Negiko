@@ -18,6 +18,12 @@ const dial: Dial = async (url) => {
     commands = 0,
     launches = 0;
   const sizes = new Map<string, string>();
+  const foregroundJobs = new Map<string, string | null>();
+  const sshHosts = new Map<string, Record<string, unknown>>();
+  const sftpFiles = new Map<string, string>([
+    ['/srv/train/train.py', 'print("epoch 1")\n'],
+    ['/srv/train/AGENTS.md', 'Use FP16 on remote GPU.\n'],
+  ]);
   const agents = new Map(),
     recipes = new Map(),
     mcps = new Map();
@@ -80,8 +86,14 @@ const dial: Dial = async (url) => {
         const header = JSON.parse(Protocol.decodeBinary(data));
         if (header.kind !== 1 || header.session_id !== pty) throw Error('Invalid stdin');
         const body = data.subarray(header.payload_offset);
-        if (new TextDecoder().decode(body) === ':size')
+        const text = new TextDecoder().decode(body);
+        if (text === ':size')
           return send(Protocol.encodeBinary(2, pty, bytes('resized ' + sizes.get(pty))));
+        if (text.startsWith(':fg ')) {
+          const prog = text.slice(4).trim();
+          foregroundJobs.set(pty, prog === 'none' ? null : prog);
+          return send(Protocol.encodeBinary(2, pty, bytes('fg=' + prog)));
+        }
         send(Protocol.encodeBinary(2, pty, body.length === 1 && body[0] === 3 ? bytes('SIGINT') : body));
         return;
       }
@@ -126,10 +138,99 @@ const dial: Dial = async (url) => {
         p.op.startsWith('acp.') ||
         p.op.startsWith('pty.') ||
         p.op.startsWith('local.') ||
-        p.op.startsWith('subagent.')
+        p.op.startsWith('subagent.') ||
+        p.op.startsWith('ssh.') ||
+        p.op.startsWith('sftp.')
       ) {
         if (target !== 'n1') throw Error('Missing target node');
         switch (p.op) {
+          case 'pty.foreground_query':
+            return reply({
+              op: 'pty.foreground_state',
+              session_id: p.session_id,
+              foreground_program: foregroundJobs.get(p.session_id) ?? null,
+            });
+          case 'ssh.host_list':
+            return reply({
+              op: 'ssh.host_entries',
+              configured: [...sshHosts.values()],
+              discovered: [],
+            });
+          case 'ssh.host_upsert':
+            sshHosts.set(p.host.id, p.host);
+            return reply({
+              op: 'ssh.host_entries',
+              configured: [...sshHosts.values()],
+              discovered: [],
+            });
+          case 'ssh.host_remove':
+            sshHosts.delete(p.host_id);
+            return reply({
+              op: 'ssh.host_entries',
+              configured: [...sshHosts.values()],
+              discovered: [],
+            });
+          case 'sftp.list_dir': {
+            const base = (p.path || '/srv/train').replace(/\/+$/, '');
+            const entries = [...sftpFiles.keys()]
+              .filter((k) => k.startsWith(base + '/') && !k.slice(base.length + 1).includes('/'))
+              .map((k) => ({
+                name: k.slice(base.length + 1),
+                is_dir: false,
+                size_bytes: sftpFiles.get(k)!.length,
+              }));
+            return reply({ op: 'sftp.entries', path: base, entries });
+          }
+          case 'sftp.read_file': {
+            const content = sftpFiles.get(p.path);
+            if (content === undefined) throw Error('SFTP file not found: ' + p.path);
+            return reply({ op: 'local.fs_content', content, truncated: false });
+          }
+          case 'sftp.write_file':
+            sftpFiles.set(p.path, p.content);
+            return reply({ op: 'local.fs_saved', sha256: 'sftp-sha-' + p.content.length });
+          case 'sftp.mkdir':
+            return reply({ op: 'ack' });
+          case 'sftp.rename': {
+            const val = sftpFiles.get(p.from_path) ?? '';
+            sftpFiles.delete(p.from_path);
+            sftpFiles.set(p.to_path, val);
+            return reply({ op: 'ack' });
+          }
+          case 'sftp.remove':
+            sftpFiles.delete(p.path);
+            return reply({ op: 'ack' });
+          case 'sftp.diff': {
+            const prev = sftpFiles.get(p.path) ?? '';
+            return reply({
+              op: 'local.fs_diff_preview',
+              revision: 'sftp-rev-1',
+              path: p.path,
+              unified_diff: `--- a/${p.path}\n+++ b/${p.path}\n@@ -1 +1 @@\n-${prev.trim()}\n+${String(p.content).trim()}\n`,
+            });
+          }
+          case 'ssh.git_status':
+            return reply({
+              op: 'local.git_state',
+              branch: 'gpu-main',
+              changes: [{ path: 'train.py', index_status: ' ', worktree_status: 'M' }],
+              worktrees: [],
+            });
+          case 'ssh.git_diff':
+            return reply({
+              op: 'local.git_diff_preview',
+              path: p.path ?? 'train.py',
+              unified_diff: `--- a/train.py (remote ${p.ssh_host_id})\n+++ b/train.py\n@@ -1 +1 @@\n-print("epoch 1")\n+print("epoch 2")\n`,
+              truncated: false,
+            });
+          case 'ssh.exec':
+            return reply({
+              op: 'local.exec_output',
+              exit_code: 0,
+              stdout: `ssh:${p.ssh_host_id}:${p.command}\n`,
+              stderr: '',
+              timed_out: false,
+            });
           case 'local.config_get':
           case 'local.agent_upsert':
           case 'local.agent_remove':
@@ -363,11 +464,12 @@ const dial: Dial = async (url) => {
             }
             if (
               p.agent !== 'codex' ||
-              !(
-                ['/work', '/work/main', '/work/cli', '/work/projects/app-a', '/work/main/src'].includes(
-                  p.cwd,
-                ) || p.cwd.startsWith('/work/.negiko/worktrees/')
-              )
+              (!p.ssh_host_id &&
+                !(
+                  ['/work', '/work/main', '/work/cli', '/work/projects/app-a', '/work/main/src'].includes(
+                    p.cwd,
+                  ) || p.cwd.startsWith('/work/.negiko/worktrees/')
+                ))
             )
               throw Error('Wrong agent');
             actorCwd = p.cwd;
@@ -691,6 +793,23 @@ const dial: Dial = async (url) => {
         }
         const resultsText = last.blocks.map((b: { content?: string }) => b.content ?? '').join(' | ');
         event({ kind: 'text_delta', text: 'Web+MCP ok: ' + resultsText });
+        return event({ kind: 'turn_completed', stop_reason: 'end_turn' });
+      }
+      if (instruction === 'remote sftp edit') {
+        if (last.role !== 'tool') {
+          if (!p.system_prompt?.includes('Use FP16 on remote GPU.'))
+            throw Error('Missing remote AGENTS.md rules via SFTP');
+          event({ kind: 'tool_call_started', call_id: 'sftp-w1', name: 'write_file' });
+          event({
+            kind: 'tool_call_args_delta',
+            call_id: 'sftp-w1',
+            args_chunk: JSON.stringify({ path: 'train.py', content: 'print("gpu updated")\n' }),
+          });
+          return event({ kind: 'turn_completed', stop_reason: 'tool_calls' });
+        }
+        if (sftpFiles.get('/srv/train/train.py') !== 'print("gpu updated")\n')
+          throw Error('Remote SFTP write did not land');
+        event({ kind: 'text_delta', text: 'Saved remote train.py' });
         return event({ kind: 'turn_completed', stop_reason: 'end_turn' });
       }
       if (last.blocks[0].text === 'write now') {

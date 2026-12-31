@@ -156,6 +156,7 @@ async fn acp_subprocess_diff_dual_approval_and_session_grants() {
             resume_session: None,
             agent: "probe".into(),
             cwd: root(&dir),
+            ssh_host_id: None,
         },
     )
     .await;
@@ -310,6 +311,7 @@ async fn acp_subprocess_diff_dual_approval_and_session_grants() {
             resume_session: None,
             agent: "probe".into(),
             cwd: root(&dir),
+            ssh_host_id: None,
         },
     )
     .await
@@ -430,6 +432,7 @@ fn shell(dir: &TempDir) -> Op {
         args: vec![],
         rows: 10,
         cols: 60,
+        ssh_host_id: None,
     }
 }
 #[cfg(unix)]
@@ -575,6 +578,7 @@ async fn sandbox_git_and_local_only() {
                 args: vec![],
                 rows: 20,
                 cols: 80,
+                ssh_host_id: None,
             },
         ] {
             assert!(matches!(execute(&mut ws, payload).await, Op::Error { .. }));
@@ -848,6 +852,7 @@ async fn acp_095_terminal_modes_config_commands_plan_and_load_session() {
             agent: "acp-full".into(),
             cwd: root(&dir),
             resume_session: None,
+            ssh_host_id: None,
         },
     )
     .await
@@ -1036,6 +1041,7 @@ async fn acp_095_terminal_modes_config_commands_plan_and_load_session() {
             agent: "acp-full".into(),
             cwd: root(&dir),
             resume_session: Some("acp-sess-1".into()),
+            ssh_host_id: None,
         },
     )
     .await
@@ -1126,6 +1132,7 @@ async fn pi_rpc_host_streaming_controls_diffs_ui_compact_cancel_and_resume() {
             agent: "pi-mock".into(),
             cwd: root(&dir),
             resume_session: None,
+            ssh_host_id: None,
         },
     )
     .await
@@ -1424,6 +1431,7 @@ async fn pi_rpc_host_streaming_controls_diffs_ui_compact_cancel_and_resume() {
             agent: "pi-mock".into(),
             cwd: root(&dir),
             resume_session: Some(saved_session_file.clone()),
+            ssh_host_id: None,
         },
     )
     .await
@@ -1492,6 +1500,7 @@ async fn local_studio_session_transcript_crud_and_summary_isolation() {
     let record = StudioSessionRecord {
         id: "studio-sess-1".into(),
         node_id: "local".into(),
+        ssh_host_id: None,
         cwd: root(&dir),
         worktree_path: None,
         agent_or_program: "pi".into(),
@@ -2400,6 +2409,7 @@ async fn mcp_stdio_http_persistence_and_acp_forwarding() {
             agent: "acp-mcp".into(),
             cwd: root(&dir),
             resume_session: None,
+            ssh_host_id: None,
         },
     )
     .await

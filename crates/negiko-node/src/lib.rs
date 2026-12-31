@@ -5,6 +5,8 @@ pub mod config;
 pub mod hub_connector;
 pub mod local_ops;
 pub mod pty_manager;
+pub mod sftp;
+pub mod ssh;
 
 mod acp_terminal;
 mod cli_host;
@@ -14,6 +16,7 @@ mod mcp;
 mod orchestrator;
 mod pi_host;
 mod pi_tools;
+mod pty_foreground;
 mod sandbox;
 mod studio;
 mod transport;
@@ -25,7 +28,7 @@ use local_ops::{DenyUnlisted, LocalConfirmation, canonical_dir};
 use negiko_llm::{LlmClient, LlmRequest, WebClient};
 use negiko_protocol::{
     BinaryFrame, CanonicalThread, ControlFrame, ControlOp as Op, FrameKind, NodeSummary,
-    ProviderProfile, ProviderScope, PublicProviderInfo, SecurityMode, UnifiedEvent,
+    ProviderProfile, ProviderScope, PublicProviderInfo, SecurityMode, SshHostProfile, UnifiedEvent,
 };
 use pty_manager::PtyManager;
 use std::{
@@ -126,6 +129,7 @@ struct Core {
     catalog_changed: watch::Sender<()>,
     policy: watch::Sender<Policy>,
     providers: Mutex<Vec<ProviderProfile>>,
+    ssh_hosts: Mutex<Vec<SshHostProfile>>,
     confirm: Arc<dyn LocalConfirmation>,
     bus: Bus,
     ptys: PtyManager,
@@ -184,6 +188,7 @@ impl NodeHandle {
                 mcp_servers: std::mem::take(&mut config.mcp_servers),
             }),
             providers: Mutex::new(std::mem::take(&mut config.providers)),
+            ssh_hosts: Mutex::new(std::mem::take(&mut config.ssh_hosts)),
             config,
             confirm,
             ptys: PtyManager::new(bus.clone()),
@@ -345,6 +350,40 @@ impl NodeHandle {
         );
         Ok(())
     }
+    fn resolve_ssh_host(&self, ssh_host_id: &str) -> Result<SshHostProfile> {
+        if let Some(found) = self
+            .0
+            .ssh_hosts
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|h| h.id == ssh_host_id)
+            .cloned()
+        {
+            return Ok(found);
+        }
+        ssh::discover_ssh_config_hosts()
+            .into_iter()
+            .find(|h| h.id == ssh_host_id || h.host == ssh_host_id)
+            .with_context(|| format!("unknown SSH host: {ssh_host_id}"))
+    }
+    fn ssh_host_entries(&self) -> Op {
+        let configured = self.0.ssh_hosts.lock().unwrap().clone();
+        let configured_ids: std::collections::HashSet<&str> = configured
+            .iter()
+            .flat_map(|h| [h.id.as_str(), h.host.as_str()])
+            .collect();
+        let discovered = ssh::discover_ssh_config_hosts()
+            .into_iter()
+            .filter(|h| {
+                !configured_ids.contains(h.id.as_str()) && !configured_ids.contains(h.host.as_str())
+            })
+            .collect();
+        Op::SshHostEntries {
+            configured,
+            discovered,
+        }
+    }
     pub async fn input(&self, origin: Origin, bytes: &[u8]) -> Result<()> {
         self.authorize(origin)?;
         let frame = BinaryFrame::decode(bytes)?;
@@ -379,19 +418,46 @@ impl NodeHandle {
                 args,
                 rows,
                 cols,
+                ssh_host_id,
             } => {
-                let cwd = self.cwd(&cwd)?;
-                if origin == Origin::Hub {
-                    self.confirm_program(program.as_deref().unwrap_or("default shell"), &cwd)
+                if let Some(ssh_id) = ssh_host_id {
+                    let profile = self.resolve_ssh_host(&ssh_id)?;
+                    if origin == Origin::Hub {
+                        self.confirm_program(
+                            &format!("ssh terminal {}", profile.host),
+                            std::path::Path::new(&cwd),
+                        )
                         .await?;
-                    self.authorize(origin)?;
+                        self.authorize(origin)?;
+                    }
+                    let (ssh_prog, ssh_args) = ssh::interactive_terminal_args(&profile, &cwd)?;
+                    let session_id = core
+                        .ptys
+                        .scoped(origin)
+                        .open(
+                            None,
+                            Some(ssh_prog),
+                            ssh_args,
+                            (rows, cols),
+                            id.into(),
+                            None,
+                        )
+                        .await?;
+                    Op::PtyOpened { session_id }
+                } else {
+                    let cwd = self.cwd(&cwd)?;
+                    if origin == Origin::Hub {
+                        self.confirm_program(program.as_deref().unwrap_or("default shell"), &cwd)
+                            .await?;
+                        self.authorize(origin)?;
+                    }
+                    let session_id = core
+                        .ptys
+                        .scoped(origin)
+                        .open(Some(cwd), program, args, (rows, cols), id.into(), None)
+                        .await?;
+                    Op::PtyOpened { session_id }
                 }
-                let session_id = core
-                    .ptys
-                    .scoped(origin)
-                    .open(cwd, program, args, (rows, cols), id.into(), None)
-                    .await?;
-                Op::PtyOpened { session_id }
             }
             Op::PtyResize {
                 session_id,
@@ -408,10 +474,190 @@ impl NodeHandle {
             Op::PtySnapshotRequest { session_id } => {
                 return Ok(core.ptys.snapshot(session_id, origin, None)?.0);
             }
+            Op::PtyForegroundQuery { session_id } => {
+                let ptys = core.ptys.clone();
+                let foreground_program =
+                    tokio::task::spawn_blocking(move || ptys.foreground(session_id)).await??;
+                Op::PtyForegroundState {
+                    session_id,
+                    foreground_program,
+                }
+            }
+            Op::SshHostList => self.ssh_host_entries(),
+            Op::SshHostUpsert { host } => {
+                ensure!(
+                    origin == Origin::Local || host.sftp_command_override.is_none(),
+                    "sftp_command_override is local only"
+                );
+                ssh::validate_profile(&host)?;
+                if origin == Origin::Hub {
+                    self.confirm_program(
+                        &format!("save SSH host {} ({})", host.label, host.host),
+                        std::path::Path::new(&host.host),
+                    )
+                    .await?;
+                    self.authorize(origin)?;
+                }
+                let mut list = core.ssh_hosts.lock().unwrap();
+                let mut next = list.clone();
+                if let Some(existing) = next.iter_mut().find(|h| h.id == host.id) {
+                    *existing = host;
+                } else {
+                    next.push(host);
+                }
+                if let Some(paths) = &core.config.paths {
+                    paths.save_ssh_hosts(&next)?;
+                }
+                *list = next;
+                drop(list);
+                self.ssh_host_entries()
+            }
+            Op::SshHostRemove { host_id } => {
+                if origin == Origin::Hub {
+                    self.confirm_program(
+                        &format!("remove SSH host {host_id}"),
+                        std::path::Path::new(&host_id),
+                    )
+                    .await?;
+                    self.authorize(origin)?;
+                }
+                let mut list = core.ssh_hosts.lock().unwrap();
+                let mut next = list.clone();
+                let before = next.len();
+                next.retain(|h| h.id != host_id);
+                ensure!(next.len() != before, "unknown SSH host");
+                if let Some(paths) = &core.config.paths {
+                    paths.save_ssh_hosts(&next)?;
+                }
+                *list = next;
+                drop(list);
+                self.ssh_host_entries()
+            }
+            Op::SftpListDir { ssh_host_id, path } => {
+                let profile = self.resolve_ssh_host(&ssh_host_id)?;
+                let (resolved, entries) = sftp::list_dir(profile, path).await?;
+                Op::SftpEntries {
+                    path: resolved,
+                    entries,
+                }
+            }
+            Op::SftpReadFile {
+                ssh_host_id,
+                path,
+                max_bytes,
+            } => {
+                let profile = self.resolve_ssh_host(&ssh_host_id)?;
+                let (content, truncated) = sftp::read_file(profile, path, max_bytes).await?;
+                Op::LocalFsContent { content, truncated }
+            }
+            Op::SftpWriteFile {
+                ssh_host_id,
+                path,
+                content,
+            } => {
+                let profile = self.resolve_ssh_host(&ssh_host_id)?;
+                if origin == Origin::Hub {
+                    self.confirm_program(
+                        &format!("sftp write {}:{}", profile.host, path),
+                        std::path::Path::new(&path),
+                    )
+                    .await?;
+                    self.authorize(origin)?;
+                }
+                let sha256 = sftp::write_file_atomic(profile, path, content).await?;
+                Op::LocalFsSaved { sha256 }
+            }
+            Op::SftpMkdir { ssh_host_id, path } => {
+                let profile = self.resolve_ssh_host(&ssh_host_id)?;
+                if origin == Origin::Hub {
+                    self.confirm_program(
+                        &format!("sftp mkdir {}:{}", profile.host, path),
+                        std::path::Path::new(&path),
+                    )
+                    .await?;
+                    self.authorize(origin)?;
+                }
+                sftp::mkdir(profile, path).await?;
+                Op::Ack
+            }
+            Op::SftpRename {
+                ssh_host_id,
+                from_path,
+                to_path,
+            } => {
+                let profile = self.resolve_ssh_host(&ssh_host_id)?;
+                if origin == Origin::Hub {
+                    self.confirm_program(
+                        &format!("sftp rename {}:{} -> {}", profile.host, from_path, to_path),
+                        std::path::Path::new(&to_path),
+                    )
+                    .await?;
+                    self.authorize(origin)?;
+                }
+                sftp::rename(profile, from_path, to_path).await?;
+                Op::Ack
+            }
+            Op::SftpRemove { ssh_host_id, path } => {
+                let profile = self.resolve_ssh_host(&ssh_host_id)?;
+                if origin == Origin::Hub {
+                    self.confirm_program(
+                        &format!("sftp remove {}:{}", profile.host, path),
+                        std::path::Path::new(&path),
+                    )
+                    .await?;
+                    self.authorize(origin)?;
+                }
+                sftp::remove(profile, path).await?;
+                Op::Ack
+            }
+            Op::SftpDiff {
+                ssh_host_id,
+                path,
+                content,
+            } => {
+                let profile = self.resolve_ssh_host(&ssh_host_id)?;
+                let (revision, unified_diff) =
+                    sftp::diff_preview(profile, path.clone(), content).await?;
+                Op::LocalFsDiffPreview {
+                    path,
+                    unified_diff,
+                    revision,
+                }
+            }
+            Op::SshGitStatus { ssh_host_id, cwd } => {
+                let profile = self.resolve_ssh_host(&ssh_host_id)?;
+                ssh::ssh_git_status(&profile, &cwd).await?
+            }
+            Op::SshGitDiff {
+                ssh_host_id,
+                cwd,
+                path,
+            } => {
+                let profile = self.resolve_ssh_host(&ssh_host_id)?;
+                ssh::ssh_git_diff(&profile, &cwd, path.as_deref()).await?
+            }
+            Op::SshExec {
+                ssh_host_id,
+                cwd,
+                command,
+                timeout_ms,
+            } => {
+                let profile = self.resolve_ssh_host(&ssh_host_id)?;
+                if origin == Origin::Hub {
+                    self.confirm_program(
+                        &format!("ssh exec {}: {}", profile.host, command),
+                        std::path::Path::new(&cwd),
+                    )
+                    .await?;
+                    self.authorize(origin)?;
+                }
+                ssh::ssh_exec(&profile, &cwd, &command, timeout_ms).await?
+            }
             Op::AcpSpawn {
                 agent,
                 cwd,
                 resume_session,
+                ssh_host_id,
             } => {
                 let (config, mcp_servers) = {
                     let defs = core.definitions.lock().unwrap();
@@ -422,11 +668,27 @@ impl NodeHandle {
                         .clone();
                     (config, defs.mcp_servers.clone())
                 };
+                let (launch_cwd, ssh_host, remote_cwd) = if let Some(ssh_id) = ssh_host_id {
+                    let profile = self.resolve_ssh_host(&ssh_id)?;
+                    if origin == Origin::Hub {
+                        self.confirm_program(
+                            &format!("ssh harness {} on {}", agent, profile.host),
+                            std::path::Path::new(&cwd),
+                        )
+                        .await?;
+                        self.authorize(origin)?;
+                    }
+                    (std::path::PathBuf::from(&cwd), Some(profile), Some(cwd))
+                } else {
+                    (self.cwd(&cwd)?, None, None)
+                };
                 core.acp
                     .spawn(
                         Launch {
                             agent,
-                            cwd: self.cwd(&cwd)?,
+                            cwd: launch_cwd,
+                            ssh_host,
+                            remote_cwd,
                             bus: core.bus.scoped(origin),
                             origin,
                             policy: core.policy.subscribe(),

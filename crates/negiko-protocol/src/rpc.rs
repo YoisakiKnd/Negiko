@@ -2,7 +2,8 @@
 //! by session UUID. Security policy announcements originate at the node only.
 use crate::{
     AgentDriver, CanonicalMessage, ContentBlock, McpServerDefinition, McpToolSpec, PromptDelivery,
-    StudioSessionRecord, SubagentReport, UnifiedEvent, WebSearchResult, WorktreeInfo,
+    SshHostProfile, StudioSessionRecord, SubagentReport, UnifiedEvent, WebSearchResult,
+    WorktreeInfo,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -136,6 +137,8 @@ pub enum ControlOp {
         cwd: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         resume_session: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ssh_host_id: Option<String>,
     },
     #[serde(rename = "acp.spawned")]
     AcpSpawned {
@@ -199,6 +202,8 @@ pub enum ControlOp {
         args: Vec<String>,
         rows: u16,
         cols: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ssh_host_id: Option<String>,
     },
     #[serde(rename = "pty.opened")]
     PtyOpened { session_id: Uuid },
@@ -217,6 +222,76 @@ pub enum ControlOp {
     },
     #[serde(rename = "pty.snapshot_request")]
     PtySnapshotRequest { session_id: Uuid },
+    #[serde(rename = "pty.foreground_query")]
+    PtyForegroundQuery { session_id: Uuid },
+    #[serde(rename = "pty.foreground_state")]
+    PtyForegroundState {
+        session_id: Uuid,
+        foreground_program: Option<String>,
+    },
+
+    #[serde(rename = "ssh.host_list")]
+    SshHostList,
+    #[serde(rename = "ssh.host_entries")]
+    SshHostEntries {
+        configured: Vec<SshHostProfile>,
+        discovered: Vec<SshHostProfile>,
+    },
+    #[serde(rename = "ssh.host_upsert")]
+    SshHostUpsert { host: SshHostProfile },
+    #[serde(rename = "ssh.host_remove")]
+    SshHostRemove { host_id: String },
+
+    #[serde(rename = "sftp.list_dir")]
+    SftpListDir { ssh_host_id: String, path: String },
+    #[serde(rename = "sftp.entries")]
+    SftpEntries { path: String, entries: Vec<FsEntry> },
+    #[serde(rename = "sftp.read_file")]
+    SftpReadFile {
+        ssh_host_id: String,
+        path: String,
+        #[serde(default)]
+        max_bytes: Option<u64>,
+    },
+    #[serde(rename = "sftp.write_file")]
+    SftpWriteFile {
+        ssh_host_id: String,
+        path: String,
+        content: String,
+    },
+    #[serde(rename = "sftp.mkdir")]
+    SftpMkdir { ssh_host_id: String, path: String },
+    #[serde(rename = "sftp.rename")]
+    SftpRename {
+        ssh_host_id: String,
+        from_path: String,
+        to_path: String,
+    },
+    #[serde(rename = "sftp.remove")]
+    SftpRemove { ssh_host_id: String, path: String },
+    #[serde(rename = "sftp.diff")]
+    SftpDiff {
+        ssh_host_id: String,
+        path: String,
+        content: String,
+    },
+    #[serde(rename = "ssh.git_status")]
+    SshGitStatus { ssh_host_id: String, cwd: String },
+    #[serde(rename = "ssh.git_diff")]
+    SshGitDiff {
+        ssh_host_id: String,
+        cwd: String,
+        #[serde(default)]
+        path: Option<String>,
+    },
+    #[serde(rename = "ssh.exec")]
+    SshExec {
+        ssh_host_id: String,
+        cwd: String,
+        command: String,
+        #[serde(default)]
+        timeout_ms: Option<u64>,
+    },
 
     #[serde(rename = "local.studio_sessions_list")]
     LocalStudioSessionsList,

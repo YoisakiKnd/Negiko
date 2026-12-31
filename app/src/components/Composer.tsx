@@ -37,14 +37,30 @@ export function Browser(props: BrowserProps) {
     query = signal(''),
     preview = signal('');
   const workspace = session?.pane.cwd ?? bot!.spec().workspace_dir;
+  const sshHostId = session?.pane.sshHostId ?? bot?.spec().ssh_host_id ?? null;
   const absolute = (path: string) =>
     path ? joinPath(workspace, path.replaceAll('/', workspace.includes('\\') ? '\\' : '/')) : workspace;
   const open = (path: string) =>
     w.run(async () => {
-      const r = session
-        ? await session.studio.request(session.pane.node, { op: 'local.fs_tree', path: absolute(path) })
-        : await bot!.request({ op: 'local.workspace_tree', workspace, path: path || '.' });
-      if (r.op === 'local.fs_entries') {
+      const r = sshHostId
+        ? session
+          ? await session.studio.request(session.pane.node, {
+              op: 'sftp.list_dir',
+              ssh_host_id: sshHostId,
+              path: absolute(path),
+            })
+          : await bot!.request({
+              op: 'sftp.list_dir',
+              ssh_host_id: sshHostId,
+              path: absolute(path),
+            })
+        : session
+          ? await session.studio.request(session.pane.node, {
+              op: 'local.fs_tree',
+              path: absolute(path),
+            })
+          : await bot!.request({ op: 'local.workspace_tree', workspace, path: path || '.' });
+      if (r.op === 'sftp.entries' || r.op === 'local.fs_entries') {
         dir.set(path);
         query.set('');
         entries.set(r.entries);
@@ -56,13 +72,27 @@ export function Browser(props: BrowserProps) {
     const path = (dir() ? dir() + '/' : '') + e.name;
     if (e.is_dir) return open(path);
     void w.run(async () => {
-      const r = session
-        ? await session.studio.request(session.pane.node, {
-            op: 'local.fs_read',
-            path: absolute(path),
-            max_bytes: 65536,
-          })
-        : await bot!.request({ op: 'local.workspace_read', workspace, path });
+      const r = sshHostId
+        ? session
+          ? await session.studio.request(session.pane.node, {
+              op: 'sftp.read_file',
+              ssh_host_id: sshHostId,
+              path: absolute(path),
+              max_bytes: 65536,
+            })
+          : await bot!.request({
+              op: 'sftp.read_file',
+              ssh_host_id: sshHostId,
+              path: absolute(path),
+              max_bytes: 65536,
+            })
+        : session
+          ? await session.studio.request(session.pane.node, {
+              op: 'local.fs_read',
+              path: absolute(path),
+              max_bytes: 65536,
+            })
+          : await bot!.request({ op: 'local.workspace_read', workspace, path });
       if (r.op !== 'local.fs_content') return;
       const text = r.content + (r.truncated ? '\n[truncated]' : '');
       if (mention) {
@@ -87,29 +117,45 @@ export function Browser(props: BrowserProps) {
             icon="gitBranch"
             on={() =>
               w.run(async () => {
-                const r = await bot!.request({ op: 'local.workspace_git', workspace });
-                if (r.op === 'local.exec_output') preview.set(r.stdout + r.stderr);
+                if (sshHostId) {
+                  const r = await bot!.request({
+                    op: 'ssh.git_status',
+                    ssh_host_id: sshHostId,
+                    cwd: workspace,
+                  });
+                  if (r.op === 'local.git_state')
+                    preview.set(
+                      (r.branch ?? 'HEAD') +
+                        '\n' +
+                        r.changes.map((c) => `${c.index_status}${c.worktree_status} ${c.path}`).join('\n'),
+                    );
+                } else {
+                  const r = await bot!.request({ op: 'local.workspace_git', workspace });
+                  if (r.op === 'local.exec_output') preview.set(r.stdout + r.stderr);
+                }
               })
             }
           />
-          <Each of={['Cursor', 'VS Code', 'Zed', 'Finder']}>
-            {(editor) => (
-              <Action
-                size="xs"
-                variant="subtle"
-                text={editor()}
-                on={() =>
-                  w.run(async () => {
-                    await bot!.request({
-                      op: 'local.open_app',
-                      app: editor().toLowerCase().replace(' ', ''),
-                      target: workspace,
-                    });
-                  })
-                }
-              />
-            )}
-          </Each>
+          <If when={!sshHostId}>
+            <Each of={['Cursor', 'VS Code', 'Zed', 'Finder']}>
+              {(editor) => (
+                <Action
+                  size="xs"
+                  variant="subtle"
+                  text={editor()}
+                  on={() =>
+                    w.run(async () => {
+                      await bot!.request({
+                        op: 'local.open_app',
+                        app: editor().toLowerCase().replace(' ', ''),
+                        target: workspace,
+                      });
+                    })
+                  }
+                />
+              )}
+            </Each>
+          </If>
         </View>
       </If>
       <Input

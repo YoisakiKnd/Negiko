@@ -828,15 +828,16 @@ fn map_stop_reason(reason: Option<&str>) -> String {
 
 pub(super) async fn run(
     host: Rc<Host>,
-    cfg: AgentConfig,
+    mut cfg: AgentConfig,
     mut actions: mpsc::Receiver<Action>,
 ) -> Result<()> {
-    let mut cmd = host.command(cfg);
-    cmd.stderr(Stdio::piped());
     if let Some(resume) = &host.resume {
         let valid = validate_resume(resume)?;
-        cmd.arg("--session").arg(valid);
+        cfg.args.push("--session".into());
+        cfg.args.push(valid.to_owned());
     }
+    let mut cmd = host.command(cfg)?;
+    cmd.stderr(Stdio::piped());
     let mut child = cmd.spawn().context("failed to spawn pi agent")?;
     let mut stdin = child.stdin.take().context("missing pi stdin")?;
     let stdout = child.stdout.take().context("missing pi stdout")?;

@@ -172,6 +172,7 @@ async fn pairing_reverse_bridge_reconnect_heartbeat_and_remote_operations() {
                 args: vec![],
                 rows: 12,
                 cols: 80,
+                ssh_host_id: None,
             }))
             .await
             .unwrap();

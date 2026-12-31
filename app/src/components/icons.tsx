@@ -72,6 +72,12 @@ const paths = {
   play: 'M6 4l14 8-14 8V4Z',
   atSign:
     'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8ZM16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8',
+  server:
+    'M4 5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5ZM4 15a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-4ZM8 7h.01M8 17h.01',
+  folderPlus:
+    'M3 7a2 2 0 0 1 2-2h4.2l2 2.4H19a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7ZM12 11v6M9 14h6',
+  command:
+    'M7 4a3 3 0 1 0 3 3v10a3 3 0 1 0-3-3h10a3 3 0 1 0-3 3V7a3 3 0 1 0 3 3H7',
 };
 
 export type Glyph = keyof typeof paths;

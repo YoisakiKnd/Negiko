@@ -241,7 +241,7 @@ impl NodeHandle {
                 .ptys
                 .scoped(origin)
                 .open(
-                    cwd,
+                    Some(cwd),
                     Some(r.command.clone()),
                     r.args.clone(),
                     (24, 80),

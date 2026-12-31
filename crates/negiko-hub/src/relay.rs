@@ -224,11 +224,25 @@ impl Relay {
             | AcpCancel { session_id } => Some((session_id, Kind::Acp)),
             PtyResize { session_id, .. }
             | PtyClose { session_id }
-            | PtySnapshotRequest { session_id } => Some((session_id, Kind::Pty)),
+            | PtySnapshotRequest { session_id }
+            | PtyForegroundQuery { session_id } => Some((session_id, Kind::Pty)),
             NodePing { .. }
             | AcpSpawn { .. }
             | SubagentSpawn { .. }
             | PtyOpen { .. }
+            | SshHostList
+            | SshHostUpsert { .. }
+            | SshHostRemove { .. }
+            | SftpListDir { .. }
+            | SftpReadFile { .. }
+            | SftpWriteFile { .. }
+            | SftpMkdir { .. }
+            | SftpRename { .. }
+            | SftpRemove { .. }
+            | SftpDiff { .. }
+            | SshGitStatus { .. }
+            | SshGitDiff { .. }
+            | SshExec { .. }
             | LocalConfigGet
             | LocalAgentUpsert { .. }
             | LocalAgentRemove { .. }
@@ -377,6 +391,9 @@ impl Relay {
             Ack
             | Error { .. }
             | NodePong { .. }
+            | PtyForegroundState { .. }
+            | SshHostEntries { .. }
+            | SftpEntries { .. }
             | LocalConfigState { .. }
             | LocalMcpTools { .. }
             | LocalMcpToolResult { .. }

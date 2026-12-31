@@ -50,6 +50,22 @@ export type Draft = Detail & { reason: string; text: string; since?: number; mod
 export class Workspace {
   readonly view = signal<'Bot' | 'Studio'>('Bot');
   readonly settings = signal<'Providers' | 'Account' | 'Nodes' | null>(null);
+  readonly commandPalette = signal(false);
+  readonly sidebarVisible = signal(true);
+  readonly studioInspector = signal(true);
+  readonly studioInspectorTouched = signal(false);
+  readonly commandAction = signal<{
+    kind: 'new-acp' | 'new-pty' | 'new-pin' | 'new-ssh' | 'new-bot' | 'switch-model';
+    nonce: number;
+  } | null>(null);
+  private commandSeq = 0;
+  dispatchCommand(kind: 'new-acp' | 'new-pty' | 'new-pin' | 'new-ssh' | 'new-bot' | 'switch-model') {
+    this.commandAction.set({ kind, nonce: ++this.commandSeq });
+  }
+  toggleInspector() {
+    this.studioInspectorTouched.set(true);
+    this.studioInspector.set(!this.studioInspector());
+  }
   openSettings() {
     this.settings.set(this.mode() === 'Local' || this.account() ? 'Providers' : 'Account');
   }
@@ -328,6 +344,8 @@ export class Workspace {
   }
   async saveBot(spec: BotSpec, existing?: Resident, auto = false) {
     const node = this.link.nodes().find((n) => n.online && n.node_id === spec.node_id);
+    const sshHostId = spec.ssh_host_id?.trim() || null;
+    spec = { ...spec, ssh_host_id: sshHostId };
     if (
       !auto &&
       spec.workspace_dir &&
@@ -335,6 +353,7 @@ export class Workspace {
         (b) =>
           b !== existing &&
           b.spec().node_id === spec.node_id &&
+          (b.spec().ssh_host_id ?? null) === sshHostId &&
           overlaps(b.spec().workspace_dir, spec.workspace_dir),
       )
     )
@@ -348,7 +367,17 @@ export class Workspace {
       !this.choices.some((c) => c.model === spec.model && c.provider.provider_id === spec.provider_id)
     )
       throw Error('Choose a model from Providers');
-    if (auto) {
+    if (sshHostId) {
+      if (!spec.workspace_dir) throw Error('Choose a remote workspace directory');
+      const r = await this.studio.request(spec.node_id, {
+        op: 'sftp.list_dir',
+        ssh_host_id: sshHostId,
+        path: spec.workspace_dir,
+      });
+      if (r.op === 'sftp.entries' && r.path) {
+        spec = { ...spec, workspace_dir: r.path };
+      }
+    } else if (auto) {
       if (spec.node_id !== 'local' || !this.host) throw Error('Select a remote workspace');
       const old = this.host.url;
       spec = { ...spec, workspace_dir: this.host.ensureBotWorkspace(spec.id) };
@@ -395,6 +424,7 @@ export class Workspace {
       if (
         prior.backend !== spec.backend ||
         prior.node_id !== spec.node_id ||
+        (prior.ssh_host_id ?? null) !== (spec.ssh_host_id ?? null) ||
         prior.workspace_dir !== spec.workspace_dir ||
         prior.agent !== spec.agent
       )
@@ -440,9 +470,21 @@ export class Workspace {
     }
     for (const b of this.bots()) b.receive(mode, frame);
   }
-  handoff(nodeId: string, agent: string, cwd: string, note: string, through: number) {
+  handoff(
+    nodeId: string,
+    agent: string,
+    cwd: string,
+    note: string,
+    through: number,
+    sshHostId?: string | null,
+  ) {
     const node = this.nodes.find((n) => n.node_id === nodeId);
-    if (!node || !node.agents.includes(agent) || !node.allowed_roots.some((r) => inside(r, cwd)))
+    if (
+      !node ||
+      !node.agents.includes(agent) ||
+      (!sshHostId && !node.allowed_roots.some((r) => inside(r, cwd))) ||
+      (sshHostId && !cwd.trim())
+    )
       throw Error('Choose an online node, allowed workspace and agent');
     const thread = this.selected()!.thread();
     const brief = Native.Protocol.buildDispatchBrief(
@@ -451,6 +493,8 @@ export class Workspace {
     );
 
     this.view.set('Studio');
-    void this.studio.launch('acp', nodeId, cwd, agent, brief).catch(this.studio.fail);
+    void this.studio
+      .launch('acp', nodeId, cwd, agent, brief, undefined, undefined, sshHostId ?? null)
+      .catch(this.studio.fail);
   }
 }

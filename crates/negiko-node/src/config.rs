@@ -1,5 +1,7 @@
 use anyhow::{Context, Result, ensure};
-use negiko_protocol::{AgentDriver, McpServerDefinition, ProviderProfile, SecurityMode};
+use negiko_protocol::{
+    AgentDriver, McpServerDefinition, ProviderProfile, SecurityMode, SshHostProfile,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -53,6 +55,7 @@ pub struct NodeConfig {
     pub acp_agents: BTreeMap<String, AgentConfig>,
     pub recipes: Vec<Recipe>,
     pub mcp_servers: Vec<McpServerDefinition>,
+    pub ssh_hosts: Vec<SshHostProfile>,
     #[serde(skip)]
     pub providers: Vec<ProviderProfile>,
     /// Set only by ConfigPaths::load. Programmatic configs are memory-only.
@@ -71,6 +74,7 @@ impl Default for NodeConfig {
             acp_agents: presets(),
             recipes: vec![],
             mcp_servers: vec![],
+            ssh_hosts: vec![],
             providers: vec![],
             paths: None,
         }
@@ -193,6 +197,11 @@ impl NodeConfig {
                 !server.id.is_empty() && mcp_ids.insert(&server.id),
                 "empty or duplicate MCP server ID"
             );
+        }
+        let mut ssh_ids = HashSet::new();
+        for host in &cfg.ssh_hosts {
+            crate::ssh::validate_profile(host)?;
+            ensure!(ssh_ids.insert(&host.id), "duplicate SSH host ID");
         }
         Ok(cfg)
     }
@@ -320,6 +329,26 @@ enabled = true
                 doc.remove("mcp_servers");
             }
             doc["managed_agents"] = toml_edit::value(true);
+        })
+    }
+    pub(crate) fn save_ssh_hosts(&self, hosts: &[SshHostProfile]) -> Result<()> {
+        #[derive(Serialize)]
+        struct Wrapper<'a> {
+            #[serde(skip_serializing_if = "slice_is_empty")]
+            ssh_hosts: &'a [SshHostProfile],
+        }
+        fn slice_is_empty(items: &&[SshHostProfile]) -> bool {
+            items.is_empty()
+        }
+        let mut rendered = toml::to_string(&Wrapper { ssh_hosts: hosts })?
+            .parse::<toml_edit::DocumentMut>()
+            .map_err(|_| anyhow::anyhow!("invalid ssh_hosts"))?;
+        self.edit_node(|doc| {
+            if rendered.contains_key("ssh_hosts") {
+                doc["ssh_hosts"] = std::mem::take(&mut rendered["ssh_hosts"]);
+            } else {
+                doc.remove("ssh_hosts");
+            }
         })
     }
     pub fn save_credentials(&self, creds: &Credentials) -> Result<()> {

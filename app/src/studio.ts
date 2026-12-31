@@ -22,6 +22,7 @@ import {
   type FileEntry,
   type SavedPermission,
   type SavedStudioTurn,
+  type SshHostProfile,
   type StudioSessionRecord,
   type SubagentReport,
 } from './types';
@@ -160,6 +161,7 @@ export class Pane {
   renamed: boolean;
   readonly parentId?: string;
   readonly recipeId?: string;
+  readonly sshHostId?: string | null;
   readonly closing = signal(false);
   readonly driver = signal<AgentDriver | null>(null);
   readonly externalSessionId = signal<string | null>(null);
@@ -219,6 +221,7 @@ export class Pane {
     this.renamed = !!info.renamed;
     this.parentId = info.parentId;
     this.recipeId = info.recipeId;
+    this.sshHostId = info.sshHostId ?? null;
     this.driver.set(info.driver ?? null);
     this.externalSessionId.set(info.externalSessionId ?? null);
     this.worktreePath.set(info.worktreePath ?? null);
@@ -231,6 +234,7 @@ export class Pane {
     return {
       id: this.id,
       node: this.node,
+      sshHostId: this.sshHostId ?? null,
       cwd: this.cwd,
       worktreePath: this.worktreePath(),
       name: this.name,
@@ -252,6 +256,7 @@ export class Pane {
     return {
       id: this.id,
       node_id: this.node,
+      ssh_host_id: this.sshHostId ?? null,
       cwd: this.cwd,
       worktree_path: this.worktreePath(),
       agent_or_program: this.name,
@@ -337,7 +342,8 @@ export class Studio {
     const add = (p: Project) => list.set(projectKey(p), p);
     this.pins().forEach(add);
     for (const n of this.w.nodes) for (const path of n.allowed_roots) add({ node: n.node_id, path });
-    for (const p of this.panes()) add({ node: p.node, path: p.cwd });
+    for (const p of this.panes())
+      add({ node: p.node, path: p.cwd, sshHostId: p.sshHostId ?? null });
     return [...list.values()];
   }
   select(project: Project | null) {
@@ -433,6 +439,7 @@ export class Studio {
           rec.agent_or_program,
           rec.kind,
           {
+            sshHostId: rec.ssh_host_id ?? null,
             title: rec.title,
             renamed: rec.renamed,
             createdAt: rec.created_at_ms,
@@ -539,7 +546,65 @@ export class Studio {
   readonly launching = signal(false);
   readonly selectedNode = signal('');
   readonly latency = signal<Record<string, number>>({});
+  readonly sshHosts = signal<
+    Record<string, { configured: SshHostProfile[]; discovered: SshHostProfile[] }>
+  >({});
+  readonly closeGuard = signal<{ pane: Pane; program: string } | null>(null);
   private snapshotIds = new Map<string, Pane>();
+  allSshHosts(nodeId?: string): { node: string; host: SshHostProfile; discovered: boolean }[] {
+    const map = this.sshHosts();
+    const out: { node: string; host: SshHostProfile; discovered: boolean }[] = [];
+    const targetNodes = nodeId ? [nodeId] : this.online();
+    for (const node of targetNodes) {
+      const entry = map[node];
+      if (!entry) continue;
+      for (const host of entry.configured) out.push({ node, host, discovered: false });
+      for (const host of entry.discovered) out.push({ node, host, discovered: true });
+    }
+    return out;
+  }
+  sshHostLabel(nodeId: string, sshHostId?: string | null): string {
+    if (!sshHostId) return '';
+    const found = this.allSshHosts(nodeId).find((item) => item.host.id === sshHostId);
+    return found?.host.label ?? sshHostId.replace(/^sshcfg:/, '');
+  }
+  async refreshSshHosts(nodeId: string) {
+    if (!this.online().includes(nodeId)) return;
+    try {
+      const reply = await this.request(nodeId, { op: 'ssh.host_list' });
+      if (reply.op === 'ssh.host_entries') {
+        this.sshHosts.update((prev) => ({
+          ...prev,
+          [nodeId]: { configured: reply.configured, discovered: reply.discovered },
+        }));
+      }
+    } catch {
+      /* Older nodes or mocks may not expose SSH host listing */
+    }
+  }
+  async upsertSshHost(nodeId: string, host: SshHostProfile) {
+    const reply = await this.request(nodeId, { op: 'ssh.host_upsert', host });
+    if (reply.op === 'ssh.host_entries') {
+      this.sshHosts.update((prev) => ({
+        ...prev,
+        [nodeId]: { configured: reply.configured, discovered: reply.discovered },
+      }));
+    }
+  }
+  async removeSshHost(nodeId: string, hostId: string) {
+    const reply = await this.request(nodeId, { op: 'ssh.host_remove', host_id: hostId });
+    if (reply.op === 'ssh.host_entries') {
+      this.sshHosts.update((prev) => ({
+        ...prev,
+        [nodeId]: { configured: reply.configured, discovered: reply.discovered },
+      }));
+    }
+  }
+  forceCloseGuarded() {
+    const guard = this.closeGuard();
+    this.closeGuard.set(null);
+    if (guard) this.end(guard.pane, true);
+  }
   probe(node: string) {
     const started = Date.now();
     void this.request(node, { op: 'node.ping', timestamp_ms: started })
@@ -596,7 +661,13 @@ export class Studio {
     };
     this.panes.update((list) => [...list, p]);
     const project = this.filter();
-    if (project && (p.node !== project.node || !inside(project.path, p.cwd))) this.select(null);
+    if (
+      project &&
+      (p.node !== project.node ||
+        (p.sshHostId ?? null) !== (project.sshHostId ?? null) ||
+        !inside(project.path, p.cwd))
+    )
+      this.select(null);
     this.save(p.mode);
     this.persistRecord(p);
     this.focus(p);
@@ -655,7 +726,11 @@ export class Studio {
   private presence(mode: Mode, ids: string[]) {
     const old = this.online();
     this.online.set([...old.filter((id) => (id === 'local') !== (mode === 'Local')), ...ids]);
-    for (const id of ids) if (!old.includes(id)) this.probe(id);
+    for (const id of ids)
+      if (!old.includes(id)) {
+        this.probe(id);
+        void this.refreshSshHosts(id);
+      }
     if (mode === 'Local' && ids.includes('local') && !old.includes('local')) {
       void this.syncBackendSessions('Local');
     }
@@ -783,25 +858,28 @@ export class Studio {
     brief?: string,
     parentId?: string,
     opts?: { isolateWorktree?: boolean; worktreeName?: string },
+    sshHostId?: string | null,
   ) {
     if (this.launching()) throw Error('A session is already starting');
     const target = this.w.nodes.find((n) => n.node_id === node);
+    const sshId = sshHostId?.trim() || null;
     if (
-      !target?.allowed_roots.some((root) => inside(root, cwd)) ||
+      !target ||
+      (!sshId && !target.allowed_roots.some((root) => inside(root, cwd))) ||
       (kind === 'acp' && !target.agents.includes(name))
     )
       throw Error('Select an online machine and allowed workspace');
     this.launching.set(true);
     try {
-      let launchCwd = cwd;
+      let launchCwd = cwd.trim() || (sshId ? '~' : cwd);
       let worktreePath: string | null = null;
-      if (opts?.isolateWorktree) {
+      if (opts?.isolateWorktree && !sshId) {
         const wtName =
           opts.worktreeName?.trim() ||
           `${name || kind}-${Math.random().toString(36).slice(2, 6)}`;
         const wtReply = await this.request(node, {
           op: 'local.worktree_create',
-          cwd,
+          cwd: launchCwd,
           name: wtName,
           base_ref: null,
         });
@@ -812,14 +890,34 @@ export class Studio {
       const reply = await this.request(
         node,
         kind === 'acp'
-          ? { op: 'acp.spawn', cwd: launchCwd, agent: name }
-          : { op: 'pty.open', cwd: launchCwd, program: name.trim() || null, args: [], rows: 24, cols: 80 },
+          ? {
+              op: 'acp.spawn',
+              cwd: launchCwd,
+              agent: name,
+              ...(sshId ? { ssh_host_id: sshId } : {}),
+            }
+          : {
+              op: 'pty.open',
+              cwd: launchCwd,
+              program: sshId ? null : name.trim() || null,
+              args: [],
+              rows: 24,
+              cols: 80,
+              ...(sshId ? { ssh_host_id: sshId } : {}),
+            },
       );
       if (reply.op !== (kind === 'acp' ? 'acp.spawned' : 'pty.opened'))
         throw Error('Unexpected launch response');
-      const title = kind === 'pty' ? 'Tab ' + ++this.tab : name;
+      const hostLabel = sshId ? this.sshHostLabel(node, sshId) : '';
+      const title =
+        kind === 'pty'
+          ? sshId
+            ? `${hostLabel} · Tab ${++this.tab}`
+            : 'Tab ' + ++this.tab
+          : name;
       const pane = this.add(
-        new Pane(reply.session_id, node, launchCwd, name.trim() || 'Terminal', kind, {
+        new Pane(reply.session_id, node, launchCwd, name.trim() || (sshId ? `SSH ${hostLabel}` : 'Terminal'), kind, {
+          sshHostId: sshId,
           title,
           parentId,
           worktreePath,
@@ -886,6 +984,7 @@ export class Studio {
         cwd: p.cwd,
         agent: p.name,
         ...(resumeSession ? { resume_session: resumeSession } : {}),
+        ...(p.sshHostId ? { ssh_host_id: p.sshHostId } : {}),
       });
       if (reply.op !== 'acp.spawned') throw Error('Resume failed');
       p.sessionId = reply.session_id;
@@ -1011,23 +1110,37 @@ export class Studio {
     const shellCwd = p.meta().shell_cwd;
     const node = this.w.nodes.find((n) => n.node_id === p.node);
     const cwd =
-      shellCwd && node?.allowed_roots.some((root) => inside(root, shellCwd)) ? shellCwd : p.cwd;
+      !p.sshHostId && shellCwd && node?.allowed_roots.some((root) => inside(root, shellCwd))
+        ? shellCwd
+        : p.cwd;
     void this.launch(
       'pty',
       p.node,
       cwd,
-      p.recipeId || p.name === 'Terminal' ? '' : p.name,
+      p.sshHostId || p.recipeId || p.name === 'Terminal' ? '' : p.name,
       undefined,
       p.parentId,
+      undefined,
+      p.sshHostId ?? null,
     ).catch(this.fail);
   }
   reopen(p: Pane) {
     if (p.recipeId) this.recipe(p, p.recipeId, p.parentId);
     else if (p.kind === 'pty') this.duplicate(p);
     else if (p.externalSessionId()) void this.resume(p).catch(this.fail);
-    else void this.launch('acp', p.node, p.cwd, p.name, undefined, p.parentId).catch(this.fail);
+    else
+      void this.launch(
+        'acp',
+        p.node,
+        p.cwd,
+        p.name,
+        undefined,
+        p.parentId,
+        undefined,
+        p.sshHostId ?? null,
+      ).catch(this.fail);
   }
-  end(p: Pane) {
+  end(p: Pane, force = false) {
     if (p.closed()) {
       this.discard(p);
       this.save(p.mode);
@@ -1036,19 +1149,35 @@ export class Studio {
     }
     if (p.closing()) return;
     p.closing.set(true);
-    void this.request(p.node, {
-      op: p.kind === 'pty' ? 'pty.close' : 'acp.close',
-      session_id: p.sessionId,
-    })
-      .then(() => {
-        setTimeout(() => {
-          if (!p.closed() && this.panes().includes(p)) p.finish('Closed');
-        }, 1500);
+    const closeNow = () => {
+      void this.request(p.node, {
+        op: p.kind === 'pty' ? 'pty.close' : 'acp.close',
+        session_id: p.sessionId,
       })
-      .catch((e) => {
-        p.closing.set(false);
-        if (!p.closed()) this.fail(e);
-      });
+        .then(() => {
+          setTimeout(() => {
+            if (!p.closed() && this.panes().includes(p)) p.finish('Closed');
+          }, 1500);
+        })
+        .catch((e) => {
+          p.closing.set(false);
+          if (!p.closed()) this.fail(e);
+        });
+    };
+    if (!force && p.kind === 'pty' && this.online().includes(p.node)) {
+      void this.request(p.node, { op: 'pty.foreground_query', session_id: p.sessionId })
+        .then((reply) => {
+          if (reply.op === 'pty.foreground_state' && reply.foreground_program) {
+            p.closing.set(false);
+            this.closeGuard.set({ pane: p, program: reply.foreground_program });
+          } else {
+            closeNow();
+          }
+        })
+        .catch(() => closeNow());
+      return;
+    }
+    closeNow();
   }
   decide(p: Pane, request: Approval, option: string) {
     if (request.sending || request.resolved) return;
@@ -1251,7 +1380,10 @@ export class Studio {
     }
   }
   refreshGit(p: Pane) {
-    void this.request(p.node, { op: 'local.git_status', cwd: p.cwd })
+    const op = p.sshHostId
+      ? { op: 'ssh.git_status', ssh_host_id: p.sshHostId, cwd: p.cwd }
+      : { op: 'local.git_status', cwd: p.cwd };
+    void this.request(p.node, op)
       .then((r) => {
         if (r.op === 'local.git_state') {
           p.git.set(r);

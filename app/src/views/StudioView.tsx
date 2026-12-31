@@ -1,4 +1,4 @@
-import { signal, View, Text } from 'nsh';
+import { effect, Overlay, signal, View, Text } from 'nsh';
 import { Input, ResizablePanelGroup, ResizablePanel } from 'nsh/base';
 import { AcpAgentPane } from '../components/AcpAgentPane';
 import { TerminalPane } from '../components/TerminalPane';
@@ -12,6 +12,7 @@ import { colors } from '../theme';
 import { t, tPaneStatus } from '../i18n';
 import type { Workspace } from '../workspace';
 import type { Studio, Pane } from '../studio';
+import type { SshHostProfile } from '../types';
 import { inside, leaf } from '../sessions';
 
 type LaunchKind = 'acp' | 'pty' | 'pin';
@@ -31,12 +32,14 @@ function Launch(props: { s: Studio; target: Target; close: () => void }) {
       '',
   );
   const node = () => w.nodes.find((n) => n.node_id === id());
+  const sshHostId = signal<string | null>(parent?.sshHostId ?? project?.sshHostId ?? null);
   const cwd = signal(
     parent?.cwd ??
       project?.path ??
-      (s.focused()?.node === id() ? s.focused()?.cwd : null) ??
-      node()?.allowed_roots[0] ??
-      '',
+      (s.focused()?.node === id() && (s.focused()?.sshHostId ?? null) === sshHostId()
+        ? s.focused()?.cwd
+        : null) ??
+      (sshHostId() ? '~' : node()?.allowed_roots[0] ?? ''),
   );
   const agent = signal(parent?.kind === 'acp' ? parent.name : (node()?.agents[0] ?? '')),
     shell = signal(''),
@@ -47,15 +50,26 @@ function Launch(props: { s: Studio; target: Target; close: () => void }) {
     try {
       w.notice.set('');
       const k = kind();
+      const sshId = sshHostId();
       if (k === 'pin') {
         const path = cwd(),
           targetNode = id();
-        if (!node()?.allowed_roots.some((r) => inside(r, path)))
-          throw Error('Select an allowed workspace');
-        const reply = await s.request(targetNode, { op: 'local.fs_tree', path });
-        if (id() !== targetNode || cwd() !== path) return;
-        if (reply.op !== 'local.fs_entries') throw Error('Unable to verify workspace');
-        s.pin({ node: targetNode, path });
+        if (sshId) {
+          const reply = await s.request(targetNode, {
+            op: 'sftp.list_dir',
+            ssh_host_id: sshId,
+            path,
+          });
+          if (reply.op !== 'sftp.entries') throw Error('Unable to verify remote directory');
+          s.pin({ node: targetNode, path: reply.path || path, sshHostId: sshId });
+        } else {
+          if (!node()?.allowed_roots.some((r) => inside(r, path)))
+            throw Error('Select an allowed workspace');
+          const reply = await s.request(targetNode, { op: 'local.fs_tree', path });
+          if (id() !== targetNode || cwd() !== path) return;
+          if (reply.op !== 'local.fs_entries') throw Error('Unable to verify workspace');
+          s.pin({ node: targetNode, path });
+        }
       } else if (k === 'acp' && parent && taskPrompt().trim()) {
         await s.spawnSubagent(
           parent,
@@ -74,7 +88,10 @@ function Launch(props: { s: Studio; target: Target; close: () => void }) {
           k === 'acp' ? agent() : shell(),
           undefined,
           parent?.id,
-          isolateWorktree() ? { isolateWorktree: true, worktreeName: worktreeName() } : undefined,
+          isolateWorktree() && !sshId
+            ? { isolateWorktree: true, worktreeName: worktreeName() }
+            : undefined,
+          sshId,
         );
       }
       close();
@@ -130,8 +147,20 @@ function Launch(props: { s: Studio; target: Target; close: () => void }) {
           )}
         </Each>
       </View>
-      <WorkspacePicker s={s} node={id} cwd={cwd} />
-      <If when={kind() !== 'pin'}>
+      <If
+        when={!sshHostId()}
+        else={
+          <View style={{ gap: 6 }}>
+            <Text style={{ fontSize: 12, fontWeight: 600, color: colors().jade }}>
+              {'SSH · ' + s.sshHostLabel(id(), sshHostId())}
+            </Text>
+            <Field id="launch-remote-cwd" title={t('ssh.remotePath')} value={cwd} />
+          </View>
+        }
+      >
+        <WorkspacePicker s={s} node={id} cwd={cwd} />
+      </If>
+      <If when={kind() !== 'pin' && !sshHostId()}>
         <Flag
           id="Isolate in new Git Worktree"
           text={t('studio.isolateWorktree')}
@@ -147,7 +176,7 @@ function Launch(props: { s: Studio; target: Target; close: () => void }) {
           />
         </If>
       </If>
-      <If when={kind() === 'pty'}>
+      <If when={kind() === 'pty' && !sshHostId()}>
         <Field id="shell" value={shell} title={t('studio.shellPath')} />
       </If>
       <If when={kind() === 'acp'}>
@@ -432,17 +461,26 @@ export function StudioView(props: { w: Workspace }) {
   const s = props.w.studio,
     tb = useTitleBar(),
     launcher = signal<Target | null>(null),
+    sshModal = signal<{ node: string; existing?: SshHostProfile } | null>(null),
+    pinSshModal = signal<{ node: string; host: SshHostProfile } | null>(null),
     compact = signal(false),
-    drawer = signal(false),
-    inspector = signal(true),
-    inspectorTouched = signal(false);
+    drawer = signal(false);
   const open = (kind: LaunchKind) => launcher.set({ kind });
   const child = (parent: Pane) => launcher.set({ kind: parent.kind, parent });
-  const toggleInspector = () => {
-    inspectorTouched.set(true);
-    inspector.set(!inspector());
-  };
-  const showRight = () => inspector() && !!s.focused();
+  const defaultSshNode = () =>
+    s.selectedNode() || props.w.nodes[0]?.node_id || 'local';
+  const showRight = () => props.w.studioInspector() && !!s.focused();
+
+  let lastHandledNonce = 0;
+  effect(() => {
+    const cmd = props.w.commandAction();
+    if (!cmd || cmd.nonce === lastHandledNonce || props.w.view() !== 'Studio') return;
+    lastHandledNonce = cmd.nonce;
+    if (cmd.kind === 'new-acp') open('acp');
+    else if (cmd.kind === 'new-pty') open('pty');
+    else if (cmd.kind === 'new-pin') open('pin');
+    else if (cmd.kind === 'new-ssh') sshModal.set({ node: defaultSshNode() });
+  });
 
   return (
     <View
@@ -450,7 +488,7 @@ export function StudioView(props: { w: Workspace }) {
       onLayout={(e) => {
         const w = e.bounds.size.width;
         compact.set(w < 760);
-        if (!inspectorTouched()) inspector.set(w >= 960);
+        if (!props.w.studioInspectorTouched()) props.w.studioInspector.set(w >= 960);
       }}
     >
       <ResizablePanelGroup
@@ -458,14 +496,23 @@ export function StudioView(props: { w: Workspace }) {
         handleAccessibilityLabel="Resize workspaces"
         handleStyle={{ backgroundColor: colors().line, width: 1 }}
       >
-        <ResizablePanel fixed size={276} minSize={225} maxSize={440} visible={!compact()}>
-          <If when={!compact()}>
+        <ResizablePanel
+          fixed
+          size={276}
+          minSize={225}
+          maxSize={440}
+          visible={!compact() && props.w.sidebarVisible()}
+        >
+          <If when={!compact() && props.w.sidebarVisible()}>
             <SessionSidebar
               s={s}
               open={open}
               child={child}
               compact={false}
               hide={() => drawer.set(false)}
+              onAddSsh={() => sshModal.set({ node: defaultSshNode() })}
+              onEditSsh={(node, host) => sshModal.set({ node, existing: host })}
+              onPinSsh={(node, host) => pinSshModal.set({ node, host })}
             />
           </If>
         </ResizablePanel>
@@ -563,6 +610,13 @@ export function StudioView(props: { w: Workspace }) {
                     on={() => open('pty')}
                   />
                   <View style={{ flex: 1 }} />
+                  <Action
+                    size="xs"
+                    variant="ghost"
+                    id="command-palette-btn"
+                    text="⌘P"
+                    on={() => props.w.commandPalette.set(true)}
+                  />
                   <If when={!compact() || !showRight()}>
                     <View
                       style={{
@@ -600,9 +654,9 @@ export function StudioView(props: { w: Workspace }) {
                     text={t('studio.inspector')}
                     id="toggle-inspector"
                     icon="panelRight"
-                    active={inspector()}
+                    active={props.w.studioInspector()}
                     disabled={!s.focused()}
-                    on={toggleInspector}
+                    on={() => props.w.toggleInspector()}
                   />
                 </View>
 
@@ -674,6 +728,9 @@ export function StudioView(props: { w: Workspace }) {
               child={child}
               compact
               hide={() => drawer.set(false)}
+              onAddSsh={() => sshModal.set({ node: defaultSshNode() })}
+              onEditSsh={(node, host) => sshModal.set({ node, existing: host })}
+              onPinSsh={(node, host) => pinSshModal.set({ node, host })}
             />
           </If>
         </ResizablePanel>
@@ -690,8 +747,8 @@ export function StudioView(props: { w: Workspace }) {
                 studio={s}
                 pane={p()}
                 close={() => {
-                  inspectorTouched.set(true);
-                  inspector.set(false);
+                  props.w.studioInspectorTouched.set(true);
+                  props.w.studioInspector.set(false);
                 }}
               />
             )}
@@ -710,6 +767,232 @@ export function StudioView(props: { w: Workspace }) {
           />
         )}
       </If>
+      <If when={sshModal()}>
+        {(m) => (
+          <SshHostSheet
+            s={s}
+            node={m().node}
+            existing={m().existing}
+            close={() => sshModal.set(null)}
+          />
+        )}
+      </If>
+      <If when={pinSshModal()}>
+        {(m) => (
+          <PinSshDirSheet
+            s={s}
+            node={m().node}
+            host={m().host}
+            close={() => pinSshModal.set(null)}
+          />
+        )}
+      </If>
+      <If when={s.closeGuard()}>
+        {(guard) => (
+          <Overlay onCancel={() => s.closeGuard.set(null)}>
+            <View
+              onPress={() => s.closeGuard.set(null)}
+              style={{
+                flex: 1,
+                backgroundColor: 'rgba(0,0,0,0.45)',
+                alignItems: 'center',
+                justifyContent: 'center',
+                padding: 20,
+              }}
+            >
+              <View
+                testID="close-guard-dialog"
+                onPress={() => {}}
+                style={{
+                  width: '100%',
+                  maxWidth: 420,
+                  backgroundColor: colors().card,
+                  borderWidth: 1.5,
+                  borderColor: colors().amber,
+                  borderRadius: 13,
+                  borderCurve: 'continuous',
+                  boxShadow: colors().shadowLg,
+                  padding: 18,
+                  gap: 12,
+                }}
+              >
+                <Text style={{ fontSize: 15, fontWeight: 700, color: colors().amber }}>
+                  {t('closeGuard.title')}
+                </Text>
+                <Text style={{ fontSize: 13, color: colors().ink, lineHeight: 19 }}>
+                  {t('closeGuard.body', { program: guard().program })}
+                </Text>
+                <View style={{ ...row, justifyContent: 'flex-end', gap: 8 }}>
+                  <Action
+                    size="sm"
+                    variant="subtle"
+                    id="cancel-close-pane"
+                    text={t('closeGuard.cancel')}
+                    on={() => s.closeGuard.set(null)}
+                  />
+                  <Action
+                    size="sm"
+                    danger
+                    id="confirm-force-close"
+                    text={t('closeGuard.force')}
+                    on={() => s.forceCloseGuarded()}
+                  />
+                </View>
+              </View>
+            </View>
+          </Overlay>
+        )}
+      </If>
     </View>
+  );
+}
+
+function SshHostSheet(props: {
+  s: Studio;
+  node: string;
+  existing?: SshHostProfile;
+  close: () => void;
+}) {
+  const { s, node, existing, close } = props;
+  const hostLabel = signal(existing?.label ?? ''),
+    hostAddr = signal(existing?.host ?? ''),
+    user = signal(existing?.user ?? ''),
+    port = signal(existing?.port ? String(existing.port) : ''),
+    identity = signal(existing?.identity_file ?? ''),
+    jump = signal(existing?.jump_host ?? ''),
+    localFwd = signal((existing?.local_forwards ?? []).join(', ')),
+    remoteFwd = signal((existing?.remote_forwards ?? []).join(', ')),
+    defaultDir = signal(existing?.default_dir ?? '~/work'),
+    err = signal('');
+  const parseList = (raw: string) =>
+    raw
+      .split(',')
+      .map((x) => x.trim())
+      .filter(Boolean);
+  const save = async () => {
+    try {
+      err.set('');
+      const h = hostAddr().trim();
+      const l = hostLabel().trim() || h;
+      if (!h) throw Error('Host is required');
+      const id =
+        existing?.id && !existing.id.startsWith('sshcfg:')
+          ? existing.id
+          : h.toLowerCase().replace(/[^a-z0-9._-]+/g, '-');
+      const portNum = port().trim() ? Number(port().trim()) : null;
+      await s.upsertSshHost(node, {
+        id,
+        label: l,
+        host: h,
+        user: user().trim() || null,
+        port: portNum && Number.isInteger(portNum) && portNum > 0 ? portNum : null,
+        identity_file: identity().trim() || null,
+        jump_host: jump().trim() || null,
+        local_forwards: parseList(localFwd()),
+        remote_forwards: parseList(remoteFwd()),
+        default_dir: defaultDir().trim() || null,
+      });
+      close();
+    } catch (e) {
+      err.set(e instanceof Error ? e.message : String(e));
+    }
+  };
+  return (
+    <Sheet
+      title={existing ? t('ssh.editHost') : t('ssh.addHost')}
+      close={close}
+      notice={err()}
+    >
+      <Field id="ssh-host-label" title={t('ssh.label')} value={hostLabel} placeholder="GPU Box" />
+      <Field
+        id="ssh-host-addr"
+        title={t('ssh.host')}
+        value={hostAddr}
+        placeholder="gpu.example.com"
+      />
+      <View style={row}>
+        <View style={{ flex: 1 }}>
+          <Field id="ssh-host-user" title={t('ssh.user')} value={user} placeholder="ubuntu" />
+        </View>
+        <View style={{ width: 96 }}>
+          <Field id="ssh-host-port" title={t('ssh.port')} value={port} placeholder="22" />
+        </View>
+      </View>
+      <Field
+        id="ssh-host-identity"
+        title={t('ssh.identityFile')}
+        value={identity}
+        placeholder="~/.ssh/id_ed25519"
+      />
+      <Field
+        id="ssh-host-jump"
+        title={t('ssh.jumpHost')}
+        value={jump}
+        placeholder="bastion.example.com"
+      />
+      <Field
+        id="ssh-host-local-fwd"
+        title={t('ssh.localForwards')}
+        value={localFwd}
+        placeholder="8080:127.0.0.1:80"
+      />
+      <Field
+        id="ssh-host-remote-fwd"
+        title={t('ssh.remoteForwards')}
+        value={remoteFwd}
+        placeholder="9000:127.0.0.1:3000"
+      />
+      <Field id="ssh-host-dir" title={t('ssh.defaultDir')} value={defaultDir} placeholder="~/work" />
+      <View style={row}>
+        <If when={existing && !existing.id.startsWith('sshcfg:')}>
+          <Action
+            danger
+            id="remove-ssh-host"
+            text={t('ssh.removeHost')}
+            on={() =>
+              void s
+                .removeSshHost(node, existing!.id)
+                .then(close)
+                .catch((e) => err.set(String(e)))
+            }
+          />
+        </If>
+        <View style={{ flex: 1 }} />
+        <Action primary id="save-ssh-host" text={t('ssh.saveHost')} on={() => void save()} />
+      </View>
+    </Sheet>
+  );
+}
+
+function PinSshDirSheet(props: {
+  s: Studio;
+  node: string;
+  host: SshHostProfile;
+  close: () => void;
+}) {
+  const { s, node, host, close } = props;
+  const path = signal(host.default_dir || '~/work'),
+    err = signal('');
+  const pin = async () => {
+    try {
+      err.set('');
+      const target = path().trim() || '.';
+      const reply = await s.request(node, {
+        op: 'sftp.list_dir',
+        ssh_host_id: host.id,
+        path: target,
+      });
+      const resolved = reply.op === 'sftp.entries' && reply.path ? reply.path : target;
+      s.pin({ node, path: resolved, sshHostId: host.id });
+      close();
+    } catch (e) {
+      err.set(e instanceof Error ? e.message : String(e));
+    }
+  };
+  return (
+    <Sheet title={t('ssh.pinDirTitle', { name: host.label })} close={close} notice={err()}>
+      <Field id="pin-ssh-path" title={t('ssh.remotePath')} value={path} submit={() => void pin()} />
+      <Action primary id="confirm-pin-ssh-dir" text={t('ssh.pinConfirm')} on={() => void pin()} />
+    </Sheet>
   );
 }
