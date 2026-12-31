@@ -1,0 +1,27 @@
+Negiko (incorporating congminal)
+Copyright (C) 2026 YoisakiKnd
+
+Negiko and the incorporated congminal source code are licensed under the GNU
+General Public License, version 3 only (SPDX: GPL-3.0-only). See LICENSE for
+the complete terms. This declaration also covers the original congminal code
+(including v0.1.0–v0.2.x terminal, monitor, shell integration, and SSH/SFTP
+components incorporated into Negiko v5).
+
+This program is distributed in the hope that it will be useful, but WITHOUT
+ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+Third-party components retain their own licenses:
+- GNU Unifont 16.0.04 & Nerd Fonts Symbols Only v3.4.0:
+  SIL Open Font License 1.1. See crates/negiko-term/assets/OFL-1.1.txt and
+  crates/negiko-term/assets/NOTICE.txt in the source tree.
+- GitHub Octicons: MIT License.
+- libc (Unix builds): distributed under its MIT license; see
+  assets/licenses/LICENSE-libc.txt in the source tree.
+- Microsoft.Windows.Console.ConPTY (Windows builds):
+  Copyright (c) Microsoft Corporation; MIT License. See
+  assets/licenses/LICENSE-ConPTY.txt and assets/licenses/NOTICE-ConPTY.md
+  in the source tree.
+- Rust and Longbridge NSH dependencies retain the licenses declared by their
+  respective authors. They are resolved from the checked-in Cargo.lock and
+  app/nsh.lock files.

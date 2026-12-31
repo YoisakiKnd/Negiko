@@ -122,18 +122,23 @@ scrollback; + Tab opens another terminal in the same directory. Reconnecting req
 fresh screen snapshot for each open terminal. Sessions live in memory; a full
 app restart restores the account, not running panes or missed ACP events.
 
-negiko-term's optional gpu feature combines wgpu quads and a glyphon mask
-atlas backed by embedded Unifont BMP and Nerd Fonts Octicons. The NSH
-GpuView uses native backends and a WebGpuViews adapter for browser WebGPU
-and WebGL2. Only the buffer ID, repaint revision and selection cross the
-view boundary. Non-BMP characters use a replacement glyph in the GPU view.
+negiko-term is a pure-Rust terminal engine incorporating Congminal's VT parser,
+compact grid, stepped history reflow, full-text search, link detection, OSC 7/133
+shell integration, bounded resource accounting, and Kitty 16 MiB RGBA inline graphics.
+Its optional `gpu` feature combines `wgpu` quads, Kitty RGBA placements, and an embedded
+Unifont BMP + Nerd Fonts glyph atlas. The NSH `GpuView` uses native backends and a
+WebGpuViews adapter for browser WebGPU and WebGL2. Only the buffer ID, repaint revision
+and selection cross the view boundary.
 
-## v3 Parity Capabilities
+## v5 Negiko × Congminal Unified Capabilities
 
-- **Dual-Driver CLI Engine (`acp` + `pi_rpc`)**: Studio supports both full ACP `0.9.5` agents (including `terminal/*`, `modes`, `config_options`, `Plan`, `AvailableCommandsUpdate`, `load_session` resume, and MCP server forwarding; `agy` preset alongside `claude`, `codex`, `gemini`, `opencode`) and first-class `pi --mode rpc` sessions (model/thinking switching, `/` slash command autocomplete, live `Steer` & `Queue` during streaming, `Compact`, context/cost telemetry, and `--session` native resume).
+- **Dual-Driver CLI Engine (`acp` + `pi_rpc`) & Brand-Specific Harness Icons**: Studio supports both full ACP `0.9.5` agents (`agy`, `claude`, `codex`, `gemini`, `opencode`, with `terminal/*`, `modes`, `config_options`, `Plan`, `load_session`, and MCP forwarding) and first-class `pi --mode rpc` sessions (`Steer`/`Queue`, `Compact`, context/cost telemetry, `--session` resume), visually distinguished in the Pure-P2 project tree from `>_` raw Terminal panes.
 - **Persistent Studio Transcripts & Native Resume**: Full `StudioSessionRecord`s (turns, thinking, tools, file locations, `DiffView` patches, and permission audit trails) persist locally via `<config-dir>/studio_sessions/*.json` or per-user in Hub SQLite (`/api/v1/studio/sessions`), lazily hydrate when selecting archived CLI sessions, and resume in place via `Resume`.
-- **Workspace Inspector & Parallel Worktrees**: Toggle the right `Inspector` panel in Studio for inline file tree CRUD + syntax-highlighted `Editor` (`local.fs_save` with SHA-256 check), Git branch switching, per-file `DiffView` (including untracked files), stage/unstage, commit, and managed `.negiko/worktrees/*` creation/merge/removal. `+ Sub-session` supports `Isolate in new Git Worktree` and automatic `subagent.spawn` -> `subagent.completed` rollup cards and toast notifications.
+- **Unified SSH/SFTP v3 Channel & Foreground CloseGuard**: Manage SSH host profiles (and auto-discover `~/.ssh/config`) for SSH terminals, zero-daemon remote Harnesses, bounded atomic SFTP v3 browsing/editing in `WorkspaceInspector`, read-only remote Git status/diff, and optional SSH channel borrowing in Resident Bots. Closing a terminal with an active foreground job triggers the `CloseGuard` confirmation dialog.
+- **Zero-`sysinfo` Native & Remote SSH Monitor + Cross-Pane Notification Center**: `crates/negiko-monitor` provides on-demand CPU, memory, disk, network throughput, and Top-5 process sampling within a 256 KiB budget (zero idle polling; stops immediately when hidden or switching away from the `Monitor` tab), paired with configurable `≥ 90%` threshold alerts, unfocused-pane amber `•` unread badges, and a clickable Cross-Pane Notification Center inside `WorkspaceInspector`.
+- **Multi-Tab Bar, Arbitrary Nested Hybrid Split Tree & Named Workspace Templates**: Studio's top bar hosts a scrollable multi-tab strip with double-click rename, middle-click close, pinned-tab close protection, `⌘⌥1..8` / `⌘⌥M` recent-tab toggling, and recursive `Harness + Terminal` binary splits (`⌘D` split right, `⌘Enter` split down inheriting live OSC 7 `shell_cwd` and SSH channel, `⌘⌥Z` temporary zoom, `⌘⌥+Arrow` neighbor focus). Terminal panes support file/link drag-and-drop with POSIX shell quoting, `Cmd/Ctrl+F` search, and multiline `PasteGuard`. Save and restore complete multi-tab/split layouts via Named Workspace Templates (`⌘⇧S` / `⌘P`).
 - **BotView Ecosystem & Live Quota**: Resident Bots support multi-topic threads (`+ New Topic`), non-destructive `◀ 1 / N ▶` branching on `Edit & Resend` / `Regenerate`, SSRF-safe `web_search` & `fetch_url`, `AGENTS.md` / `CLAUDE.md` auto-loading, Stdio/HTTP MCP tool discovery/execution (configured under Settings → `CLI, Recipes & MCP`), `delegate_subagent`, and live daily quota telemetry (`GET /api/v1/account/usage`) in the rail.
+- **License**: Negiko (incorporating `congminal`) is licensed under **`GPL-3.0-only`**. See root `LICENSE`, `NOTICE`, and `assets/licenses/` for full terms and third-party attributions.
 
 ## Code and tests
 

@@ -39,6 +39,225 @@ export type Point = [number, number];
 export type Approval = Permission & { sending?: boolean; resolved?: string; chosenId?: string; decidedBy?: string };
 export type Status = 'Needs Input' | 'Running' | 'Idle';
 
+export type SplitAxis = 'horizontal' | 'vertical';
+export type SplitNode =
+  | { kind: 'leaf'; paneId: string }
+  | {
+      kind: 'split';
+      id: string;
+      axis: SplitAxis;
+      ratio: number;
+      first: SplitNode;
+      second: SplitNode;
+    };
+
+export type StudioTab = {
+  id: string;
+  customTitle: string | null;
+  pinned: boolean;
+  tree: SplitNode;
+  focusedPaneId: string;
+  zoomedPaneId: string | null;
+  lastActiveAt: number;
+};
+
+export type TemplateLeaf = {
+  kind: 'leaf';
+  paneKind: 'acp' | 'pty';
+  node: string;
+  sshHostId?: string | null;
+  cwd: string;
+  name: string;
+  title?: string | null;
+};
+
+export type SavedTemplateSplit =
+  | TemplateLeaf
+  | {
+      kind: 'split';
+      axis: SplitAxis;
+      ratio: number;
+      first: SavedTemplateSplit;
+      second: SavedTemplateSplit;
+    };
+
+export type WorkspaceTemplateTab = {
+  customTitle: string | null;
+  pinned: boolean;
+  tree: SavedTemplateSplit;
+};
+
+export type WorkspaceTemplate = {
+  id: string;
+  name: string;
+  mode: Mode;
+  createdAt: number;
+  tabs: WorkspaceTemplateTab[];
+};
+
+export function splitLeaves(node: SplitNode): string[] {
+  if (node.kind === 'leaf') return [node.paneId];
+  return [...splitLeaves(node.first), ...splitLeaves(node.second)];
+}
+
+export function treeContains(node: SplitNode, paneId: string): boolean {
+  if (node.kind === 'leaf') return node.paneId === paneId;
+  return treeContains(node.first, paneId) || treeContains(node.second, paneId);
+}
+
+export function splitLeaf(
+  node: SplitNode,
+  targetPaneId: string,
+  newPaneId: string,
+  axis: SplitAxis,
+  ratio = 0.5,
+): SplitNode {
+  if (node.kind === 'leaf') {
+    if (node.paneId !== targetPaneId) return node;
+    return {
+      kind: 'split',
+      id: uuid(),
+      axis,
+      ratio: Math.min(0.85, Math.max(0.15, ratio)),
+      first: node,
+      second: { kind: 'leaf', paneId: newPaneId },
+    };
+  }
+  const first = splitLeaf(node.first, targetPaneId, newPaneId, axis, ratio);
+  if (first !== node.first) return { ...node, first };
+  const second = splitLeaf(node.second, targetPaneId, newPaneId, axis, ratio);
+  if (second !== node.second) return { ...node, second };
+  return node;
+}
+
+export function replaceLeaf(node: SplitNode, oldPaneId: string, newPaneId: string): SplitNode {
+  if (node.kind === 'leaf') {
+    return node.paneId === oldPaneId ? { kind: 'leaf', paneId: newPaneId } : node;
+  }
+  const first = replaceLeaf(node.first, oldPaneId, newPaneId);
+  const second = replaceLeaf(node.second, oldPaneId, newPaneId);
+  if (first === node.first && second === node.second) return node;
+  return { ...node, first, second };
+}
+
+export function pruneLeaf(node: SplitNode, targetPaneId: string): SplitNode | null {
+  if (node.kind === 'leaf') {
+    return node.paneId === targetPaneId ? null : node;
+  }
+  const first = pruneLeaf(node.first, targetPaneId);
+  const second = pruneLeaf(node.second, targetPaneId);
+  if (!first && !second) return null;
+  if (!first) return second;
+  if (!second) return first;
+  if (first === node.first && second === node.second) return node;
+  return { ...node, first, second };
+}
+
+export function updateRatioInTree(node: SplitNode, splitId: string, ratio: number): SplitNode {
+  if (node.kind === 'leaf') return node;
+  const clamped = Math.min(0.85, Math.max(0.15, ratio));
+  if (node.id === splitId) return { ...node, ratio: clamped };
+  const first = updateRatioInTree(node.first, splitId, clamped);
+  const second = updateRatioInTree(node.second, splitId, clamped);
+  if (first === node.first && second === node.second) return node;
+  return { ...node, first, second };
+}
+
+export function buildLayoutTree(paneIds: string[], layout: 1 | 2 | 4): SplitNode {
+  const unique = [...new Set(paneIds)].slice(0, layout);
+  if (unique.length <= 1) return { kind: 'leaf', paneId: unique[0] };
+  if (unique.length === 2) {
+    return {
+      kind: 'split',
+      id: uuid(),
+      axis: 'horizontal',
+      ratio: 0.5,
+      first: { kind: 'leaf', paneId: unique[0] },
+      second: { kind: 'leaf', paneId: unique[1] },
+    };
+  }
+  const top: SplitNode = {
+    kind: 'split',
+    id: uuid(),
+    axis: 'horizontal',
+    ratio: 0.5,
+    first: { kind: 'leaf', paneId: unique[0] },
+    second: { kind: 'leaf', paneId: unique[1] },
+  };
+  const bottom: SplitNode =
+    unique.length === 3
+      ? { kind: 'leaf', paneId: unique[2] }
+      : {
+          kind: 'split',
+          id: uuid(),
+          axis: 'horizontal',
+          ratio: 0.5,
+          first: { kind: 'leaf', paneId: unique[2] },
+          second: { kind: 'leaf', paneId: unique[3] },
+        };
+  return {
+    kind: 'split',
+    id: uuid(),
+    axis: 'vertical',
+    ratio: 0.5,
+    first: top,
+    second: bottom,
+  };
+}
+
+export function findAdjacentLeaf(
+  root: SplitNode,
+  currentPaneId: string,
+  dir: 'left' | 'right' | 'up' | 'down',
+): string | null {
+  type Box = { paneId: string; x0: number; y0: number; x1: number; y1: number };
+  const boxes: Box[] = [];
+  function walk(node: SplitNode, x0: number, y0: number, x1: number, y1: number) {
+    if (node.kind === 'leaf') {
+      boxes.push({ paneId: node.paneId, x0, y0, x1, y1 });
+      return;
+    }
+    const r = Math.min(0.85, Math.max(0.15, node.ratio));
+    if (node.axis === 'horizontal') {
+      const mx = x0 + (x1 - x0) * r;
+      walk(node.first, x0, y0, mx, y1);
+      walk(node.second, mx, y0, x1, y1);
+    } else {
+      const my = y0 + (y1 - y0) * r;
+      walk(node.first, x0, y0, x1, my);
+      walk(node.second, x0, my, x1, y1);
+    }
+  }
+  walk(root, 0, 0, 1, 1);
+  const cur = boxes.find((b) => b.paneId === currentPaneId);
+  if (!cur) return null;
+  const cx = (cur.x0 + cur.x1) / 2;
+  const cy = (cur.y0 + cur.y1) / 2;
+  const eps = 1e-4;
+  const candidates = boxes.filter((b) => {
+    if (b.paneId === currentPaneId) return false;
+    if (dir === 'right') return b.x0 >= cur.x1 - eps && Math.min(b.y1, cur.y1) > Math.max(b.y0, cur.y0) + eps;
+    if (dir === 'left') return b.x1 <= cur.x0 + eps && Math.min(b.y1, cur.y1) > Math.max(b.y0, cur.y0) + eps;
+    if (dir === 'down') return b.y0 >= cur.y1 - eps && Math.min(b.x1, cur.x1) > Math.max(b.x0, cur.x0) + eps;
+    return b.y1 <= cur.y0 + eps && Math.min(b.x1, cur.x1) > Math.max(b.x0, cur.x0) + eps;
+  });
+  if (!candidates.length) return null;
+  candidates.sort((a, b) => {
+    const primary = (box: Box) => {
+      if (dir === 'right') return box.x0 - cur.x1;
+      if (dir === 'left') return cur.x0 - box.x1;
+      if (dir === 'down') return box.y0 - cur.y1;
+      return cur.y0 - box.y1;
+    };
+    const secondary = (box: Box) =>
+      dir === 'left' || dir === 'right'
+        ? Math.abs((box.y0 + box.y1) / 2 - cy)
+        : Math.abs((box.x0 + box.x1) / 2 - cx);
+    return primary(a) - primary(b) || secondary(a) - secondary(b);
+  });
+  return candidates[0].paneId;
+}
+
 export class Turn {
   readonly data;
   readonly locations = signal<Record<string, FileLocation[]>>({});
@@ -408,6 +627,36 @@ export class Studio {
     }
     if (mode === 'Cloud') void this.syncBackendSessions('Cloud');
     else if (this.online().includes('local')) void this.syncBackendSessions('Local');
+    await this.restoreTemplates(mode);
+  }
+  private templateKey(mode: Mode): string | null {
+    if (mode === 'Local') return 'negiko.studio.templates.local';
+    const acc = this.w.account();
+    if (!acc) return null;
+    return 'negiko.studio.templates.cloud.' + encodeURIComponent(this.w.origin()) + '.' + acc.id;
+  }
+  private async restoreTemplates(mode: Mode) {
+    const key = this.templateKey(mode);
+    if (!key) return;
+    try {
+      const raw = await Storage.getItem(key);
+      if (!raw) return;
+      const parsed: WorkspaceTemplate[] = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return;
+      const valid = parsed.filter((item) => item && item.id && item.name && Array.isArray(item.tabs));
+      this.templates.update((prev) => [
+        ...prev.filter((item) => item.mode !== mode),
+        ...valid.map((item) => ({ ...item, mode })),
+      ]);
+    } catch {
+      /* Ignore unreadable template records */
+    }
+  }
+  private async saveTemplates(mode: Mode) {
+    const key = this.templateKey(mode);
+    if (!key) return;
+    const list = this.templates().filter((item) => item.mode === mode);
+    await Storage.setItem(key, JSON.stringify(list));
   }
   private async syncBackendSessions(mode: Mode) {
     if (!this.scopes.has(mode)) return;
@@ -544,6 +793,9 @@ export class Studio {
   readonly focused = signal<Pane | null>(null);
   readonly layout = signal<1 | 2 | 4>(1);
   readonly visible = signal<Pane[]>([]);
+  readonly tabs = signal<StudioTab[]>([]);
+  readonly activeTabId = signal<string | null>(null);
+  readonly templates = signal<WorkspaceTemplate[]>([]);
   readonly online = signal<string[]>([]);
   readonly launching = signal(false);
   readonly selectedNode = signal('');
@@ -551,8 +803,345 @@ export class Studio {
   readonly sshHosts = signal<
     Record<string, { configured: SshHostProfile[]; discovered: SshHostProfile[] }>
   >({});
-  readonly closeGuard = signal<{ pane: Pane; program: string } | null>(null);
+  readonly closeGuard = signal<{ pane: Pane; program: string; closeTabId?: string } | null>(null);
   private snapshotIds = new Map<string, Pane>();
+  private tabActivationSeq = 0;
+  private nextActiveStamp() {
+    this.tabActivationSeq = Math.max(Date.now(), this.tabActivationSeq + 1);
+    return this.tabActivationSeq;
+  }
+  paneById(id: string): Pane | undefined {
+    return this.panes().find((p) => p.id === id);
+  }
+  activeTab(): StudioTab | null {
+    const id = this.activeTabId();
+    const list = this.tabs();
+    if (id) {
+      const found = list.find((item) => item.id === id);
+      if (found) return found;
+    }
+    return list[0] ?? null;
+  }
+  tabPanes(tab: StudioTab): Pane[] {
+    return splitLeaves(tab.tree)
+      .map((id) => this.paneById(id))
+      .filter((p): p is Pane => !!p);
+  }
+  private syncVisible() {
+    const tab = this.activeTab();
+    if (!tab) {
+      this.visible.set([]);
+      return;
+    }
+    const ids = tab.zoomedPaneId ? [tab.zoomedPaneId] : splitLeaves(tab.tree);
+    const list = ids.map((id) => this.paneById(id)).filter((p): p is Pane => !!p);
+    this.visible.set(list);
+    const cur = this.focused();
+    if (!cur || !list.includes(cur)) {
+      const target = this.paneById(tab.focusedPaneId) ?? list[0] ?? null;
+      if (target) {
+        this.focused.set(target);
+        this.selectedNode.set(target.node);
+      }
+    }
+  }
+  activateTab(tabId: string) {
+    const tab = this.tabs().find((item) => item.id === tabId);
+    if (!tab) return;
+    const stamp = this.nextActiveStamp();
+    this.tabs.update((list) =>
+      list.map((item) => (item.id === tabId ? { ...item, lastActiveAt: stamp } : item)),
+    );
+    this.activeTabId.set(tabId);
+    const target =
+      this.paneById(tab.zoomedPaneId ?? tab.focusedPaneId) ??
+      this.tabPanes(tab)[0] ??
+      null;
+    if (target) {
+      target.unreadOutput.set(false);
+      this.focused.set(target);
+      this.selectedNode.set(target.node);
+      if (target.historical() && target.kind === 'acp' && !target.transcriptLoaded)
+        void this.loadTranscript(target);
+    }
+    this.syncVisible();
+  }
+  toggleRecentTab() {
+    const cur = this.activeTabId();
+    const others = this.tabs().filter((item) => item.id !== cur);
+    if (!others.length) return;
+    others.sort((a, b) => b.lastActiveAt - a.lastActiveAt);
+    this.activateTab(others[0].id);
+  }
+  switchTabByIndex(index: number) {
+    const target = this.tabs()[index];
+    if (target) this.activateTab(target.id);
+  }
+  stepTab(delta: -1 | 1) {
+    const list = this.tabs();
+    if (list.length <= 1) return;
+    const idx = Math.max(0, list.findIndex((item) => item.id === this.activeTabId()));
+    this.activateTab(list[(idx + delta + list.length) % list.length].id);
+  }
+  renameTab(tabId: string, title: string) {
+    const clean = title.trim().slice(0, 64);
+    this.tabs.update((list) =>
+      list.map((item) => (item.id === tabId ? { ...item, customTitle: clean || null } : item)),
+    );
+  }
+  togglePinTab(tabId: string) {
+    this.tabs.update((list) =>
+      list.map((item) => (item.id === tabId ? { ...item, pinned: !item.pinned } : item)),
+    );
+  }
+  updateSplitRatio(splitId: string, ratio: number) {
+    const active = this.activeTab();
+    if (!active) return;
+    this.tabs.update((list) =>
+      list.map((item) =>
+        item.id === active.id
+          ? { ...item, tree: updateRatioInTree(item.tree, splitId, ratio) }
+          : item,
+      ),
+    );
+  }
+  toggleZoomPane(pane: Pane | null = this.focused()) {
+    const active = this.activeTab();
+    if (!active || !pane || active.tree.kind !== 'split' || !treeContains(active.tree, pane.id))
+      return;
+    const nextZoom = active.zoomedPaneId === pane.id ? null : pane.id;
+    this.tabs.update((list) =>
+      list.map((item) =>
+        item.id === active.id
+          ? { ...item, zoomedPaneId: nextZoom, focusedPaneId: pane.id }
+          : item,
+      ),
+    );
+    this.focused.set(pane);
+    this.syncVisible();
+  }
+  focusAdjacentSplit(dir: 'left' | 'right' | 'up' | 'down') {
+    const active = this.activeTab();
+    const cur = this.focused();
+    if (!active || !cur || active.tree.kind !== 'split' || active.zoomedPaneId) return;
+    const targetId = findAdjacentLeaf(active.tree, cur.id, dir);
+    if (!targetId) return;
+    const target = this.paneById(targetId);
+    if (target) this.focus(target);
+  }
+  inheritedCwd(source: Pane): string {
+    const shellCwd = source.meta().shell_cwd?.trim();
+    if (!shellCwd) return source.cwd;
+    if (source.sshHostId) return shellCwd;
+    const node = this.w.nodes.find((n) => n.node_id === source.node);
+    if (node?.allowed_roots.some((root) => inside(root, shellCwd))) return shellCwd;
+    return source.cwd;
+  }
+  splitWithTerminal(axis: SplitAxis, source: Pane | null = this.focused()) {
+    if (!source) return;
+    const cwd = this.inheritedCwd(source);
+    void this.launch(
+      'pty',
+      source.node,
+      cwd,
+      '',
+      undefined,
+      source.parentId,
+      undefined,
+      source.sshHostId ?? null,
+      { paneId: source.id, axis },
+    ).catch(this.fail);
+  }
+  private warnPinnedTab() {
+    this.w.pushToast({
+      title: t('studio.pinnedTabProtected'),
+      tone: 'warning',
+    });
+  }
+  closeFocusedPane() {
+    const f = this.focused();
+    if (!f) return;
+    const active = this.activeTab();
+    if (active?.pinned && treeContains(active.tree, f.id) && splitLeaves(active.tree).length <= 1) {
+      this.warnPinnedTab();
+      return;
+    }
+    this.end(f);
+  }
+  closeTab(tabId: string, force = false) {
+    const tab = this.tabs().find((item) => item.id === tabId);
+    if (!tab) return;
+    if (tab.pinned && !force) {
+      this.warnPinnedTab();
+      return;
+    }
+    const tabPaneList = this.tabPanes(tab);
+    const removeTab = () => {
+      for (const pane of tabPaneList) {
+        if (!pane.closed()) {
+          this.end(pane, true);
+        }
+      }
+      this.tabs.update((list) => list.filter((item) => item.id !== tabId));
+      if (this.activeTabId() === tabId) {
+        const remaining = [...this.tabs()].sort((a, b) => b.lastActiveAt - a.lastActiveAt);
+        const next = remaining[0] ?? null;
+        this.activeTabId.set(next?.id ?? null);
+        if (next) {
+          const target = this.paneById(next.focusedPaneId) ?? this.tabPanes(next)[0] ?? null;
+          this.focused.set(target);
+          if (target) this.selectedNode.set(target.node);
+        } else {
+          this.focused.set(null);
+        }
+      }
+      this.syncVisible();
+    };
+    if (!force) {
+      const livePtys = tabPaneList.filter(
+        (p) => p.kind === 'pty' && !p.closed() && this.online().includes(p.node),
+      );
+      if (livePtys.length > 0) {
+        void (async () => {
+          for (const p of livePtys) {
+            try {
+              const reply = await this.request(p.node, {
+                op: 'pty.foreground_query',
+                session_id: p.sessionId,
+              });
+              if (reply.op === 'pty.foreground_state' && reply.foreground_program) {
+                this.closeGuard.set({
+                  pane: p,
+                  program: reply.foreground_program,
+                  closeTabId: tabId,
+                });
+                return;
+              }
+            } catch {
+              /* Ignore foreground query error */
+            }
+          }
+          removeTab();
+        })();
+        return;
+      }
+    }
+    removeTab();
+  }
+  async saveWorkspaceTemplate(name: string): Promise<WorkspaceTemplate> {
+    const trimmed = name.trim().slice(0, 64);
+    if (!trimmed) throw Error('Enter a workspace template name');
+    const mode = this.w.mode();
+    const serializeNode = (node: SplitNode): SavedTemplateSplit | null => {
+      if (node.kind === 'leaf') {
+        const pane = this.paneById(node.paneId);
+        if (!pane) return null;
+        return {
+          kind: 'leaf',
+          paneKind: pane.kind,
+          node: pane.node,
+          sshHostId: pane.sshHostId ?? null,
+          cwd: this.inheritedCwd(pane),
+          name: pane.kind === 'pty' ? '' : pane.name,
+          title: pane.renamed ? pane.title() : null,
+        };
+      }
+      const first = serializeNode(node.first);
+      const second = serializeNode(node.second);
+      if (!first && !second) return null;
+      if (!first) return second;
+      if (!second) return first;
+      return {
+        kind: 'split',
+        axis: node.axis,
+        ratio: node.ratio,
+        first,
+        second,
+      };
+    };
+    const serializedTabs: WorkspaceTemplateTab[] = [];
+    for (const tab of this.tabs()) {
+      const tree = serializeNode(tab.tree);
+      if (tree) {
+        serializedTabs.push({
+          customTitle: tab.customTitle,
+          pinned: tab.pinned,
+          tree,
+        });
+      }
+    }
+    if (!serializedTabs.length) throw Error('Open at least one workspace tab first');
+    const existing = this.templates().find((tpl) => tpl.mode === mode && tpl.name === trimmed);
+    const tpl: WorkspaceTemplate = {
+      id: existing?.id ?? uuid(),
+      name: trimmed,
+      mode,
+      createdAt: Date.now(),
+      tabs: serializedTabs,
+    };
+    this.templates.update((list) => [tpl, ...list.filter((item) => item.id !== tpl.id)]);
+    await this.saveTemplates(mode);
+    this.w.pushToast({
+      title: t('template.saved', { name: tpl.name }),
+      tone: 'success',
+    });
+    return tpl;
+  }
+  async restoreWorkspaceTemplate(templateId: string): Promise<void> {
+    const tpl = this.templates().find((item) => item.id === templateId);
+    if (!tpl) throw Error('Workspace template not found');
+    const restoreNode = async (node: SavedTemplateSplit): Promise<SplitNode> => {
+      if (node.kind === 'leaf') {
+        const pane = await this.launchDetached(
+          node.paneKind,
+          node.node,
+          node.cwd,
+          node.name,
+          node.sshHostId ?? null,
+          node.title ?? null,
+        );
+        return { kind: 'leaf', paneId: pane.id };
+      }
+      const first = await restoreNode(node.first);
+      const second = await restoreNode(node.second);
+      return {
+        kind: 'split',
+        id: uuid(),
+        axis: node.axis,
+        ratio: Math.min(0.85, Math.max(0.15, node.ratio)),
+        first,
+        second,
+      };
+    };
+    const createdTabs: StudioTab[] = [];
+    for (const tplTab of tpl.tabs) {
+      const tree = await restoreNode(tplTab.tree);
+      const leaves = splitLeaves(tree);
+      if (!leaves.length) continue;
+      createdTabs.push({
+        id: uuid(),
+        customTitle: tplTab.customTitle,
+        pinned: tplTab.pinned,
+        tree,
+        focusedPaneId: leaves[0],
+        zoomedPaneId: null,
+        lastActiveAt: this.nextActiveStamp(),
+      });
+    }
+    if (!createdTabs.length) return;
+    this.tabs.update((list) => [...list, ...createdTabs]);
+    this.activateTab(createdTabs[0].id);
+    this.w.pushToast({
+      title: t('template.restored', { name: tpl.name }),
+      tone: 'success',
+    });
+  }
+  async deleteWorkspaceTemplate(templateId: string): Promise<void> {
+    const tpl = this.templates().find((item) => item.id === templateId);
+    if (!tpl) return;
+    this.templates.update((list) => list.filter((item) => item.id !== templateId));
+    await this.saveTemplates(tpl.mode);
+  }
   allSshHosts(nodeId?: string): { node: string; host: SshHostProfile; discovered: boolean }[] {
     const map = this.sshHosts();
     const out: { node: string; host: SshHostProfile; discovered: boolean }[] = [];
@@ -605,7 +1194,9 @@ export class Studio {
   forceCloseGuarded() {
     const guard = this.closeGuard();
     this.closeGuard.set(null);
-    if (guard) this.end(guard.pane, true);
+    if (!guard) return;
+    if (guard.closeTabId) this.closeTab(guard.closeTabId, true);
+    else this.end(guard.pane, true);
   }
   probe(node: string) {
     const started = Date.now();
@@ -638,29 +1229,139 @@ export class Studio {
   }
   fail = (e: unknown) => this.w.fail(e);
   focus(p: Pane) {
-    const list = this.visible().slice();
-    if (!list.includes(p)) {
-      if (list.length < this.layout()) list.push(p);
-      else {
-        const index = list.findIndex((item) => item === this.focused());
-        list[Math.max(0, index)] = p;
-      }
-      this.visible.set(list);
-    }
     p.unreadOutput.set(false);
+    const existingTab = this.tabs().find((item) => treeContains(item.tree, p.id));
+    if (existingTab) {
+      const stamp = this.nextActiveStamp();
+      this.tabs.update((list) =>
+        list.map((item) =>
+          item.id === existingTab.id
+            ? {
+                ...item,
+                focusedPaneId: p.id,
+                zoomedPaneId:
+                  item.zoomedPaneId && item.zoomedPaneId !== p.id ? null : item.zoomedPaneId,
+                lastActiveAt: stamp,
+              }
+            : item,
+        ),
+      );
+      this.activeTabId.set(existingTab.id);
+    } else if (this.layout() > 1 && this.activeTab()) {
+      const active = this.activeTab()!;
+      const leaves = splitLeaves(active.tree);
+      const nextTree =
+        leaves.length < this.layout()
+          ? buildLayoutTree([...leaves, p.id], this.layout())
+          : replaceLeaf(active.tree, active.focusedPaneId, p.id);
+      const stamp = this.nextActiveStamp();
+      this.tabs.update((list) =>
+        list.map((item) =>
+          item.id === active.id
+            ? { ...item, tree: nextTree, focusedPaneId: p.id, zoomedPaneId: null, lastActiveAt: stamp }
+            : item,
+        ),
+      );
+      this.activeTabId.set(active.id);
+    } else {
+      const newTab: StudioTab = {
+        id: uuid(),
+        customTitle: null,
+        pinned: false,
+        tree: { kind: 'leaf', paneId: p.id },
+        focusedPaneId: p.id,
+        zoomedPaneId: null,
+        lastActiveAt: this.nextActiveStamp(),
+      };
+      this.tabs.update((list) => [...list, newTab]);
+      this.activeTabId.set(newTab.id);
+    }
     this.focused.set(p);
     this.selectedNode.set(p.node);
+    this.syncVisible();
     if (p.historical() && p.kind === 'acp' && !p.transcriptLoaded) void this.loadTranscript(p);
   }
   arrange(n: 1 | 2 | 4) {
     this.layout.set(n);
     const f = this.focused();
+    if (n === 1) {
+      if (f) {
+        const active = this.activeTab();
+        const stamp = this.nextActiveStamp();
+        if (active) {
+          this.tabs.update((list) =>
+            list.map((item) =>
+              item.id === active.id
+                ? {
+                    ...item,
+                    tree: { kind: 'leaf', paneId: f.id },
+                    focusedPaneId: f.id,
+                    zoomedPaneId: null,
+                    lastActiveAt: stamp,
+                  }
+                : item,
+            ),
+          );
+        } else {
+          const tab: StudioTab = {
+            id: uuid(),
+            customTitle: null,
+            pinned: false,
+            tree: { kind: 'leaf', paneId: f.id },
+            focusedPaneId: f.id,
+            zoomedPaneId: null,
+            lastActiveAt: stamp,
+          };
+          this.tabs.set([tab]);
+          this.activeTabId.set(tab.id);
+        }
+      }
+      this.syncVisible();
+      return;
+    }
     const all = [...new Set([...this.visible(), ...this.panes().filter((p) => !p.closed())])];
     const next = all.slice(0, n);
     if (f && !next.includes(f)) next[0] = f;
-    this.visible.set(next);
+    if (!next.length) {
+      this.syncVisible();
+      return;
+    }
+    const nextIds = next.map((p) => p.id);
+    const tree = buildLayoutTree(nextIds, n);
+    const active = this.activeTab();
+    const focusedId = (f && nextIds.includes(f.id) ? f.id : nextIds[0]);
+    const stamp = this.nextActiveStamp();
+    if (active) {
+      this.tabs.update((list) =>
+        list
+          .filter(
+            (item) =>
+              item.id === active.id ||
+              !(item.tree.kind === 'leaf' && nextIds.includes(item.tree.paneId)),
+          )
+          .map((item) =>
+            item.id === active.id
+              ? { ...item, tree, focusedPaneId: focusedId, zoomedPaneId: null, lastActiveAt: stamp }
+              : item,
+          ),
+      );
+      this.activeTabId.set(active.id);
+    } else {
+      const tab: StudioTab = {
+        id: uuid(),
+        customTitle: null,
+        pinned: false,
+        tree,
+        focusedPaneId: focusedId,
+        zoomedPaneId: null,
+        lastActiveAt: stamp,
+      };
+      this.tabs.set([tab]);
+      this.activeTabId.set(tab.id);
+    }
+    this.syncVisible();
   }
-  private add(p: Pane) {
+  private registerPane(p: Pane) {
     p.changed = () => {
       if (p.closed()) {
         this.save(p.mode);
@@ -681,8 +1382,39 @@ export class Studio {
       this.select(null);
     this.save(p.mode);
     this.persistRecord(p);
-    this.focus(p);
     this.refreshGit(p);
+    return p;
+  }
+  private add(p: Pane, splitTarget?: { paneId: string; axis: SplitAxis }) {
+    this.registerPane(p);
+    if (splitTarget) {
+      const hostTab =
+        this.tabs().find((item) => treeContains(item.tree, splitTarget.paneId)) ??
+        this.activeTab();
+      if (hostTab) {
+        const nextTree = splitLeaf(hostTab.tree, splitTarget.paneId, p.id, splitTarget.axis);
+        const stamp = this.nextActiveStamp();
+        this.tabs.update((list) =>
+          list.map((item) =>
+            item.id === hostTab.id
+              ? {
+                  ...item,
+                  tree: nextTree,
+                  focusedPaneId: p.id,
+                  zoomedPaneId: null,
+                  lastActiveAt: stamp,
+                }
+              : item,
+          ),
+        );
+        this.activeTabId.set(hostTab.id);
+        this.focused.set(p);
+        this.selectedNode.set(p.node);
+        this.syncVisible();
+        return p;
+      }
+    }
+    this.focus(p);
     return p;
   }
   rename(p: Pane, title: string) {
@@ -695,15 +1427,37 @@ export class Studio {
   }
   private discard(p: Pane) {
     this.panes.update((list) => list.filter((item) => item !== p));
-    this.visible.update((list) => list.filter((item) => item !== p));
-    if (this.focused() === p)
-      this.focused.set(this.visible()[0] ?? this.panes().find((item) => !item.closed()) ?? null);
+    const nextTabs: StudioTab[] = [];
+    for (const tab of this.tabs()) {
+      const pruned = pruneLeaf(tab.tree, p.id);
+      if (!pruned) continue;
+      const leaves = splitLeaves(pruned);
+      nextTabs.push({
+        ...tab,
+        tree: pruned,
+        focusedPaneId: leaves.includes(tab.focusedPaneId) ? tab.focusedPaneId : leaves[0],
+        zoomedPaneId:
+          pruned.kind === 'leaf' || tab.zoomedPaneId === p.id ? null : tab.zoomedPaneId,
+      });
+    }
+    this.tabs.set(nextTabs);
+    if (!nextTabs.some((t) => t.id === this.activeTabId())) {
+      const mru = [...nextTabs].sort((a, b) => b.lastActiveAt - a.lastActiveAt)[0] ?? null;
+      this.activeTabId.set(mru?.id ?? null);
+    }
+    const active = this.activeTab();
+    if (this.focused() === p) {
+      const fallback = active
+        ? this.paneById(active.focusedPaneId) ?? this.tabPanes(active)[0] ?? null
+        : this.panes().find((item) => !item.closed()) ?? null;
+      this.focused.set(fallback);
+    }
     if (
       this.filter() &&
       !this.projects.some((project) => projectKey(project) === projectKey(this.filter()!))
     )
       this.select(null);
-    this.arrange(this.layout());
+    this.syncVisible();
     this.clearSnapshot(p);
     p.grid?.dispose();
   }
@@ -720,6 +1474,7 @@ export class Studio {
     if (this.timers.has(mode)) this.save(mode);
     this.scopes.delete(mode);
     this.pins.update((list) => list.filter((p) => (p.node === 'local') !== (mode === 'Local')));
+    this.templates.update((list) => list.filter((tpl) => tpl.mode !== mode));
     if (this.filter() && (this.filter()!.node === 'local') === (mode === 'Local')) this.select(null);
     this.lost(mode);
     for (const p of this.panes()) if (p.mode === mode) this.discard(p);
@@ -873,6 +1628,64 @@ export class Studio {
     else
       pane.finish(p.op === 'acp.closed' ? p.reason || 'Closed' : 'Exit ' + (p.exit_code ?? 'unknown'));
   }
+  private async launchDetached(
+    kind: 'pty' | 'acp',
+    node: string,
+    cwd: string,
+    name: string,
+    sshHostId: string | null,
+    customTitle: string | null,
+  ): Promise<Pane> {
+    const sshId = sshHostId?.trim() || null;
+    const launchCwd = cwd.trim() || (sshId ? '~' : cwd);
+    const reply = await this.request(
+      node,
+      kind === 'acp'
+        ? {
+            op: 'acp.spawn',
+            cwd: launchCwd,
+            agent: name,
+            ...(sshId ? { ssh_host_id: sshId } : {}),
+          }
+        : {
+            op: 'pty.open',
+            cwd: launchCwd,
+            program: sshId ? null : name.trim() || null,
+            args: [],
+            rows: 24,
+            cols: 80,
+            ...(sshId ? { ssh_host_id: sshId } : {}),
+          },
+    );
+    if (reply.op !== (kind === 'acp' ? 'acp.spawned' : 'pty.opened'))
+      throw Error('Unexpected launch response');
+    const hostLabel = sshId ? this.sshHostLabel(node, sshId) : '';
+    const title =
+      customTitle ||
+      (kind === 'pty'
+        ? sshId
+          ? `${hostLabel} · Tab ${++this.tab}`
+          : 'Tab ' + ++this.tab
+        : name);
+    const pane = this.registerPane(
+      new Pane(
+        reply.session_id,
+        node,
+        launchCwd,
+        name.trim() || (sshId ? `SSH ${hostLabel}` : 'Terminal'),
+        kind,
+        {
+          sshHostId: sshId,
+          title,
+          renamed: !!customTitle,
+          driver: reply.op === 'acp.spawned' ? (reply.driver ?? 'acp') : null,
+          externalSessionId: reply.op === 'acp.spawned' ? (reply.external_session_id ?? null) : null,
+        },
+      ),
+    );
+    if (kind === 'pty') this.snapshot(pane);
+    return pane;
+  }
   async launch(
     kind: 'pty' | 'acp',
     node: string,
@@ -882,6 +1695,7 @@ export class Studio {
     parentId?: string,
     opts?: { isolateWorktree?: boolean; worktreeName?: string },
     sshHostId?: string | null,
+    splitTarget?: { paneId: string; axis: SplitAxis },
   ) {
     if (this.launching()) throw Error('A session is already starting');
     const target = this.w.nodes.find((n) => n.node_id === node);
@@ -947,6 +1761,7 @@ export class Studio {
           driver: reply.op === 'acp.spawned' ? (reply.driver ?? 'acp') : null,
           externalSessionId: reply.op === 'acp.spawned' ? (reply.external_session_id ?? null) : null,
         }),
+        splitTarget,
       );
       if (kind === 'pty') this.snapshot(pane);
       else if (brief) await this.prompt(pane, brief);

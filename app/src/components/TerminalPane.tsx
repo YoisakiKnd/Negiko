@@ -63,6 +63,39 @@ function pastePreview(text: string): string {
   return lines.length > 3 ? head + '\n…' : head;
 }
 
+function posixQuoteToken(value: string): string {
+  return "'" + value.replace(/'/g, "'\\''") + "'";
+}
+
+/**
+ * Convert dropped `file://` URIs and `http(s)://` links into POSIX shell-quoted tokens
+ * safe to inject into a terminal line (Congminal drag-and-drop convention).
+ */
+export function formatDroppedFileUris(uris: string[], links: string[] = []): string {
+  const tokens: string[] = [];
+  for (const raw of uris) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    let resolved = trimmed;
+    if (trimmed.toLowerCase().startsWith('file://')) {
+      try {
+        const parsed = new URL(trimmed);
+        let pathname = decodeURIComponent(parsed.pathname);
+        if (/^\/[A-Za-z]:\//.test(pathname)) pathname = pathname.slice(1);
+        resolved = pathname;
+      } catch {
+        resolved = trimmed.replace(/^file:\/\//i, '');
+      }
+    }
+    if (resolved) tokens.push(posixQuoteToken(resolved));
+  }
+  for (const link of links) {
+    const trimmed = link.trim();
+    if (trimmed) tokens.push(posixQuoteToken(trimmed));
+  }
+  return tokens.join(' ');
+}
+
 export function TerminalPane(props: { studio: Studio; pane: Pane }) {
   const { studio: s, pane: p } = props,
     grid = p.grid!;
@@ -71,6 +104,7 @@ export function TerminalPane(props: { studio: Studio; pane: Pane }) {
     searchOpen = signal(false),
     searchQuery = signal(''),
     pendingPaste = signal<string | null>(null),
+    dragOver = signal(false),
     edit = signal('');
   let input: InputRef | undefined,
     anchor: Point | undefined,
@@ -328,7 +362,21 @@ export function TerminalPane(props: { studio: Studio; pane: Pane }) {
       </Scroll>
       <View
         testID="terminal-grid"
-        style={{ flex: 1, minHeight: 0, backgroundColor: '#101217', overflow: 'hidden' }}
+        style={{
+          flex: 1,
+          minHeight: 0,
+          backgroundColor: '#101217',
+          overflow: 'hidden',
+          borderWidth: dragOver() ? 1 : 0,
+          borderColor: dragOver() ? colors().jade : 'transparent',
+        }}
+        onFileDragEnter={() => dragOver.set(true)}
+        onFileDragLeave={() => dragOver.set(false)}
+        onFileDrop={(e) => {
+          dragOver.set(false);
+          const text = formatDroppedFileUris(e.uris, e.links);
+          if (text) handlePaste(text + ' ');
+        }}
         onLayout={(e) => layout(e.bounds.size.width, e.bounds.size.height)}
         onWheel={(e) => {
           remainder -= e.deltaMode === 'lines' ? e.delta.y * 3 : e.delta.y / p.meta().cell[1];

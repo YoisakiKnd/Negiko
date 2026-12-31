@@ -57,8 +57,9 @@ const dial: Dial = async (url) => {
     ['/work/main', ['src']],
     ['/work/main/src', []],
   ]);
-  const agent = uuid(),
-    prompts = new Set<string>();
+  let agent = uuid(),
+    agentClosed = false;
+  const prompts = new Set<string>();
   const queue: Wire[] = [];
   let resolve: ((s: Wire | null) => void) | undefined;
   function emit(id: string, payload: object, target_node_id?: string) {
@@ -491,6 +492,7 @@ const dial: Dial = async (url) => {
             return reply({ op: 'ack' });
           case 'acp.close':
             if (p.session_id !== agent && p.session_id !== piSession) throw Error('Wrong ACP session');
+            if (p.session_id === agent) agentClosed = true;
             reply({ op: 'ack' });
             return reply({ op: 'acp.closed', session_id: p.session_id, reason: 'ACP closed' });
           case 'acp.set_model':
@@ -524,7 +526,7 @@ const dial: Dial = async (url) => {
               return emitPiState();
             }
             if (
-              p.agent !== 'codex' ||
+              !['codex', 'agy'].includes(p.agent) ||
               (!p.ssh_host_id &&
                 !(
                   ['/work', '/work/main', '/work/cli', '/work/projects/app-a', '/work/main/src'].includes(
@@ -535,6 +537,10 @@ const dial: Dial = async (url) => {
               throw Error('Wrong agent');
             actorCwd = p.cwd;
             if (p.cwd === '/work/cli' && ++launches > 1) throw Error('Spawned twice');
+            if (agentClosed) {
+              agent = uuid();
+              agentClosed = false;
+            }
             reply({ op: 'acp.spawned', session_id: agent, driver: 'acp', external_session_id: 'acp-ext-1' });
             return acp({
               kind: 'session_state',

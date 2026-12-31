@@ -1,4 +1,4 @@
-import { effect, Overlay, signal, View, Text } from 'nsh';
+import { effect, Overlay, Scroll, signal, View, Text } from 'nsh';
 import { Input, ResizablePanelGroup, ResizablePanel } from 'nsh/base';
 import { AcpAgentPane } from '../components/AcpAgentPane';
 import { TerminalPane } from '../components/TerminalPane';
@@ -11,37 +11,46 @@ import { Action, Field, Flag, Sheet, label, row, wrap } from '../components/kit'
 import { colors } from '../theme';
 import { t, tPaneStatus } from '../i18n';
 import type { Workspace } from '../workspace';
-import type { Studio, Pane } from '../studio';
+import {
+  splitLeaves,
+  type Pane,
+  type SplitAxis,
+  type SplitNode,
+  type Studio,
+  type StudioTab,
+} from '../studio';
 import type { SshHostProfile } from '../types';
-import { inside, leaf } from '../sessions';
+import { inside } from '../sessions';
 
 type LaunchKind = 'acp' | 'pty' | 'pin';
-type Target = { kind: LaunchKind; parent?: Pane };
+type Target = { kind: LaunchKind; parent?: Pane; splitFrom?: { pane: Pane; axis: SplitAxis } };
 
 function Launch(props: { s: Studio; target: Target; close: () => void }) {
   const { s, target, close } = props,
     w = s.w,
     parent = target.parent,
+    splitFrom = target.splitFrom,
+    anchor = splitFrom?.pane ?? parent,
     project = s.filter();
   const kind = signal(target.kind);
   const id = signal(
-    parent?.node ??
+    anchor?.node ??
       project?.node ??
       w.nodes.find((n) => n.node_id === s.selectedNode())?.node_id ??
       w.nodes[0]?.node_id ??
       '',
   );
   const node = () => w.nodes.find((n) => n.node_id === id());
-  const sshHostId = signal<string | null>(parent?.sshHostId ?? project?.sshHostId ?? null);
+  const sshHostId = signal<string | null>(anchor?.sshHostId ?? project?.sshHostId ?? null);
   const cwd = signal(
-    parent?.cwd ??
+    (splitFrom ? s.inheritedCwd(splitFrom.pane) : parent?.cwd) ??
       project?.path ??
       (s.focused()?.node === id() && (s.focused()?.sshHostId ?? null) === sshHostId()
         ? s.focused()?.cwd
         : null) ??
       (sshHostId() ? '~' : node()?.allowed_roots[0] ?? ''),
   );
-  const agent = signal(parent?.kind === 'acp' ? parent.name : (node()?.agents[0] ?? '')),
+  const agent = signal(anchor?.kind === 'acp' ? anchor.name : (node()?.agents[0] ?? '')),
     shell = signal(''),
     isolateWorktree = signal(false),
     worktreeName = signal(''),
@@ -92,6 +101,7 @@ function Launch(props: { s: Studio; target: Target; close: () => void }) {
             ? { isolateWorktree: true, worktreeName: worktreeName() }
             : undefined,
           sshId,
+          splitFrom ? { paneId: splitFrom.pane.id, axis: splitFrom.axis } : undefined,
         );
       }
       close();
@@ -111,8 +121,12 @@ function Launch(props: { s: Studio; target: Target; close: () => void }) {
       close={close}
       notice={w.notice()}
     >
-      <If when={parent}>
-        <Text style={label}>{t('studio.subsessionOf', { title: parent?.title() ?? '' })}</Text>
+      <If when={parent || splitFrom}>
+        <Text style={label}>
+          {splitFrom
+            ? t('studio.splitFrom', { title: splitFrom.pane.title() })
+            : t('studio.subsessionOf', { title: parent?.title() ?? '' })}
+        </Text>
         <View style={row}>
           <Action
             id="ACP Agent"
@@ -224,12 +238,18 @@ function Launch(props: { s: Studio; target: Target; close: () => void }) {
   );
 }
 
-type Panels = { s: Studio; child: (p: Pane) => void };
+type Panels = {
+  s: Studio;
+  child: (p: Pane) => void;
+  splitLaunch: (p: Pane, axis: SplitAxis) => void;
+};
 
-function Tile(props: Panels & { pane: Pane }) {
-  const { s, pane: p, child } = props;
+function Tile(props: Panels & { pane: Pane; inSplit: boolean; zoomed?: boolean }) {
+  const { s, pane: p, child, splitLaunch } = props;
   const online = () => s.online().includes(p.node);
-  const single = () => s.layout() === 1;
+  const single = () => !props.inSplit || !!props.zoomed;
+  const activeTab = () => s.activeTab();
+  const canZoom = () => activeTab()?.tree.kind === 'split';
   const editing = signal(false),
     title = signal('');
   const save = () => {
@@ -284,7 +304,7 @@ function Tile(props: Panels & { pane: Pane }) {
                 title.set(p.title());
                 editing.set(true);
               }}
-              style={{ ...row, flex: 1, minWidth: 140, gap: 7, cursor: 'pointer' }}
+              style={{ ...row, flex: 1, minWidth: 120, gap: 7, cursor: 'pointer' }}
             >
               <SessionIcon name={p.name} kind={p.kind} size={14} />
               <Text
@@ -327,7 +347,57 @@ function Tile(props: Panels & { pane: Pane }) {
                 {tPaneStatus(p.closed() || (!online() ? 'Offline' : p.status))}
               </Text>
             </View>
+            <If when={props.zoomed}>
+              <Action
+                size="xs"
+                variant="subtle"
+                active
+                id="zoomed-pane-badge"
+                icon="minimize"
+                text={t('studio.zoomedBadge')}
+                on={() => s.toggleZoomPane(p)}
+              />
+            </If>
             <View style={{ ...row, gap: 2 }}>
+              <If when={!p.closed() && online()}>
+                <Action
+                  size="xs"
+                  compact
+                  icon="columns"
+                  id={'split-right-' + p.id}
+                  text={t('studio.splitRight')}
+                  disabled={s.launching()}
+                  on={() => s.splitWithTerminal('horizontal', p)}
+                />
+                <Action
+                  size="xs"
+                  compact
+                  icon="rows"
+                  id={'split-down-' + p.id}
+                  text={t('studio.splitDown')}
+                  disabled={s.launching()}
+                  on={() => s.splitWithTerminal('vertical', p)}
+                />
+                <Action
+                  size="xs"
+                  compact
+                  icon="harness"
+                  id={'split-harness-' + p.id}
+                  text={t('studio.splitHarness')}
+                  disabled={s.launching()}
+                  on={() => splitLaunch(p, 'vertical')}
+                />
+              </If>
+              <If when={canZoom() && !props.zoomed}>
+                <Action
+                  size="xs"
+                  compact
+                  icon="maximize"
+                  id={'zoom-pane-' + p.id}
+                  text={t('studio.zoomPane')}
+                  on={() => s.toggleZoomPane(p)}
+                />
+              </If>
               <Action
                 size="xs"
                 id="+ Sub-session"
@@ -426,34 +496,261 @@ function Tile(props: Panels & { pane: Pane }) {
   );
 }
 
-function Slot(props: Panels & { index: number }) {
+function SplitTreeView(props: Panels & { node: () => SplitNode; inSplit: () => boolean }) {
   return (
-    <Each of={props.s.visible().slice(props.index, props.index + 1)} key={(p) => p.id}>
-      {(p) => <Tile s={props.s} child={props.child} pane={p()} />}
+    <Each
+      of={[props.node()]}
+      key={(n) => (n.kind === 'leaf' ? 'leaf:' + n.paneId : 'split:' + n.id + ':' + n.axis)}
+    >
+      {(item) => {
+        const snap = item();
+        if (snap.kind === 'leaf') {
+          const pane = () => props.s.paneById(snap.paneId);
+          return (
+            <If when={pane()}>
+              {(p) => (
+                <Tile
+                  s={props.s}
+                  child={props.child}
+                  splitLaunch={props.splitLaunch}
+                  pane={p()}
+                  inSplit={props.inSplit()}
+                />
+              )}
+            </If>
+          );
+        }
+        return (
+          <ResizablePanelGroup
+            axis={snap.axis}
+            handleAccessibilityLabel={snap.axis === 'horizontal' ? 'Resize columns' : 'Resize rows'}
+            handleStyle={
+              snap.axis === 'horizontal'
+                ? { width: 1, backgroundColor: colors().line }
+                : { height: 1, backgroundColor: colors().line }
+            }
+            style={{ flex: 1, minHeight: 0, minWidth: 0 }}
+          >
+            <ResizablePanel minSize={150} style={{ padding: 3 }}>
+              <SplitTreeView
+                s={props.s}
+                child={props.child}
+                splitLaunch={props.splitLaunch}
+                node={() => {
+                  const cur = props.node();
+                  return cur.kind === 'split' ? cur.first : snap.first;
+                }}
+                inSplit={() => true}
+              />
+            </ResizablePanel>
+            <ResizablePanel minSize={150} style={{ padding: 3 }}>
+              <SplitTreeView
+                s={props.s}
+                child={props.child}
+                splitLaunch={props.splitLaunch}
+                node={() => {
+                  const cur = props.node();
+                  return cur.kind === 'split' ? cur.second : snap.second;
+                }}
+                inSplit={() => true}
+              />
+            </ResizablePanel>
+          </ResizablePanelGroup>
+        );
+      }}
     </Each>
   );
 }
 
-function Split(props: Panels & { start: number }) {
-  const single = () => props.s.layout() === 1;
+function StudioTabBar(props: { s: Studio; onNewTab: () => void }) {
+  const { s, onNewTab } = props;
+  const renamingId = signal<string | null>(null);
+  const renameDraft = signal('');
+  const startRename = (tab: StudioTab, fallback: string) => {
+    renamingId.set(tab.id);
+    renameDraft.set(tab.customTitle ?? fallback);
+  };
+  const commitRename = (tabId: string) => {
+    s.renameTab(tabId, renameDraft());
+    renamingId.set(null);
+  };
+
   return (
-    <ResizablePanelGroup
-      axis="horizontal"
-      handleAccessibilityLabel="Resize columns"
-      handleStyle={{ width: single() ? 0 : 1, backgroundColor: colors().line }}
-      style={{ flex: 1, minHeight: 0 }}
+    <View
+      testID="studio-tab-bar"
+      style={{ ...row, flex: 1, minWidth: 0, height: 32, gap: 4 }}
     >
-      <ResizablePanel minSize={230} style={{ padding: single() ? 0 : 4 }}>
-        <Slot s={props.s} child={props.child} index={props.start} />
-      </ResizablePanel>
-      <ResizablePanel
-        minSize={230}
-        visible={props.s.visible().length > props.start + 1}
-        style={{ padding: single() ? 0 : 4 }}
+      <Scroll
+        horizontal
+        style={{ flexShrink: 1, minWidth: 0, height: 32 }}
+        contentStyle={{ ...row, gap: 4, alignItems: 'center', height: 32 }}
       >
-        <Slot s={props.s} child={props.child} index={props.start + 1} />
-      </ResizablePanel>
-    </ResizablePanelGroup>
+        <Each of={s.tabs()} key={(tab) => tab.id}>
+          {(tab, idx) => {
+            const panes = () => s.tabPanes(tab());
+            const primary = () => s.paneById(tab().focusedPaneId) ?? panes()[0];
+            const isActive = () => s.activeTabId() === tab().id;
+            const leafCount = () => splitLeaves(tab().tree).length;
+            const hasUnread = () =>
+              panes().some((p) => p.unreadOutput() || p.pending.length > 0);
+            const labelText = () => {
+              const p = primary();
+              if (!p) return String(idx() + 1);
+              return tab().customTitle ? tab().customTitle! : `${idx() + 1} · ${p.title()}`;
+            };
+            return (
+              <If when={primary()}>
+                {(p) => (
+                  <View
+                    onAuxClick={(e) => {
+                      if (e.button === 'middle') s.closeTab(tab().id);
+                    }}
+                    style={{
+                      ...row,
+                      height: 28,
+                      paddingLeft: 8,
+                      paddingRight: 4,
+                      gap: 4,
+                      borderRadius: 7,
+                      borderCurve: 'continuous',
+                      backgroundColor: isActive() ? colors().activeRow : colors().subtle,
+                      borderWidth: 1,
+                      borderColor: isActive() ? colors().focusRing : colors().line,
+                      maxWidth: 220,
+                    }}
+                  >
+                    <If
+                      when={renamingId() === tab().id}
+                      else={
+                        <View
+                          testID={'studio-tab-' + tab().id}
+                          role="tab"
+                          accessibilityLabel={labelText()}
+                          onPress={(e) => {
+                            if (e.clickCount >= 2) startRename(tab(), p().title());
+                            else s.activateTab(tab().id);
+                          }}
+                          style={{
+                            ...row,
+                            gap: 5,
+                            cursor: 'pointer',
+                            flexShrink: 1,
+                            minWidth: 0,
+                          }}
+                        >
+                          <SessionIcon name={p().name} kind={p().kind} size={13} />
+                          <If when={tab().pinned}>
+                            <Text
+                              testID={'tab-pinned-' + tab().id}
+                              style={{ fontSize: 10, color: colors().jade }}
+                            >
+                              📌
+                            </Text>
+                          </If>
+                          <Text
+                            style={{
+                              fontSize: 11.5,
+                              fontWeight: isActive() ? 600 : 500,
+                              color: isActive() ? colors().ink : colors().secondary,
+                              numberOfLines: 1,
+                              flexShrink: 1,
+                              fontSmoothing: 'antialiased',
+                            }}
+                          >
+                            {labelText()}
+                          </Text>
+                          <If when={leafCount() > 1}>
+                            <Text
+                              style={{
+                                fontSize: 10,
+                                fontWeight: 600,
+                                color: colors().muted,
+                                fontVariant: ['tabular-nums'],
+                              }}
+                            >
+                              {'×' + leafCount()}
+                            </Text>
+                          </If>
+                          <If when={!isActive() && hasUnread()}>
+                            <Text
+                              testID={'tab-unread-' + tab().id}
+                              style={{ fontSize: 12, fontWeight: 700, color: colors().amber }}
+                            >
+                              •
+                            </Text>
+                          </If>
+                          <If when={p().kind === 'pty' && p().meta().last_exit_code != null}>
+                            <Text
+                              testID={'tab-exit-' + tab().id}
+                              style={{
+                                fontSize: 10.5,
+                                fontWeight: 700,
+                                color:
+                                  p().meta().last_exit_code === 0 ? colors().jade : colors().danger,
+                              }}
+                            >
+                              {p().meta().last_exit_code === 0 ? '✓' : '!'}
+                            </Text>
+                          </If>
+                        </View>
+                      }
+                    >
+                      <Input
+                        testID="studio-tab-rename-input"
+                        autoFocus
+                        value={renameDraft()}
+                        onChange={(e) => renameDraft.set(e.value)}
+                        onSubmit={() => commitRename(tab().id)}
+                        onBlur={() => commitRename(tab().id)}
+                        style={{
+                          width: 110,
+                          height: 22,
+                          fontSize: 11.5,
+                          paddingHorizontal: 5,
+                          color: colors().ink,
+                          backgroundColor: colors().canvas,
+                          borderRadius: 5,
+                          borderWidth: 1,
+                          borderColor: colors().accent,
+                        }}
+                      />
+                    </If>
+                    <Action
+                      size="xs"
+                      compact
+                      icon="pin"
+                      id={'pin-tab-' + tab().id}
+                      text={tab().pinned ? t('studio.unpinTab') : t('studio.pinTab')}
+                      active={tab().pinned}
+                      on={() => s.togglePinTab(tab().id)}
+                    />
+                    <If when={!tab().pinned}>
+                      <Action
+                        size="xs"
+                        compact
+                        icon="close"
+                        id={'close-tab-' + tab().id}
+                        text={t('studio.closeTab')}
+                        on={() => s.closeTab(tab().id)}
+                      />
+                    </If>
+                  </View>
+                )}
+              </If>
+            );
+          }}
+        </Each>
+      </Scroll>
+      <Action
+        size="xs"
+        compact
+        icon="plus"
+        id="new-studio-tab"
+        text={t('studio.newTab')}
+        disabled={s.launching()}
+        on={onNewTab}
+      />
+    </View>
   );
 }
 
@@ -463,10 +760,24 @@ export function StudioView(props: { w: Workspace }) {
     launcher = signal<Target | null>(null),
     sshModal = signal<{ node: string; existing?: SshHostProfile } | null>(null),
     pinSshModal = signal<{ node: string; host: SshHostProfile } | null>(null),
+    templateModal = signal(false),
     compact = signal(false),
     drawer = signal(false);
   const open = (kind: LaunchKind) => launcher.set({ kind });
   const child = (parent: Pane) => launcher.set({ kind: parent.kind, parent });
+  const splitLaunch = (pane: Pane, axis: SplitAxis) =>
+    launcher.set({ kind: 'acp', splitFrom: { pane, axis } });
+  const newStudioTab = () => {
+    const f = s.focused();
+    if (f) {
+      const cwd = s.inheritedCwd(f);
+      void s
+        .launch('pty', f.node, cwd, '', undefined, undefined, undefined, f.sshHostId ?? null)
+        .catch(s.fail);
+    } else {
+      open('pty');
+    }
+  };
   const defaultSshNode = () =>
     s.selectedNode() || props.w.nodes[0]?.node_id || 'local';
   const showRight = () => props.w.studioInspector() && !!s.focused();
@@ -480,6 +791,10 @@ export function StudioView(props: { w: Workspace }) {
     else if (cmd.kind === 'new-pty') open('pty');
     else if (cmd.kind === 'new-pin') open('pin');
     else if (cmd.kind === 'new-ssh') sshModal.set({ node: defaultSshNode() });
+    else if (cmd.kind === 'split-harness') {
+      const f = s.focused();
+      if (f) splitLaunch(f, 'vertical');
+    } else if (cmd.kind === 'save-template') templateModal.set(true);
   });
 
   return (
@@ -552,43 +867,22 @@ export function StudioView(props: { w: Workspace }) {
                     />
                   </If>
                   <If when={!compact()}>
-                    <Text
-                      style={{
-                        fontSize: 13,
-                        fontWeight: 600,
-                        color: colors().ink,
-                        fontSmoothing: 'antialiased',
-                      }}
-                    >
-                      {t('studio.title')}
-                    </Text>
-                    <If when={s.focused()}>
-                      {(f) => (
-                        <View
+                    <If
+                      when={s.tabs().length > 0}
+                      else={
+                        <Text
                           style={{
-                            ...row,
-                            gap: 4,
-                            paddingHorizontal: 7,
-                            paddingVertical: 2,
-                            borderRadius: 6,
-                            backgroundColor: colors().subtle,
-                            borderWidth: 1,
-                            borderColor: colors().line,
+                            fontSize: 13,
+                            fontWeight: 600,
+                            color: colors().ink,
+                            fontSmoothing: 'antialiased',
                           }}
                         >
-                          <Icon name="folder" size={11} color={colors().muted} />
-                          <Text
-                            style={{
-                              fontSize: 11.5,
-                              color: colors().secondary,
-                              numberOfLines: 1,
-                              maxWidth: 160,
-                            }}
-                          >
-                            {leaf(f().cwd)}
-                          </Text>
-                        </View>
-                      )}
+                          {t('studio.title')}
+                        </Text>
+                      }
+                    >
+                      <StudioTabBar s={s} onNewTab={newStudioTab} />
                     </If>
                   </If>
                   <Action
@@ -609,7 +903,9 @@ export function StudioView(props: { w: Workspace }) {
                     text={t('sidebar.addPty')}
                     on={() => open('pty')}
                   />
-                  <View style={{ flex: 1 }} />
+                  <If when={compact() || s.tabs().length === 0}>
+                    <View style={{ flex: 1 }} />
+                  </If>
                   <Action
                     size="xs"
                     variant="ghost"
@@ -703,20 +999,43 @@ export function StudioView(props: { w: Workspace }) {
                     </View>
                   }
                 >
-                  <View style={{ flex: 1, minHeight: 0, padding: s.layout() === 1 ? 0 : 4 }}>
-                    <ResizablePanelGroup
-                      axis="vertical"
-                      handleAccessibilityLabel="Resize rows"
-                      handleStyle={{ height: s.layout() === 1 ? 0 : 1, backgroundColor: colors().line }}
-                      style={{ flex: 1, minHeight: 0 }}
-                    >
-                      <ResizablePanel minSize={165}>
-                        <Split s={s} child={child} start={0} />
-                      </ResizablePanel>
-                      <ResizablePanel minSize={165} visible={s.visible().length > 2}>
-                        <Split s={s} child={child} start={2} />
-                      </ResizablePanel>
-                    </ResizablePanelGroup>
+                  <View
+                    style={{
+                      flex: 1,
+                      minHeight: 0,
+                      padding:
+                        s.activeTab()?.tree.kind === 'split' && !s.activeTab()?.zoomedPaneId
+                          ? 3
+                          : 0,
+                    }}
+                  >
+                    <If when={s.activeTab()}>
+                      {(active) => (
+                        <If
+                          when={active().zoomedPaneId ? s.paneById(active().zoomedPaneId!) : null}
+                          else={
+                            <SplitTreeView
+                              s={s}
+                              child={child}
+                              splitLaunch={splitLaunch}
+                              node={() => active().tree}
+                              inSplit={() => active().tree.kind === 'split'}
+                            />
+                          }
+                        >
+                          {(zoomed) => (
+                            <Tile
+                              s={s}
+                              child={child}
+                              splitLaunch={splitLaunch}
+                              pane={zoomed()}
+                              inSplit={false}
+                              zoomed
+                            />
+                          )}
+                        </If>
+                      )}
+                    </If>
                   </View>
                 </If>
               </View>
@@ -786,6 +1105,9 @@ export function StudioView(props: { w: Workspace }) {
             close={() => pinSshModal.set(null)}
           />
         )}
+      </If>
+      <If when={templateModal()}>
+        <SaveWorkspaceTemplateSheet s={s} close={() => templateModal.set(false)} />
       </If>
       <If when={s.closeGuard()}>
         {(guard) => (
@@ -993,6 +1315,50 @@ function PinSshDirSheet(props: {
     <Sheet title={t('ssh.pinDirTitle', { name: host.label })} close={close} notice={err()}>
       <Field id="pin-ssh-path" title={t('ssh.remotePath')} value={path} submit={() => void pin()} />
       <Action primary id="confirm-pin-ssh-dir" text={t('ssh.pinConfirm')} on={() => void pin()} />
+    </Sheet>
+  );
+}
+
+function SaveWorkspaceTemplateSheet(props: { s: Studio; close: () => void }) {
+  const { s, close } = props;
+  const name = signal('');
+  const err = signal('');
+  const paneCount = () =>
+    s.tabs().reduce((sum, tab) => sum + splitLeaves(tab.tree).length, 0);
+  const save = async () => {
+    try {
+      err.set('');
+      await s.saveWorkspaceTemplate(name());
+      close();
+    } catch (e) {
+      err.set(e instanceof Error ? e.message : String(e));
+    }
+  };
+  return (
+    <Sheet title={t('template.saveTitle')} close={close} notice={err()}>
+      <View testID="save-workspace-template-sheet" style={{ gap: 10 }}>
+        <Text style={{ fontSize: 12, color: colors().secondary }}>
+          {t('template.summary', { tabs: s.tabs().length, panes: paneCount() })}
+        </Text>
+        <Field
+          id="workspace-template-name"
+          title={t('template.nameLabel')}
+          placeholder={t('template.namePlaceholder')}
+          value={name}
+          submit={() => void save()}
+        />
+        <View style={{ ...row, justifyContent: 'flex-end', gap: 8 }}>
+          <Action size="sm" text={t('common.cancel')} on={close} />
+          <Action
+            size="sm"
+            primary
+            id="confirm-save-workspace-template"
+            text={t('template.confirmSave')}
+            disabled={!name().trim()}
+            on={() => void save()}
+          />
+        </View>
+      </View>
     </Sheet>
   );
 }

@@ -23,11 +23,13 @@ export function CommandPalette(props: { w: Workspace; close: () => void }) {
 
   const allItems = (): PaletteItem[] => {
     const gStudio = t('palette.group.studio');
+    const gTemplates = t('palette.group.templates');
     const gSsh = t('palette.group.ssh');
     const gView = t('palette.group.view');
     const gBot = t('palette.group.bot');
     const gAppear = t('palette.group.appearance');
     const focused = w.studio.focused();
+    const templates = w.studio.templates();
     return [
       {
         id: 'new-terminal',
@@ -56,6 +58,53 @@ export function CommandPalette(props: { w: Workspace; close: () => void }) {
       ...(focused
         ? [
             {
+              id: 'split-right',
+              group: gStudio,
+              label: t('palette.cmd.splitRight'),
+              keywords: 'split right horizontal terminal cwd 左右 分屏 终端',
+              icon: 'columns' as Glyph,
+              shortcut: '⌘D',
+              run: () => {
+                w.view.set('Studio');
+                w.studio.splitWithTerminal('horizontal', focused);
+              },
+            },
+            {
+              id: 'split-down',
+              group: gStudio,
+              label: t('palette.cmd.splitDown'),
+              keywords: 'split down vertical terminal cwd 上下 分屏 终端',
+              icon: 'rows' as Glyph,
+              shortcut: '⌘⏎',
+              run: () => {
+                w.view.set('Studio');
+                w.studio.splitWithTerminal('vertical', focused);
+              },
+            },
+            {
+              id: 'split-harness',
+              group: gStudio,
+              label: t('palette.cmd.splitHarness'),
+              keywords: 'split harness acp cli agent hybrid 分屏 智能体',
+              icon: 'harness' as Glyph,
+              run: () => {
+                w.view.set('Studio');
+                w.dispatchCommand('split-harness');
+              },
+            },
+            {
+              id: 'zoom-pane',
+              group: gStudio,
+              label: t('palette.cmd.zoomPane'),
+              keywords: 'zoom maximize restore pane split 最大化 还原 窗格 分屏',
+              icon: 'maximize' as Glyph,
+              shortcut: '⌘⌥Z',
+              run: () => {
+                w.view.set('Studio');
+                w.studio.toggleZoomPane(focused);
+              },
+            },
+            {
               id: 'close-pane',
               group: gStudio,
               label: t('palette.cmd.closePane'),
@@ -63,11 +112,58 @@ export function CommandPalette(props: { w: Workspace; close: () => void }) {
               icon: 'close' as Glyph,
               shortcut: '⌘W',
               run: () => {
-                w.studio.end(focused);
+                w.studio.closeFocusedPane();
               },
             },
           ]
         : []),
+      {
+        id: 'recent-tab',
+        group: gStudio,
+        label: t('palette.cmd.recentTab'),
+        keywords: 'recent tab switch mru 最近 标签 切换',
+        icon: 'studio',
+        shortcut: '⌘⌥M',
+        run: () => {
+          w.view.set('Studio');
+          w.studio.toggleRecentTab();
+        },
+      },
+      {
+        id: 'save-workspace-template',
+        group: gStudio,
+        label: t('palette.cmd.saveTemplate'),
+        keywords: 'save workspace template named layout 保存 命名 工作区 模板 布局',
+        icon: 'bookmark',
+        shortcut: '⌘⇧S',
+        run: () => {
+          w.view.set('Studio');
+          w.dispatchCommand('save-template');
+        },
+      },
+      ...templates.flatMap((tpl) => [
+        {
+          id: 'restore-template-' + tpl.id,
+          group: gTemplates,
+          label: t('palette.cmd.restoreTemplate', { name: tpl.name }),
+          keywords: `restore workspace template ${tpl.name} 恢复 命名 工作区 模板`,
+          icon: 'studio' as Glyph,
+          run: () => {
+            w.view.set('Studio');
+            void w.studio.restoreWorkspaceTemplate(tpl.id).catch(w.studio.fail);
+          },
+        },
+        {
+          id: 'delete-template-' + tpl.id,
+          group: gTemplates,
+          label: t('palette.cmd.deleteTemplate', { name: tpl.name }),
+          keywords: `delete remove workspace template ${tpl.name} 删除 工作区 模板`,
+          icon: 'trash' as Glyph,
+          run: () => {
+            void w.studio.deleteWorkspaceTemplate(tpl.id).catch(w.studio.fail);
+          },
+        },
+      ]),
       {
         id: 'layout-1',
         group: gStudio,

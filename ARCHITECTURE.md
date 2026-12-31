@@ -36,7 +36,7 @@
 ### 1.2 四条架构铁律（避坑准则）
 1. **绝不编写“终端 ANSI 字符转聊天气泡”解析器**：彻底摒弃 Alma/`herdr` 式针对每个 CLI 硬抠终端文本的脆弱路线。凡是 GUI 卡片化交互，一律走标准 **ACP (Agent Client Protocol, JSON-RPC 2.0 over stdio)**；凡是不支持 ACP 的 CLI，一律走原生 PTY 终端面板直通渲染。
 2. **统一内部事件总线 (`UnifiedEvent`)**：三大 HTTP LLM API 的 SSE 流与本地 ACP CLI 的输出在底层全部收敛为同一套结构化事件流，前端 80% 以上的流式消息、思考块、工具状态组件直接复用。
-3. **零 DOM 终端自绘**：不引入 `xterm.js` 等重 DOM 终端库，基于 NSH 原生提供的 **`GpuView` (`wgpu`) + 纯 Rust `vt100` 状态机 + 1×1 透明光标跟随 IME 输入代理**，一套 Rust 渲染管线同时在桌面端（Metal/DX12/Vulkan）与 Web 端（WASM + WebGPU/WebGL2）实现 120FPS 终端渲染与断线秒恢复。
+3. **零 DOM 终端自绘**：不引入 `xterm.js` 等重 DOM 终端库，基于 NSH 原生提供的 **`GpuView` (`wgpu`) + 自研纯 Rust `negiko-term`（融合 Congminal VT/Grid/Reflow/Search/Links/OSC 7 & 133/Kitty 16 MiB RGBA 图形管线与共享资源预算）+ 1×1 透明光标跟随 IME 输入代理**，一套 Rust 渲染管线同时在桌面端（Metal/DX12/Vulkan）与 Web 端（WASM + WebGPU/WebGL2）实现 120FPS 终端渲染与断线秒恢复。
 4. **内核与传输解耦**：本地中间件能力封装为独立库 `negiko-node`。原生桌面端可在进程内直接嵌入运行（开箱即用无需起后台），也可编译为几 MB 的单文件无头守护进程 `negikod` 反向连接云端 `negiko-hub` 接受网页端远程操控。
 
 ---
@@ -63,7 +63,7 @@ flowchart TD
         NodeCore["negiko-node (自研本地中间件内核)"]
         LocalKeys["本机 API 配置 (~/.config/negiko)"]
         ACPHost["ACP 进程宿主 (stdio JSON-RPC)"]
-        PTYHost["原生 PTY 引擎 (portable-pty + vt100 快照)"]
+        PTYHost["原生 PTY 引擎 (portable-pty + negiko-term 快照)"]
         LocalOps["本地程序与系统控制器 (带三级安全闸门)"]
 
         DesktopUI <-->|"进程内 Channel 或本地 IPC"| NodeCore
@@ -118,19 +118,29 @@ negiko/
 │   │       ├── completions.rs      # OpenAI POST /v1/chat/completions 适配器
 │   │       └── messages.rs         # Anthropic POST /v1/messages 适配器
 │   │
-│   ├── negiko-term/                # [Native + WASM] 纯 Rust 终端网格与 wgpu 渲染内核
+│   ├── negiko-term/                # [Native + WASM] 纯 Rust Congminal VT/Grid/Reflow/Search/Links/Kitty 16 MiB RGBA + wgpu 渲染内核
 │   │   └── src/
-│   │       ├── lib.rs
-│   │       ├── screen.rs           # vt100::Parser 封装、脏行追踪、快照导出与鼠标选区提取
-│   │       └── renderer.rs         # wgpu 背景网格绘制 + glyphon 字形图集单次渲染管线
+│   │       ├── lib.rs              # ScreenState 门面、快照编解码、选区、搜索、链接与 OSC 7/133
+│   │       ├── vt.rs / term/       # 纯 Rust VT 解析器、紧凑网格、步进式历史重排与宽字符排版
+│   │       ├── graphics/ / image/  # Kitty 16 MiB RGBA 内联图形与 PNG 解码
+│   │       ├── resources/          # 共享内存准入账本 (Budget / Lease / Tracked)
+│   │       └── gpu.rs              # wgpu 背景/字形/Kitty 图形单通道渲染管线 (Unifont + Nerd Fonts)
 │   │
-│   ├── negiko-node/                # [Native] 自研本地中间件核心库
+│   ├── negiko-monitor/             # [Native] 零 sysinfo 原生 (libc/Win32) 与单次 SSH 远端监控 (256 KiB 预算)
+│   │   └── src/
+│   │       ├── lib.rs              # LocalMonitor / Top-5 进程 / 网络吞吐增量 (100% 安全对外 API)
+│   │       ├── native.rs / disk/   # 原生 CPU/内存/卷元数据采样
+│   │       └── remote.rs           # 单次有界 ssh /proc + df + ps 远端 Linux 采样
+│   │
+│   ├── negiko-node/                # [Native] 自研本地中间件核心库 (#![forbid(unsafe_code)])
 │   │   └── src/
 │   │       ├── lib.rs
 │   │       ├── config.rs           # node.toml 解析与安全策略
 │   │       ├── acp_host.rs         # 基于 agent-client-protocol 的 stdio 宿主与 Diff/审批拦截
-│   │       ├── pty_manager.rs      # portable-pty 进程池 + 常驻 vt100 状态机
-│   │       ├── local_ops.rs        # 本地应用唤起、安全沙箱目录树、Git 状态、自定义 Recipe
+│   │       ├── pi_host.rs          # Pi --mode rpc 原生宿主
+│   │       ├── pty_manager.rs      # portable-pty 进程池 + 常驻 negiko-term 状态机 + 前台进程检测
+│   │       ├── ssh.rs / sftp.rs    # 统一 SSH 通道、~/.ssh/config 发现与有界 SFTP v3 客户端
+│   │       ├── local_ops.rs        # 本地应用唤起、安全沙箱目录树、Git/Worktree、自定义 Recipe
 │   │       └── hub_connector.rs    # 反向 WSS 重连状态机、配对握手与心跳
 │   │
 │   ├── negiko-hub/                 # [Native Bin] 多人 Web 服务端网关
@@ -174,7 +184,8 @@ negiko/
 | 异步与网络 | `tokio`, `axum`, `tokio-tungstenite`, `reqwest` | Rust 生态标准组合；注意 `negiko-protocol` 与 `negiko-term` 禁用 `tokio` 原生特性以保证 `wasm32` 编译纯净 |
 | SSE 流解析 | `eventsource-stream` + `futures-util` | 稳定处理跨 chunk 拆包的 SSE `event:` 与 `data:` 帧 |
 | ACP 协议 | `agent-client-protocol`, `agent-client-protocol-schema` | Zed 官方维护的 Rust 原生 ACP 标准实现，免手写底层 JSON-RPC 状态机 |
-| 伪终端与解析 | `portable-pty`, `vt100` | `portable-pty` 跨 macOS/Linux/Win ConPTY 最稳；`vt100` 纯 Rust 零系统依赖可同时跑在服务端与 WASM |
+| 伪终端与解析 | `portable-pty`, `negiko-term` | `portable-pty` 跨 macOS/Linux/Win ConPTY 最稳；`negiko-term` 融合 Congminal 纯 Rust VT/Grid/Reflow/Search/Links/OSC 7 & 133/Kitty 图形引擎，零 OS 依赖可同时跑在服务端与 WASM |
+| 系统监控 | `negiko-monitor` (`libc` / Win32 / `ssh`) | 零 `sysinfo`、256 KiB 共享预算，隔离全部 OS FFI 保持 `negiko-node` `#![forbid(unsafe_code)]`，支持本机原生与远端 Linux 单次 SSH 采样 |
 | GPU 终端文字 | `wgpu`, `glyphon` (基于 `cosmic-text`) | `glyphon` 原生支持 CJK 宽字符排版、Fallback 字体与纹理图集缓存，极易嵌入 NSH `GpuView` |
 | 数据库与加密 | `sqlx` (SQLite), `chacha20poly1305`, `argon2` | 单文件 SQLite 易于部署备份；服务端存储的共享/个人 API Key 必须经 AEAD 加密落盘 |
 | 文件差异对比 | `similar` | 在 `negiko-node` 拦截 ACP 文件修改时，快速生成结构化 Unified Diff 行数据 |
@@ -264,7 +275,7 @@ pub enum UnifiedEvent {
    - 固定 17 字节包头 + 原始负载：`[1 Byte FrameKind][16 Bytes PtySessionUuid][Raw Bytes]`
    - `0x01`: `PtyStdin`（前端键盘/IME 输入发往本地 PTY）
    - `0x02`: `PtyStdout`（本地 PTY 输出流推往前端或用于增量更新）
-   - `0x03`: `ScreenSnapshot`（重连时下发经压缩的 `vt100` 当前屏幕完整二维状态）
+   - `0x03`: `ScreenSnapshot`（重连时下发经压缩的 `negiko-term` 当前屏幕完整二维状态）
 
 ---
 
@@ -306,7 +317,7 @@ pub enum UnifiedEvent {
 
 ### 6.2 原生 PTY 托管模块 (`pty_manager.rs`)
 - 使用 `portable-pty` 拉起系统默认 Shell（macOS `zsh`、Linux `bash`、Windows PowerShell）或任意非 ACP 命令行程序，自动注入 `TERM=xterm-256color`、`COLORTERM=truecolor`。
-- **双路输出管道**：PTY Master 读出的每一个字节块，一方面通过 Binary Frame `0x02` 实时推给正在订阅的前端，另一方面同步喂给常驻内存的 `negiko_term::Screen` (`vt100::Parser`，默认保留 5,000 行回滚缓冲)。
+- **双路输出管道**：PTY Master 读出的每一个字节块，一方面通过 Binary Frame `0x02` 实时推给正在订阅的前端，另一方面同步喂给常驻内存的 `negiko_term::ScreenState`（纯 Rust Congminal VT/Grid/Reflow 状态机，默认保留 5,000 行回滚缓冲与 OSC 7/133 语义追踪）。
 - **断线重连零丢失**：网页关闭或刷新后再次点开该终端会话时，中间件先发送一帧 `0x03 ScreenSnapshot` 瞬间还原当前完整屏幕（含颜色、光标位置与 TUI 画面），再无缝衔接实时输出流。
 
 ### 6.3 本地程序与系统操作器 (`local_ops.rs`)
@@ -330,18 +341,18 @@ pub enum UnifiedEvent {
 
 ```mermaid
 flowchart LR
-    Stream["PTY Binary Frame / Snapshot"] --> Parser["vt100::Parser (二维 Cell 矩阵 + Dirty Rows)"]
-    Parser --> BgPass["wgpu Pass 1: Instanced Quads (背景色块 / 光标 / 鼠标选区反色)"]
-    Parser --> TextPass["wgpu Pass 2: glyphon TextRenderer (等宽字体 + CJK + Nerd Font 图集)"]
+    Stream["PTY Binary Frame / Snapshot"] --> Parser["negiko-term ScreenState (Congminal VT / Reflow / OSC 7 & 133 / Kitty 16 MiB RGBA)"]
+    Parser --> BgPass["wgpu Pass 1: Instanced Quads (背景色块 / 光标 / 选区 / 搜索高亮)"]
+    Parser --> TextPass["wgpu Pass 2: Bitmap Atlas + Kitty RGBA (Unifont BMP + Nerd Fonts + 内联图片)"]
     BgPass --> Surface["NSH GpuView (Desktop: Metal/DX12/Vulkan | Web: WebGPU/WebGL2)"]
     TextPass --> Surface
 ```
 
-### 输入法（IME）与剪贴板交互方案
+### 输入法（IME）、拖拽与剪贴板交互方案
 - **光标跟随透明输入代理**：在 TSX 的 `<TerminalPane />` 组件中，`GpuView` 上层覆盖一个尺寸 `1px × 1px`、`opacity: 0` 的原生 NSH `TextInput`；
-- 每当 `vt100` 光标位置 `(row, col)` 变化时，`negiko-nshm` 同步更新该隐藏输入框的相对像素偏移 `(col * cell_px_w, (row + 1) * cell_px_h)`；
+- 每当 `negiko-term` 光标位置 `(row, col)` 变化时，`negiko-nshm` 同步更新该隐藏输入框的相对像素偏移 `(col * cell_px_w, (row + 1) * cell_px_h)`；
 - **效果**：无论是 macOS 原生窗口还是浏览器网页，敲中文时系统拼音候选框都会精准吸附在终端光标正下方；提交上屏字符串直接转为 `0x01 PtyStdin` 二进制帧发送；特殊按键（`Ctrl+C`、`Tab`、`Esc`、方向键）在 `onKeyDown` 层直接映射为标准 VT 转义序列。
-- **鼠标选词复制**：完全在 Rust 网格层根据鼠标按下/拖拽的像素坐标换算 `(row, col)` 选区区间并高亮，复制时直接从 `vt100` 提取对应行文本写入剪贴板。
+- **鼠标选词复制、多行粘贴保护与文件拖拽**：完全在 Rust 网格层根据鼠标按下/拖拽/双击/三击的像素坐标换算 `(row, col)` 选区区间并高亮，复制时直接从 `negiko-term` 提取对应行文本写入剪贴板；支持 `Cmd/Ctrl+F` 全文搜索、多行粘贴确认守卫 (`PasteGuard`) 与本地文件/链接拖入 POSIX 单引号转义注入。
 
 ---
 
@@ -528,7 +539,7 @@ models = ["claude-sonnet-4-5", "claude-opus-4-5"]
 - **验收标准 (DoD)**：编写一个最小命令行集成测试，在**同一个 `CanonicalThread` 会话**中先用 `completions` 提问，第 2 轮切到 `messages` 追问，第 3 轮切到 `responses` 调用工具，全程输出干净一致的 `UnifiedEvent` 且上下文完全衔接。
 
 ### Phase 2：自研本地中间件内核与守护进程 (`negiko-node` + `negikod` + `negiko-term` 状态层)
-- [ ] 在 `negiko-term` 中封装 `vt100::Parser`，实现字节流喂入、脏行标记与 `ScreenSnapshot` 序列化。
+- [ ] 在 `negiko-term` 中构建纯 Rust `ScreenState`，实现字节流喂入、历史重排、脏行标记与 `ScreenSnapshot` 序列化。
 - [ ] 在 `negiko-node` 中接入 `portable-pty`，打通本地 WebSocket 二进制帧 `0x01/0x02/0x03` 读写与 `resize`。
 - [ ] 在 `negiko-node` 中接入 `agent-client-protocol`，实现 `acp_host`（子进程管理、文件写入 `similar` Diff 拦截、`oneshot` 挂起权限审批）。
 - [ ] 实现 `local_ops`（白名单目录校验、打开本地编辑器、Git 状态读取、三级安全模式拦截）并封装出 `negikod` CLI。
@@ -562,3 +573,18 @@ models = ["claude-sonnet-4-5", "claude-opus-4-5"]
   - `AcpAgentPane` 集成模型/思考/模式/配置控制条、上下文进度与费用胶囊、折叠式 `Plan` 清单、`/` 命令补全、Pi 流式 `Steer`/`Queue`、`Sub-agent Report` 汇报卡及历史转录全文恢复与原位 `Resume`。
   - Studio 新增右侧可折叠 `WorkspaceInspector`（内联文件树 + `Editor` 编辑保存、Git Diff/Stage/Commit/Worktrees、Recipes）、侧边栏右键 `ContextMenu`、`ToastStack` 后台提醒及工作树隔离/子代理派发。
   - `BotView` 新增多话题切换、`◀ 1 / N ▶` 非破坏性分支切换、Web/规则/MCP/子代理工具开关、`SettingsModal` 集成 `Pi RPC` 驱动与 `MCP Servers` 配置探测，并在底栏展示实时配额与在线节点数。
+
+### v5 `Negiko × Congminal` 统一架构 (Stages M1–M4)
+- **Stage M1 — 纯 Rust Congminal 终端引擎与 Pure-P2 项目树**：
+  - `negiko-term` 全面升级为 Congminal 纯 Rust VT/Grid/步进式历史重排/全文搜索/URL 与文件路径链接/OSC 7 & 133 Shell 语义集成/Kitty 16 MiB RGBA 内联图形与共享内存准入账本。
+  - Pure-P2 项目树侧边栏区分品牌化 Harness 图标（`agy`、`codex`、`claude`、`pi`、`gemini`、`opencode`）与 `>_` 原生终端，集成 `Cmd/Ctrl+F` 搜索胶囊、多行粘贴保护 (`PasteGuard`) 与 OSC 133 命令退出徽章（`✓` / `!`）。
+- **Stage M2 — 统一 SSH/SFTP v3 通道、全局命令面板与前台任务防误关**：
+  - `negiko-node` 新增 `ssh.rs`（防 `-flag` 注入校验、`~/.ssh/config` 发现、端口转发、远端 Git 只读状态/Diff 与零守护远端 Harness）与有界原子写 `sftp.rs`（SFTP v3 客户端）；Studio 项目树/检查器与 Bot 助手共享同一 SSH/SFTP 通道。
+  - 新增 VS Code 风格全局命令面板 (`⌘P` / `F1`，带右侧等宽快捷键键帽) 与基于 `pty.foreground_query` 的前台进程防误关弹窗 (`CloseGuard`)。
+- **Stage M3 — 零 `sysinfo` 原生/SSH 监控与跨窗格通知中心**：
+  - 新增 `crates/negiko-monitor`（256 KiB 预算、零 `sysinfo`，封装 Unix `libc` / Win32 FFI 与单次有界 SSH Linux `/proc` + `df` + `ps` 采样，保持 `negiko-node` `#![forbid(unsafe_code)]` 且零后台常驻轮询）。
+  - 右侧 `WorkspaceInspector` 新增 `监控` (`Monitor`) 标签页（CPU/内存/磁盘/网络吞吐 + Top-5 进程 + 可配置超限告警 + 隐藏/切页即停）与 `通知与脚本` 跨窗格通知中心（点击直达对应会话），侧边栏非焦点会话支持琥珀色未读输出提示点 (`•`)。
+- **Stage M4 — 多标签页栏、任意嵌套混合分屏树、命名工作区模板与 GPL-3.0-only 许可同步**：
+  - Studio 顶部 `42px` 标题栏集成可横向滚动的 Congminal 多标签页栏（双击重命名、中键关闭、固定标签防误关保护、`⌘⌥1..8` / `⌘⌥M` 最近标签切换、未读与退出状态微徽章），并保留 `Single`/`Split`/`Grid` 快捷切换兼容。
+  - 基于递归二元 `SplitNode` 树支持任意深度 `Harness + Terminal` 混合嵌套分屏（`⌘D` 左右分屏、`⌘Enter` 上下分屏并自动继承 OSC 7 实时 `shell_cwd` 与 SSH 通道、`⌘⌥Z` 临时最大化还原、`⌘⌥+方向键` 相邻分屏跳转）、终端文件拖入 POSIX 引号转义以及命名工作区模板保存与一键恢复（`⌘⇧S` / `⌘P`）。
+  - 全仓库统一采用 **`GPL-3.0-only`** 许可，根目录配齐 `LICENSE`、`NOTICE` 与 `assets/licenses/*` 第三方许可声明。

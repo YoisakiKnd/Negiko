@@ -37,10 +37,76 @@ export function Shell(props: { w: Workspace }) {
     }),
     keymap.bind('mod+w', () => {
       if (w.view() === 'Studio' && !w.settings() && !w.commandPalette()) {
-        const f = w.studio.focused();
-        if (f) w.studio.end(f);
+        w.studio.closeFocusedPane();
       }
     }),
+    keymap.bind('mod+d', () => {
+      if (w.view() === 'Studio' && !w.settings() && !w.commandPalette()) {
+        w.studio.splitWithTerminal('horizontal');
+      }
+    }),
+    keymap.bind('mod+enter', () => {
+      if (
+        w.view() === 'Studio' &&
+        !w.settings() &&
+        !w.commandPalette() &&
+        w.studio.focused()?.kind === 'pty'
+      ) {
+        w.studio.splitWithTerminal('vertical');
+      }
+    }),
+    keymap.bind('mod+alt+z', () => {
+      if (w.view() === 'Studio' && !w.settings() && !w.commandPalette()) {
+        w.studio.toggleZoomPane();
+      }
+    }),
+    keymap.bind('mod+alt+arrowleft', () => {
+      if (w.view() === 'Studio' && !w.settings() && !w.commandPalette()) {
+        w.studio.focusAdjacentSplit('left');
+      }
+    }),
+    keymap.bind('mod+alt+arrowright', () => {
+      if (w.view() === 'Studio' && !w.settings() && !w.commandPalette()) {
+        w.studio.focusAdjacentSplit('right');
+      }
+    }),
+    keymap.bind('mod+alt+arrowup', () => {
+      if (w.view() === 'Studio' && !w.settings() && !w.commandPalette()) {
+        w.studio.focusAdjacentSplit('up');
+      }
+    }),
+    keymap.bind('mod+alt+arrowdown', () => {
+      if (w.view() === 'Studio' && !w.settings() && !w.commandPalette()) {
+        w.studio.focusAdjacentSplit('down');
+      }
+    }),
+    keymap.bind('mod+alt+m', () => {
+      if (w.view() === 'Studio' && !w.settings() && !w.commandPalette()) {
+        w.studio.toggleRecentTab();
+      }
+    }),
+    keymap.bind('mod+shift+[', () => {
+      if (w.view() === 'Studio' && !w.settings() && !w.commandPalette()) {
+        w.studio.stepTab(-1);
+      }
+    }),
+    keymap.bind('mod+shift+]', () => {
+      if (w.view() === 'Studio' && !w.settings() && !w.commandPalette()) {
+        w.studio.stepTab(1);
+      }
+    }),
+    keymap.bind('mod+shift+s', () => {
+      if (w.view() === 'Studio' && !w.settings() && !w.commandPalette()) {
+        w.dispatchCommand('save-template');
+      }
+    }),
+    ...([0, 1, 2, 3, 4, 5, 6, 7] as const).map((idx) =>
+      keymap.bind(`mod+alt+${idx + 1}`, () => {
+        if (w.view() === 'Studio' && !w.settings() && !w.commandPalette()) {
+          w.studio.switchTabByIndex(idx);
+        }
+      }),
+    ),
     keymap.bind('mod+1', () => {
       if (w.view() === 'Studio') w.studio.arrange(1);
     }),

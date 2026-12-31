@@ -1,4 +1,5 @@
 import { expect, open, test, type StubRequest } from 'nsh/test';
+import { formatDroppedFileUris } from './src/components/TerminalPane';
 import type { Provider } from './src/types';
 
 const base = 'http://127.0.0.1:8787/api/v1/';
@@ -1688,4 +1689,172 @@ test('Stage M3: Zero-sysinfo Monitor tab (local + remote SSH), zero-idle polling
   await app.waitFor('clear-notifications');
   await app.press('clear-notifications');
   await app.waitFor('暂无跨窗格事件通知');
+});
+
+test('Stage M4: Multi-Tab Bar, MRU toggle (⌘⌥M) & pinned-tab close protection', async () => {
+  await using app = await signedIn('macos', { 'negiko.locale': 'zh-CN' }, 1280);
+  await app.press('Close');
+  await app.press('Studio');
+
+  // Launch first terminal -> creates Tab 1 in studio-tab-bar
+  await app.press('launch-pty-in-n1-/work');
+  await app.press('打开终端');
+  await app.waitFor('studio-tab-bar');
+  await app.waitFor('new-studio-tab');
+  const firstId = historyOf(app).sessions[0].id;
+  await app.waitFor('1 · Tab 1');
+
+  // Click `+` new-studio-tab -> creates second distinct tab
+  await app.press('new-studio-tab');
+  await app.waitFor('2 · Tab 2');
+  const secondId = historyOf(app).sessions.find((s) => s.id !== firstId)!.id;
+  expect(app.layout('tile-' + secondId)).toBeTruthy();
+  expect(app.layout('tile-' + firstId)).toBeNull();
+
+  // Toggle back to most-recently-used tab via Command Palette (`cmd-recent-tab`)
+  await app.press('command-palette-btn');
+  await app.waitFor('global-command-palette');
+  await app.type('command-palette-input', '最近');
+  await app.waitFor('cmd-recent-tab');
+  await app.press('cmd-recent-tab');
+  await app.waitFor('tile-' + firstId);
+
+  // Pin Tab 1 -> renders pinned badge, hides close button, blocks ⌘W with protection toast
+  await app.press('1 · Tab 1');
+  await app.press('固定标签页 >> nth=0');
+  await app.waitFor('📌');
+
+  await app.press('command-palette-btn');
+  await app.waitFor('global-command-palette');
+  await app.type('command-palette-input', '关闭当前窗格');
+  await app.waitFor('cmd-close-pane');
+  await app.press('cmd-close-pane');
+  await app.waitFor('标签已固定，请先取消固定后再关闭');
+  // Pinned Tab 1 stays alive!
+  expect(app.layout('tile-' + firstId)).toBeTruthy();
+
+  // Unpin Tab 1 -> now closing succeeds
+  await app.press('取消固定标签页');
+  await app.waitUntil(() => !app.texts().includes('📌'));
+  await app.press('关闭标签页 >> nth=0');
+  await app.waitUntil(() => !app.texts().includes('1 · Tab 1'));
+  await app.waitFor('tile-' + secondId);
+});
+
+test('Stage M4: Arbitrary nested hybrid split tree (2 PTY + 1 Harness), OSC 7 CWD inheritance, temporary zoom & file drop escaping', async () => {
+  // Unit assertion for Congminal-style POSIX shell quoting of dropped file:// URIs & links
+  expect(formatDroppedFileUris(['file:///tmp/my%20file.rs', "file:///tmp/it's.txt"])).toBe(
+    "'/tmp/my file.rs' '/tmp/it'\\''s.txt'",
+  );
+  expect(formatDroppedFileUris(['file:///C:/Users/dev/a%20b.ts'], ['https://example.com/x'])).toBe(
+    "'C:/Users/dev/a b.ts' 'https://example.com/x'",
+  );
+
+  await using app = await signedIn('macos', { 'negiko.locale': 'zh-CN' }, 1280);
+  await app.press('Close');
+  await app.press('Studio');
+
+  // 1. Open Terminal #1 in /work and emit OSC 7 shell_cwd -> /work/projects/app-a
+  await app.press('launch-pty-in-n1-/work');
+  await app.press('打开终端');
+  await app.waitFor('terminal-grid');
+  const p1 = historyOf(app).sessions[0];
+  await app.paste('terminal-input', {
+    text: '\x1b]7;file://localhost/work/projects/app-a\x07ready',
+  });
+  await app.waitFor('terminal-grid');
+
+  // 2. Split horizontally right -> new Terminal #2 inherits live OSC 7 cwd (/work/projects/app-a)!
+  await app.press('split-right-' + p1.id);
+  await app.waitUntil(() => historyOf(app).sessions.length === 2);
+  const p2 = historyOf(app).sessions.find((s) => s.id !== p1.id)!;
+  expect(p2.cwd).toBe('/work/projects/app-a');
+  await app.waitFor('tile-' + p1.id);
+  await app.waitFor('tile-' + p2.id);
+
+  // 3. Split Terminal #2 vertically with a Harness CLI agent (`codex`) -> 3-pane hybrid nested binary split tree!
+  await app.press('split-harness-' + p2.id);
+  await app.waitFor('启动 CLI 智能体');
+  await app.press('codex');
+  await app.press('启动智能体');
+  await app.waitFor('acp-input');
+  const p3 = historyOf(app).sessions.find((s) => s.kind === 'acp')!;
+  expect(p3.cwd).toBe('/work/projects/app-a');
+
+  // All 3 panes (2 Terminals + 1 Harness) coexist simultaneously in a single tab (×3 badge)!
+  expect(app.layout('tile-' + p1.id)).toBeTruthy();
+  expect(app.layout('tile-' + p2.id)).toBeTruthy();
+  expect(app.layout('tile-' + p3.id)).toBeTruthy();
+  expect(app.texts()).toContain('×3');
+
+  // 4. Temporary Zoom (⌘⌥Z) hides sibling panes and renders zoomed-pane-badge; clicking badge restores all 3 panes
+  await app.press('zoom-pane-' + p3.id);
+  await app.waitFor('zoomed-pane-badge');
+  expect(app.layout('tile-' + p3.id)).toBeTruthy();
+  expect(app.layout('tile-' + p1.id)).toBeNull();
+  expect(app.layout('tile-' + p2.id)).toBeNull();
+
+  await app.press('zoomed-pane-badge');
+  await app.waitUntil(() => !app.layout('zoomed-pane-badge'));
+  expect(app.layout('tile-' + p1.id)).toBeTruthy();
+  expect(app.layout('tile-' + p2.id)).toBeTruthy();
+  expect(app.layout('tile-' + p3.id)).toBeTruthy();
+});
+
+test('Stage M4: Save & 1-click restore Named Workspace Template (multi-tab + hybrid split)', async () => {
+  await using app = await signedIn('macos', { 'negiko.locale': 'zh-CN' }, 1280);
+  await app.press('Close');
+  await app.press('Studio');
+
+  // Build a 2-tab workspace: Tab 1 (pinned, hybrid Terminal + codex split) + Tab 2 (Terminal)
+  await app.press('launch-pty-in-n1-/work');
+  await app.press('打开终端');
+  await app.waitFor('terminal-grid');
+  const t1 = historyOf(app).sessions[0];
+
+  await app.press('split-harness-' + t1.id);
+  await app.press('codex');
+  await app.press('启动智能体');
+  await app.waitFor('acp-input');
+  await app.waitFor('×2');
+
+  // Pin Tab 1
+  await app.press('固定标签页');
+  await app.waitFor('📌');
+
+  // Add Tab 2
+  await app.press('new-studio-tab');
+  await app.waitFor('2 · Tab 2');
+
+  // Save layout as Named Workspace Template via Command Palette
+  await app.press('command-palette-btn');
+  await app.waitFor('global-command-palette');
+  await app.type('command-palette-input', '命名工作区');
+  await app.waitFor('cmd-save-workspace-template');
+  await app.press('cmd-save-workspace-template');
+  await app.waitFor('save-workspace-template-sheet');
+  await app.type('workspace-template-name', '全栈联调工作区');
+  await app.press('confirm-save-workspace-template');
+  await app.waitFor('已保存工作区模板「全栈联调工作区」');
+
+  // Close all existing tabs (unpin Tab 1 first)
+  await app.press('关闭标签页');
+  await app.press('取消固定标签页');
+  await app.press('关闭标签页');
+  await app.waitUntil(() => !app.layout('studio-tab-bar'));
+
+  // Restore "全栈联调工作区" from Command Palette in 1 click!
+  await app.press('command-palette-btn');
+  await app.waitFor('global-command-palette');
+  await app.type('command-palette-input', '全栈联调工作区');
+  await app.waitFor('恢复工作区：全栈联调工作区');
+  await app.press('恢复工作区：全栈联调工作区');
+
+  // Verify pinned Tab 1 with ×2 hybrid split (Terminal + Harness) and Tab 2 are reconstructed!
+  await app.waitFor('已恢复工作区「全栈联调工作区」');
+  await app.waitFor('studio-tab-bar');
+  await app.waitFor('📌');
+  await app.waitFor('×2');
+  await app.waitFor('terminal-grid');
+  await app.waitFor('acp-input');
 });

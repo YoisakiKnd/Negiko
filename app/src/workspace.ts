@@ -62,11 +62,29 @@ export class Workspace {
   readonly monitorAlertThreshold = signal(90);
   readonly notifications = signal<WorkspaceNotice[]>([]);
   readonly commandAction = signal<{
-    kind: 'new-acp' | 'new-pty' | 'new-pin' | 'new-ssh' | 'new-bot' | 'switch-model';
+    kind:
+      | 'new-acp'
+      | 'new-pty'
+      | 'new-pin'
+      | 'new-ssh'
+      | 'new-bot'
+      | 'switch-model'
+      | 'split-harness'
+      | 'save-template';
     nonce: number;
   } | null>(null);
   private commandSeq = 0;
-  dispatchCommand(kind: 'new-acp' | 'new-pty' | 'new-pin' | 'new-ssh' | 'new-bot' | 'switch-model') {
+  dispatchCommand(
+    kind:
+      | 'new-acp'
+      | 'new-pty'
+      | 'new-pin'
+      | 'new-ssh'
+      | 'new-bot'
+      | 'switch-model'
+      | 'split-harness'
+      | 'save-template',
+  ) {
     this.commandAction.set({ kind, nonce: ++this.commandSeq });
   }
   toggleInspector() {
