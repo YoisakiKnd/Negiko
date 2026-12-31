@@ -40,7 +40,7 @@ struct Slot {
     window: u32,
     last: Instant,
     session: ComputerSession,
-    pending: Option<Uuid>,
+    pending: Option<crate::mobile_pairing::Gate>,
     pending_app: Option<(String, String)>,
     grant: Option<OperatorDecision>,
 }
@@ -220,38 +220,35 @@ impl Slot {
             reason,
         }) = &report.gate
         {
-            let request = Uuid::new_v4();
-            self.pending = Some(request);
-            Some((
-                self.owner.thread.unwrap_or(self.id),
-                UnifiedEvent::PermissionRequired {
-                    request_id: request.to_string(),
-                    session_id: self.id,
-                    title: format!("Computer {target_ref}: {label}"),
-                    detail: reason.clone(),
-                    options: vec![
-                        PermissionOption {
-                            id: if app_prompt { "app" } else { "once" }.into(),
-                            label: if app_prompt {
-                                "Approve app until revoked"
-                            } else {
-                                "Allow once"
-                            }
-                            .into(),
-                            kind: if app_prompt {
-                                PermissionKind::AllowSession
-                            } else {
-                                PermissionKind::AllowOnce
-                            },
+            let gate = crate::mobile_pairing::Gate::new(
+                self.id,
+                format!("Computer {target_ref}: {label}"),
+                reason.clone(),
+                vec![
+                    PermissionOption {
+                        id: if app_prompt { "app" } else { "once" }.into(),
+                        label: if app_prompt {
+                            "Approve app until revoked"
+                        } else {
+                            "Allow once"
+                        }
+                        .into(),
+                        kind: if app_prompt {
+                            PermissionKind::AllowSession
+                        } else {
+                            PermissionKind::AllowOnce
                         },
-                        PermissionOption {
-                            id: "deny".into(),
-                            label: "Deny".into(),
-                            kind: PermissionKind::Deny,
-                        },
-                    ],
-                },
-            ))
+                    },
+                    PermissionOption {
+                        id: "deny".into(),
+                        label: "Deny".into(),
+                        kind: PermissionKind::Deny,
+                    },
+                ],
+            );
+            let event = gate.event.clone();
+            self.pending = Some(gate);
+            Some((self.owner.thread.unwrap_or(self.id), event))
         } else {
             None
         };
@@ -264,6 +261,30 @@ impl Slot {
     }
 }
 impl ComputerSessionManager {
+    pub(super) async fn approvals(
+        &self,
+        epoch: u64,
+    ) -> Result<Vec<negiko_protocol::PendingApprovalSummary>> {
+        let desktop = self.desktop.clone();
+        Ok(tokio::task::spawn_blocking(move || {
+            desktop
+                .lock()
+                .unwrap()
+                .slots
+                .iter()
+                .filter_map(|s| {
+                    if (s.owner.origin == Origin::Hub && s.owner.epoch != epoch)
+                        || s.last.elapsed()
+                            >= Duration::from_secs(if s.pending_app.is_some() { 60 } else { 300 })
+                    {
+                        return None;
+                    }
+                    Some(s.pending.as_ref()?.summary("computer"))
+                })
+                .collect()
+        })
+        .await?)
+    }
     pub(crate) fn new(path: Option<std::path::PathBuf>) -> Result<Self> {
         let policy = crate::engine_load(path.as_deref())?;
         Ok(Self {
@@ -378,7 +399,9 @@ impl ComputerSessionManager {
                 );
                 let slot = slots
                     .iter_mut()
-                    .find(|s| s.id == session_id && s.pending == Some(request_id))
+                    .find(|s| {
+                        s.id == session_id && s.pending.as_ref().is_some_and(|g| g.id == request_id)
+                    })
                     .context("unknown computer decision")?;
                 slot.pending = None;
                 let app = slot.pending_app.take();
@@ -777,8 +800,66 @@ mod tests {
         );
         assert!(remote.try_recv().is_err());
         node.computer_request(Origin::Hub, "", act.clone()).await?;
-        node.computer_request(Origin::Hub, "", act).await?;
+        node.computer_request(Origin::Hub, "", act.clone()).await?;
         assert_eq!(mock.actions().len(), 1);
+
+        // The second click raised a fresh, real ComputerGate. Redeem that
+        // prompt over the signed path without weakening raw ComputerDecide.
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        use ed25519_dalek::{Signer, SigningKey};
+        let local = |op| node.mobile_request(Origin::Local, "", op);
+        let remote = |op| node.mobile_request(Origin::Hub, "", op);
+        let Op::MobileApprovalsState { items } = remote(Op::MobilePendingApprovals).await? else {
+            panic!()
+        };
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].kind, "computer");
+        let request_id = items[0].request_id.clone();
+        let key = SigningKey::from_bytes(&[13; 32]);
+        let Op::MobilePairTicket { ticket_id, pin, .. } = local(Op::MobilePairCreate).await? else {
+            panic!()
+        };
+        let Op::MobilePairClaimed { device_id, .. } = remote(Op::MobilePairClaim {
+            ticket_id,
+            pin,
+            device_name: "phone".into(),
+            platform: "android".into(),
+            ed25519_pubkey_b64: STANDARD.encode(key.verifying_key().to_bytes()),
+            x25519_pubkey_b64: STANDARD.encode(
+                x25519_dalek::PublicKey::from(&x25519_dalek::StaticSecret::from([42; 32]))
+                    .as_bytes(),
+            ),
+        })
+        .await?
+        else {
+            panic!()
+        };
+        let timestamp_ms = chrono::Utc::now().timestamp_millis();
+        let message = format!(
+            "negiko-mobile-approve-v1:{device_id}:computer:{session_id}:{request_id}:once:{timestamp_ms}"
+        );
+        let signed = Op::MobileDecide {
+            device_id: device_id.clone(),
+            kind: "computer".into(),
+            session_id: session_id.to_string(),
+            request_id,
+            choice: "once".into(),
+            timestamp_ms,
+            signature_b64: STANDARD.encode(key.sign(message.as_bytes()).to_bytes()),
+        };
+        assert!(remote(signed.clone()).await.is_err());
+        local(Op::MobileDeviceUpdate {
+            device_id,
+            can_approve_high_risk: true,
+        })
+        .await?;
+        assert_eq!(remote(signed.clone()).await?, Op::Ack);
+        assert!(remote(signed).await.is_err());
+        assert!(
+            matches!(remote(Op::MobilePendingApprovals).await?, Op::MobileApprovalsState { items } if items.is_empty())
+        );
+        node.computer_request(Origin::Hub, "", act).await?;
+        assert_eq!(mock.actions().len(), 2);
         Ok(())
     }
 }

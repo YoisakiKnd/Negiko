@@ -30,7 +30,7 @@ struct Owner {
 struct Tab {
     browser: Option<BrowserSession>,
     last: Instant,
-    request: Option<Uuid>,
+    request: Option<crate::mobile_pairing::Gate>,
     grant: Option<OperatorDecision>,
     _permit: OwnedSemaphorePermit,
 }
@@ -224,12 +224,33 @@ impl BrowserSessionManager {
     fn decide(&self, id: Uuid, request_id: Uuid, allow: bool) -> Result<Owner> {
         let slot = self.slot(id)?;
         let mut tab = slot.tab.try_lock().context("browser busy")?;
-        ensure!(tab.request == Some(request_id), "unknown browser decision");
+        ensure!(
+            tab.last.elapsed() < IDLE && tab.request.as_ref().is_some_and(|g| g.id == request_id),
+            "unknown browser decision"
+        );
         tab.request = None;
         tab.grant = tab.browser.as_mut().context("closed")?.decide(allow)?;
         Ok(slot.owner)
     }
-    async fn run(&self, owner: Owner, op: Op) -> Result<(Uuid, BrowserOutput, Option<Uuid>)> {
+    pub(super) fn approvals(&self) -> Vec<negiko_protocol::PendingApprovalSummary> {
+        self.tabs
+            .lock()
+            .unwrap()
+            .values()
+            .filter_map(|slot| {
+                let tab = slot.tab.try_lock().ok()?;
+                if tab.last.elapsed() >= IDLE {
+                    return None;
+                }
+                Some(tab.request.as_ref()?.summary("browser"))
+            })
+            .collect()
+    }
+    async fn run(
+        &self,
+        owner: Owner,
+        op: Op,
+    ) -> Result<(Uuid, BrowserOutput, Option<UnifiedEvent>)> {
         let id = match &op {
             Op::BrowserOpen {
                 url,
@@ -335,10 +356,31 @@ impl BrowserSessionManager {
             _ => unreachable!(),
         };
         tab.last = Instant::now();
-        if matches!(out.gate, Some(BrowserGate::ApprovalRequired { .. })) {
-            tab.request = Some(Uuid::new_v4());
+        if let Some(BrowserGate::ApprovalRequired {
+            label,
+            reason,
+            target_ref,
+        }) = &out.gate
+        {
+            tab.request = Some(crate::mobile_pairing::Gate::new(
+                id,
+                format!("Browser {target_ref}: {label}"),
+                reason.clone(),
+                vec![
+                    PermissionOption {
+                        id: "once".into(),
+                        label: "Allow once".into(),
+                        kind: PermissionKind::AllowOnce,
+                    },
+                    PermissionOption {
+                        id: "deny".into(),
+                        label: "Deny".into(),
+                        kind: PermissionKind::Deny,
+                    },
+                ],
+            ));
         }
-        Ok((id, out, tab.request))
+        Ok((id, out, tab.request.as_ref().map(|g| g.event.clone())))
     }
 }
 impl NodeHandle {
@@ -416,37 +458,12 @@ impl NodeHandle {
             manager.clear_shared();
             bail!("browser access revoked")
         }
-        if let (
-            Some(token),
-            Some(BrowserGate::ApprovalRequired {
-                label,
-                reason,
-                target_ref,
-            }),
-        ) = (pending, &output.gate)
-        {
+        if let Some(event) = pending {
             local.emit(
                 id,
                 Op::BotEvent {
                     thread_id: thread.unwrap_or(session_id),
-                    event: UnifiedEvent::PermissionRequired {
-                        request_id: token.to_string(),
-                        session_id,
-                        title: format!("Browser {target_ref}: {label}"),
-                        detail: reason.clone(),
-                        options: vec![
-                            PermissionOption {
-                                id: "once".into(),
-                                label: "Allow once".into(),
-                                kind: PermissionKind::AllowOnce,
-                            },
-                            PermissionOption {
-                                id: "deny".into(),
-                                label: "Deny".into(),
-                                kind: PermissionKind::Deny,
-                            },
-                        ],
-                    },
+                    event,
                 },
             );
         }

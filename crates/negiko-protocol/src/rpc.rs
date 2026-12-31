@@ -79,6 +79,79 @@ pub struct ControlFrame {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", deny_unknown_fields)]
 pub enum ControlOp {
+    #[serde(rename = "mobile.status")]
+    MobileStatus,
+    #[serde(rename = "mobile.state")]
+    MobileState {
+        config: crate::MobileGatewayConfig,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        listening_addr: Option<String>,
+        lan_urls: Vec<String>,
+        node_ed25519_pubkey_b64: String,
+        node_x25519_pubkey_b64: String,
+        devices: Vec<crate::PairedMobileDevice>,
+    },
+    #[serde(rename = "mobile.config_set")]
+    MobileConfigSet {
+        lan_enabled: bool,
+        #[serde(default)]
+        bind_port: Option<u16>,
+        #[serde(default)]
+        static_web_dir: Option<String>,
+    },
+    #[serde(rename = "mobile.pair_create")]
+    MobilePairCreate,
+    #[serde(rename = "mobile.pair_ticket")]
+    MobilePairTicket {
+        ticket_id: String,
+        pin: String,
+        pairing_uri: String,
+        qr_svg: String,
+        lan_urls: Vec<String>,
+        node_ed25519_pubkey_b64: String,
+        node_x25519_pubkey_b64: String,
+        expires_at_ms: i64,
+    },
+    #[serde(rename = "mobile.pair_claim")]
+    MobilePairClaim {
+        ticket_id: String,
+        pin: String,
+        device_name: String,
+        platform: String,
+        ed25519_pubkey_b64: String,
+        x25519_pubkey_b64: String,
+    },
+    #[serde(rename = "mobile.pair_claimed")]
+    MobilePairClaimed {
+        device_id: String,
+        session_token: String,
+        node_display_name: String,
+        node_ed25519_pubkey_b64: String,
+        node_x25519_pubkey_b64: String,
+    },
+    #[serde(rename = "mobile.device_update")]
+    MobileDeviceUpdate {
+        device_id: String,
+        can_approve_high_risk: bool,
+    },
+    #[serde(rename = "mobile.device_revoke")]
+    MobileDeviceRevoke { device_id: String },
+    #[serde(rename = "mobile.pending_approvals")]
+    MobilePendingApprovals,
+    #[serde(rename = "mobile.approvals_state")]
+    MobileApprovalsState {
+        items: Vec<crate::PendingApprovalSummary>,
+    },
+    #[serde(rename = "mobile.decide")]
+    MobileDecide {
+        device_id: String,
+        kind: String,
+        session_id: String,
+        request_id: String,
+        choice: String,
+        timestamp_ms: i64,
+        signature_b64: String,
+    },
     #[serde(rename = "token.savings_reset")]
     TokenSavingsReset,
     #[serde(rename = "token.preview_compress")]

@@ -31,11 +31,13 @@ impl Packet {
 }
 // Keep auth replies, cancellation and heartbeat on the socket task. Operations
 // that wait on a process, a remote peer or an approval share its four job slots.
-fn background_request(origin: Origin, op: &Op) -> bool {
+pub(super) fn background_request(origin: Origin, op: &Op) -> bool {
     (origin == Origin::Hub && matches!(op, Op::SftpTransferEnqueue { .. }))
         || matches!(
             op,
             Op::LocalExec { .. }
+                | Op::MobileDecide { .. }
+                | Op::MobilePendingApprovals
                 | Op::AiAssist { .. }
                 | Op::TokenSavingsReset
                 | Op::TokenPreviewCompress { .. }
@@ -109,6 +111,7 @@ impl NodeHandle {
     /// rebinding hosts: the loopback endpoint carries local operator privileges.
     pub async fn serve(&self, listener: TcpListener) -> Result<()> {
         self.start_scheduler();
+        self.start_mobile()?;
         ensure!(
             listener.local_addr()?.ip().is_loopback(),
             "listen address must be loopback"

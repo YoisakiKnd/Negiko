@@ -5,6 +5,11 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+axum = { version = "0.8", features = ["ws"] }
+ed25519-dalek.workspace = true
+x25519-dalek.workspace = true
+qrcode.workspace = true
+rand = "0.8"
 negiko-computer.workspace = true
 negiko-browser.workspace = true
 base64 = "0.22"

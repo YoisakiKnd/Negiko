@@ -20,6 +20,8 @@ mod definitions;
 mod git_ops;
 mod mcp;
 mod memory_fts;
+mod mobile_lan;
+pub mod mobile_pairing;
 mod orchestrator;
 mod pi_host;
 mod pi_tools;
@@ -130,6 +132,8 @@ impl Packet {
 }
 #[derive(Clone)]
 struct Bus {
+    mobile_streams: mobile_lan::Streams,
+    approvals: mobile_pairing::Approvals,
     savings: Arc<savings::Savings>,
     local: broadcast::Sender<Packet>,
     hub: Option<broadcast::Sender<Packet>>,
@@ -138,6 +142,8 @@ impl Bus {
     /// Local observers may follow remote sessions, never the reverse.
     fn scoped(&self, origin: Origin) -> Self {
         Self {
+            mobile_streams: self.mobile_streams.clone(),
+            approvals: self.approvals.clone(),
             local: self.local.clone(),
             savings: self.savings.clone(),
             hub: match origin {
@@ -148,11 +154,13 @@ impl Bus {
     }
     fn send(&self, packet: Packet) {
         if let Some(hub) = &self.hub {
+            self.mobile_streams.publish(&packet);
             let _ = hub.send(packet.clone());
         }
         let _ = self.local.send(packet);
     }
     fn emit(&self, id: &str, payload: Op) {
+        self.approvals.observe(&payload, self.hub.is_some());
         self.send(Packet::control(id, payload));
     }
 }
@@ -168,6 +176,7 @@ struct Policy {
 }
 
 struct Core {
+    mobile: Mutex<mobile_pairing::Mobile>,
     intel: settings_store::Intelligence,
     computers: computer::ComputerSessionManager,
     browsers: browser::BrowserSessionManager,
@@ -226,6 +235,8 @@ impl NodeHandle {
             *root = canonical_dir(root)?;
         }
         let bus = Bus {
+            mobile_streams: Default::default(),
+            approvals: Default::default(),
             savings: Arc::new(savings::Savings::new(
                 config.paths.as_ref().map(|p| p.directory.clone()),
             )),
@@ -234,6 +245,7 @@ impl NodeHandle {
         };
         let intel = settings_store::Intelligence::new(&config)?;
         let node = Self(Arc::new(Core {
+            mobile: Mutex::new(mobile_pairing::Mobile::load(&config)?),
             mcp: mcp::Clients::new(intel.vault.clone()),
             intel,
             computers: computer::ComputerSessionManager::new(
@@ -277,6 +289,7 @@ impl NodeHandle {
             turns: Arc::default(),
         }));
         node.start_scheduler();
+        node.start_mobile()?;
         Ok(node)
     }
     pub fn subscribe(&self) -> broadcast::Receiver<Packet> {
@@ -295,6 +308,7 @@ impl NodeHandle {
             state.computer_epoch += 1;
             state.mode = security_mode;
             if security_mode == SecurityMode::LocalOnly {
+                self.0.bus.mobile_streams.clear();
                 self.0.browsers.clear_shared();
                 self.0.transfers.cancel_shared();
                 state.disconnect_epoch += 1;
@@ -478,6 +492,9 @@ impl NodeHandle {
         self.authorize(origin)?;
         let frame = BinaryFrame::decode(bytes)?;
         ensure!(frame.kind == FrameKind::PtyStdin, "expected PTY stdin");
+        if origin == Origin::Hub {
+            self.0.ptys.live_cwd(frame.session_id, origin)?;
+        }
         self.0.ptys.write(frame.session_id, frame.payload).await
     }
     pub async fn request(&self, origin: Origin, frame: ControlFrame) -> Packet {
@@ -494,6 +511,14 @@ impl NodeHandle {
         self.authorize(origin)?;
         let core = &self.0;
         let reply = match op {
+            Op::MobileStatus
+            | Op::MobileConfigSet { .. }
+            | Op::MobilePairCreate
+            | Op::MobilePairClaim { .. }
+            | Op::MobileDeviceUpdate { .. }
+            | Op::MobileDeviceRevoke { .. }
+            | Op::MobilePendingApprovals
+            | Op::MobileDecide { .. } => self.mobile_request(origin, id, op).await?,
             Op::RoomsList | Op::RoomsUpsert { .. } | Op::RoomsDelete { .. } => {
                 self.rooms(op).await?
             }
@@ -570,6 +595,7 @@ impl NodeHandle {
             | Op::BrowserDecide { .. }) => self.browser_request(origin, id, op).await?,
             Op::SshAuthReply { prompt_id, secret } => {
                 core.auth.reply(origin, prompt_id, secret)?;
+                core.bus.approvals.remove(&prompt_id.to_string());
                 Op::Ack
             }
             op @ (Op::SftpScanScope { .. }
@@ -664,10 +690,16 @@ impl NodeHandle {
                 rows,
                 cols,
             } => {
+                if origin == Origin::Hub {
+                    core.ptys.live_cwd(session_id, origin)?;
+                }
                 core.ptys.resize(session_id, rows, cols)?;
                 Op::Ack
             }
             Op::PtyClose { session_id } => {
+                if origin == Origin::Hub {
+                    core.ptys.live_cwd(session_id, origin)?;
+                }
                 core.ptys.close(session_id)?;
                 Op::Ack
             }
@@ -1032,14 +1064,17 @@ impl NodeHandle {
             } => {
                 core.acp
                     .decide(session_id, &request_id, &chosen_option_id, origin)?;
+                core.bus.approvals.remove(&request_id);
                 Op::Ack
             }
             Op::AcpClose { session_id } => {
                 core.acp.close(session_id)?;
+                core.bus.approvals.clear_session(session_id);
                 Op::Ack
             }
             Op::AcpCancel { session_id } => {
                 core.acp.cancel(session_id)?;
+                core.bus.approvals.clear_session(session_id);
                 Op::Ack
             }
             Op::BotTurnStart {

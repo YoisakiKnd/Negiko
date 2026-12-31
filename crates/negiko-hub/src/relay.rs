@@ -113,10 +113,20 @@ impl Replay {
 
 #[derive(Default)]
 pub struct Relay {
+    // Pair claims return bearer credentials. Never broadcast or replay these
+    // responses (or pending prompt details), even to another tab of the owner.
+    mobile: HashMap<String, MobileRoute>,
     replay: HashMap<String, Replay>,
     clients: HashMap<Uuid, (Peer, String)>,
     nodes: HashMap<String, Node>,
     routes: HashMap<Uuid, Route>,
+}
+
+struct MobileRoute {
+    client: Uuid,
+    node: Uuid,
+    original_id: String,
+    started: std::time::Instant,
 }
 
 impl Relay {
@@ -145,6 +155,7 @@ impl Relay {
     }
 
     pub fn remove_client(&mut self, id: Uuid) {
+        self.mobile.retain(|_, route| route.client != id);
         self.clients.remove(&id);
     }
 
@@ -239,7 +250,12 @@ impl Relay {
             .is_some_and(|r| r.owner == uid && r.node == nid && r.kind == kind)
     }
 
-    pub async fn route_web(&self, db: &SqlitePool, peer: &Peer, f: &ControlFrame) -> Result<()> {
+    pub async fn route_web(
+        &mut self,
+        db: &SqlitePool,
+        peer: &Peer,
+        f: &ControlFrame,
+    ) -> Result<()> {
         if peer.stop.is_cancelled() {
             return Ok(());
         }
@@ -276,7 +292,7 @@ impl Relay {
         Ok(())
     }
 
-    fn forward(&self, peer: &Peer, f: &ControlFrame) {
+    fn forward(&mut self, peer: &Peer, f: &ControlFrame) {
         let id = &f.id;
         let target = f.target_node_id.as_deref();
         let session = match &f.payload {
@@ -294,6 +310,10 @@ impl Relay {
             | PtySnapshotRequest { session_id }
             | PtyForegroundQuery { session_id } => Some((session_id, Kind::Pty)),
             NodePing { .. }
+            | MobileStatus
+            | MobilePairClaim { .. }
+            | MobilePendingApprovals
+            | MobileDecide { .. }
             | ComputerDoctor
             | ComputerListApps
             | ComputerLaunchApp { .. }
@@ -400,6 +420,34 @@ impl Relay {
             return peer.error(id, "missing_node");
         };
         if let Some(node) = self.nodes.get(nid).filter(|n| n.peer.uid == peer.uid) {
+            let mut private;
+            let f = if matches!(
+                f.payload,
+                MobileStatus
+                    | MobilePairClaim { .. }
+                    | MobilePendingApprovals
+                    | MobileDecide { .. }
+            ) {
+                self.mobile
+                    .retain(|_, route| route.started.elapsed().as_secs() < 120);
+                if self.mobile.len() >= 4096 {
+                    return peer.error(id, "mobile_busy");
+                }
+                private = f.clone();
+                private.id = Uuid::new_v4().to_string();
+                self.mobile.insert(
+                    private.id.clone(),
+                    MobileRoute {
+                        client: peer.id,
+                        node: node.peer.id,
+                        original_id: id.clone(),
+                        started: std::time::Instant::now(),
+                    },
+                );
+                &private
+            } else {
+                f
+            };
             node.peer.send(Message::Text(
                 serde_json::to_string(f)
                     .expect("typed control frame")
@@ -442,6 +490,25 @@ impl Relay {
     pub fn route_node(&mut self, peer: &Peer, nid: &str, mut f: ControlFrame) -> bool {
         let uid = &peer.uid;
         if f.target_node_id.as_deref().is_some_and(|n| n != nid) {
+            return false;
+        }
+        if matches!(
+            f.payload,
+            MobileState { .. }
+                | MobilePairClaimed { .. }
+                | MobileApprovalsState { .. }
+                | Error { .. }
+                | Ack
+        ) && self.mobile.get(&f.id).is_some_and(|r| r.node == peer.id)
+        {
+            let route = self.mobile.remove(&f.id).unwrap();
+            if let Some((client, _)) = self.clients.get(&route.client) {
+                f.id = route.original_id;
+                f.target_node_id = Some(nid.to_owned());
+                client.send(Message::Text(
+                    serde_json::to_string(&f).expect("typed frame").into(),
+                ));
+            }
             return false;
         }
         let mut opened = vec![];
@@ -600,6 +667,63 @@ mod replay_tests {
             },
             rx,
         )
+    }
+    #[test]
+    fn mobile_claim_credentials_are_private_even_with_duplicate_request_ids() {
+        let mut relay = Relay::default();
+        let (node, mut requests) = peer("owner");
+        let (first, mut replies) = peer("owner");
+        let (second, mut other) = peer("owner");
+        relay.attach_client(first.clone(), "a".into(), None);
+        relay.attach_client(second.clone(), "b".into(), None);
+        relay.attach(
+            node.clone(),
+            NodeSummary {
+                node_id: "n".into(),
+                display_name: "test".into(),
+                os_info: String::new(),
+                online: true,
+                security_mode: Default::default(),
+                agents: vec![],
+                recipes: vec![],
+                allowed_roots: vec![],
+            },
+        );
+        let claim = ControlFrame {
+            id: "same".into(),
+            target_node_id: Some("n".into()),
+            payload: MobilePairClaim {
+                ticket_id: "ticket".into(),
+                pin: "123456".into(),
+                device_name: "phone".into(),
+                platform: "ios".into(),
+                ed25519_pubkey_b64: String::new(),
+                x25519_pubkey_b64: String::new(),
+            },
+        };
+        relay.forward(&first, &claim);
+        relay.forward(&second, &claim);
+        let Message::Text(text) = requests.try_recv().unwrap() else {
+            panic!()
+        };
+        let mut response: ControlFrame = serde_json::from_str(&text).unwrap();
+        response.payload = MobilePairClaimed {
+            device_id: "phone".into(),
+            session_token: "private".into(),
+            node_display_name: "n".into(),
+            node_ed25519_pubkey_b64: String::new(),
+            node_x25519_pubkey_b64: String::new(),
+        };
+        relay.route_node(&node, "n", response.clone());
+        relay.route_node(&node, "n", response);
+        let Message::Text(text) = replies.try_recv().unwrap() else {
+            panic!()
+        };
+        let frame: ControlFrame = serde_json::from_str(&text).unwrap();
+        assert_eq!(frame.id, claim.id);
+        assert!(matches!(frame.payload, MobilePairClaimed { .. }));
+        assert!(other.try_recv().is_err() && replies.try_recv().is_err());
+        assert!(relay.replay.is_empty());
     }
     #[test]
     fn replay_is_bounded_scoped_and_excludes_auth() {

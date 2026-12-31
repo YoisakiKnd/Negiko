@@ -1,0 +1,685 @@
+use anyhow::Result;
+use base64::{Engine, engine::general_purpose::STANDARD};
+use ed25519_dalek::{Signer, SigningKey};
+use futures_util::{SinkExt, StreamExt};
+use negiko_node::{
+    NodeHandle,
+    Origin::{self, Hub, Local},
+    Packet,
+    config::{ConfigPaths, NodeConfig},
+    mobile_pairing::{decrypt_mobile_frame, encrypt_mobile_frame, mobile_shared_key},
+};
+use negiko_protocol::{
+    BrowserGate, BrowserStep, ControlFrame, ControlOp as Op, PendingApprovalSummary, SecurityMode,
+};
+use serde_json::{Value, json};
+use std::{fs, time::Duration};
+use tokio::time::timeout;
+use tokio_tungstenite::{
+    connect_async,
+    tungstenite::{Message, client::IntoClientRequest},
+};
+use x25519_dalek::{PublicKey, StaticSecret};
+
+fn frame(payload: Op) -> ControlFrame {
+    ControlFrame {
+        id: "test".into(),
+        target_node_id: None,
+        payload,
+    }
+}
+async fn call(node: &NodeHandle, origin: Origin, op: Op) -> Op {
+    let Packet::Control(reply) = node.request(origin, frame(op)).await else {
+        panic!("expected JSON")
+    };
+    reply.payload
+}
+async fn rejected(node: &NodeHandle, op: Op) {
+    assert!(matches!(call(node, Hub, op).await, Op::Error { .. }));
+}
+fn signing() -> SigningKey {
+    SigningKey::from_bytes(&[7; 32])
+}
+fn secret() -> StaticSecret {
+    StaticSecret::from([9; 32])
+}
+fn now() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+async fn ticket(node: &NodeHandle) -> Op {
+    let Op::MobilePairTicket {
+        ticket_id,
+        pin,
+        pairing_uri,
+        qr_svg,
+        expires_at_ms,
+        ..
+    } = call(node, Local, Op::MobilePairCreate).await
+    else {
+        panic!()
+    };
+    assert!(qr_svg.contains("<svg"));
+    assert_eq!(pin.len(), 6);
+    assert!(pin.bytes().all(|b| b.is_ascii_digit()));
+    assert!(pairing_uri.starts_with(&format!("negiko://pair?ticket={ticket_id}&pin={pin}&lan=")));
+    assert!((290_000..=300_000).contains(&(expires_at_ms - now())));
+    Op::MobilePairClaim {
+        ticket_id,
+        pin,
+        device_name: "phone".into(),
+        platform: "ios".into(),
+        ed25519_pubkey_b64: STANDARD.encode(signing().verifying_key().to_bytes()),
+        x25519_pubkey_b64: STANDARD.encode(PublicKey::from(&secret()).as_bytes()),
+    }
+}
+async fn pair(node: &NodeHandle) -> String {
+    let Op::MobilePairClaimed { device_id, .. } = call(node, Hub, ticket(node).await).await else {
+        panic!()
+    };
+    device_id
+}
+fn grant(device_id: &str) -> Op {
+    Op::MobileDeviceUpdate {
+        device_id: device_id.into(),
+        can_approve_high_risk: true,
+    }
+}
+fn revoke(device_id: &str) -> Op {
+    Op::MobileDeviceRevoke {
+        device_id: device_id.into(),
+    }
+}
+fn enable(root: Option<String>) -> Op {
+    Op::MobileConfigSet {
+        lan_enabled: true,
+        bind_port: Some(0),
+        static_web_dir: root,
+    }
+}
+async fn pending(node: &NodeHandle) -> Vec<PendingApprovalSummary> {
+    let Op::MobileApprovalsState { items } = call(node, Hub, Op::MobilePendingApprovals).await
+    else {
+        panic!()
+    };
+    items
+}
+fn signed(device_id: &str, p: &PendingApprovalSummary, choice: &str, timestamp_ms: i64) -> Op {
+    let message = format!(
+        "negiko-mobile-approve-v1:{device_id}:{}:{}:{}:{choice}:{timestamp_ms}",
+        p.kind, p.session_id, p.request_id
+    );
+    Op::MobileDecide {
+        device_id: device_id.into(),
+        kind: p.kind.clone(),
+        session_id: p.session_id.clone(),
+        request_id: p.request_id.clone(),
+        choice: choice.into(),
+        timestamp_ms,
+        signature_b64: STANDARD.encode(signing().sign(message.as_bytes()).to_bytes()),
+    }
+}
+
+#[tokio::test]
+async fn local_admin_one_shot_tickets_and_private_persistence() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let config = NodeConfig {
+        paths: Some(ConfigPaths::resolve(Some(dir.path().into()))?),
+        ..Default::default()
+    };
+    let node = NodeHandle::new(config.clone())?;
+    rejected(&node, Op::MobilePairCreate).await;
+    rejected(&node, enable(None)).await;
+    let good = ticket(&node).await;
+    let mut bad = good.clone();
+    if let Op::MobilePairClaim { pin, .. } = &mut bad {
+        *pin = "wrong".into();
+    }
+    for _ in 0..5 {
+        rejected(&node, bad.clone()).await;
+    }
+    rejected(&node, good).await;
+    let claim = ticket(&node).await;
+    let Op::MobilePairClaimed {
+        device_id,
+        session_token,
+        node_ed25519_pubkey_b64: ed,
+        node_x25519_pubkey_b64: x,
+        ..
+    } = call(&node, Hub, claim.clone()).await
+    else {
+        panic!()
+    };
+    rejected(&node, claim).await;
+    rejected(&node, grant(&device_id)).await;
+    rejected(&node, revoke(&device_id)).await;
+    drop(node);
+    let data = fs::read_to_string(dir.path().join("paired_mobiles.json"))?;
+    assert!(!data.contains(&session_token));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for file in ["device_identity.json", "paired_mobiles.json"] {
+            assert_eq!(
+                fs::metadata(dir.path().join(file))?.permissions().mode() & 0o777,
+                0o600
+            );
+        }
+    }
+    let node = NodeHandle::new(config)?;
+    let Op::MobileState {
+        config,
+        devices,
+        node_ed25519_pubkey_b64,
+        node_x25519_pubkey_b64,
+        ..
+    } = call(&node, Local, Op::MobileStatus).await
+    else {
+        panic!()
+    };
+    assert!(!config.lan_enabled);
+    assert_eq!(config.bind_port, 18420);
+    assert_eq!(ed, node_ed25519_pubkey_b64);
+    assert_eq!(x, node_x25519_pubkey_b64);
+    assert_eq!(devices[0].device_id, device_id);
+    assert!(!devices[0].can_approve_high_risk);
+    Ok(())
+}
+
+#[tokio::test]
+async fn http_pwa_claim_encrypted_resume_and_live_revocation() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let web = dir.path().join("public");
+    fs::create_dir(&web)?;
+    fs::write(
+        web.join("index.html"),
+        "<html><head></head><body>Negiko</body></html>",
+    )?;
+    fs::write(web.join("app.wasm"), b"wasm")?;
+    fs::write(dir.path().join("outside.js"), b"outside")?;
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("../outside.js", web.join("link.js"))?;
+    let node = NodeHandle::new(NodeConfig::default())?;
+    let Op::MobileState {
+        lan_urls,
+        listening_addr,
+        ..
+    } = call(&node, Local, enable(Some(web.display().to_string()))).await
+    else {
+        panic!()
+    };
+    assert!(listening_addr.unwrap().starts_with("0.0.0.0:"));
+    let base = lan_urls.last().unwrap();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()?;
+    let get = |path: &str| client.get(format!("{base}/{path}")).send();
+    let info = get("api/v1/mobile/info").await?;
+    assert_eq!(info.headers()["access-control-allow-origin"], "*");
+    let info: Value = info.json().await?;
+    assert_eq!(info["version"], "0.2.0");
+    let manifest: Value = get("manifest.webmanifest").await?.json().await?;
+    assert_eq!(manifest["display"], "standalone");
+    assert_eq!(manifest["icons"][0]["src"], "/apple-touch-icon.png");
+    assert!(
+        get("apple-touch-icon.png")
+            .await?
+            .bytes()
+            .await?
+            .starts_with(&[137, 80, 78, 71])
+    );
+    let page = get("").await?.text().await?;
+    assert!(page.contains("viewport-fit=cover") && page.contains("apple-mobile-web-app-capable"));
+    assert_eq!(
+        get("app.wasm").await?.headers()["content-type"],
+        "application/wasm"
+    );
+    for path in ["%2e%2e%2foutside.js", "link.js", "outside.js"] {
+        assert_eq!(get(path).await?.status(), 404);
+    }
+    let claim = ticket(&node).await;
+    let url = format!("{base}/api/v1/mobile/claim");
+    let mut bad = serde_json::to_value(&claim)?;
+    bad["pin"] = json!("wrong");
+    assert_eq!(client.post(&url).json(&bad).send().await?.status(), 401);
+    let Op::MobilePairClaimed {
+        device_id,
+        session_token,
+        node_x25519_pubkey_b64,
+        ..
+    } = client
+        .post(&url)
+        .json(&claim)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?
+    else {
+        panic!()
+    };
+    assert_eq!(info["node_x25519_pubkey_b64"], node_x25519_pubkey_b64);
+    assert_eq!(client.post(&url).json(&claim).send().await?.status(), 401);
+    let endpoint = format!("{}/ws/mobile", base.replacen("http:", "ws:", 1));
+    assert!(
+        connect_async(format!("{endpoint}?token=wrong"))
+            .await
+            .is_err()
+    );
+    let ws_url = format!("{endpoint}?token={session_token}");
+    let (mut ws, _) = connect_async(&ws_url).await?;
+    let ping = frame(Op::NodePing { timestamp_ms: 42 });
+    ws.send(Message::text(serde_json::to_string(&ping)?))
+        .await?;
+    let pong = timeout(Duration::from_secs(3), ws.next()).await?.unwrap()?;
+    let value: Value = serde_json::from_str(pong.to_text()?)?;
+    assert_eq!(value["seq"], 1);
+    assert_eq!(value["payload"]["op"], "node.pong");
+    let key = mobile_shared_key(&secret(), &node_x25519_pubkey_b64)?;
+    let envelope = encrypt_mobile_frame(&key, &device_id, &serde_json::to_vec(&ping)?)?;
+    let mut tampered = envelope.clone();
+    let mut bytes = STANDARD.decode(&tampered.ciphertext_b64)?;
+    bytes[0] ^= 1;
+    tampered.ciphertext_b64 = STANDARD.encode(bytes);
+    assert!(decrypt_mobile_frame(&key, &device_id, &tampered).is_err());
+    assert!(decrypt_mobile_frame(&key, "wrong-device", &envelope).is_err());
+    ws.send(Message::text(serde_json::to_string(&envelope)?))
+        .await?;
+    let encrypted = timeout(Duration::from_secs(3), ws.next()).await?.unwrap()?;
+    let decrypt = |msg: &Message| -> Result<ControlFrame> {
+        let e = serde_json::from_str(msg.to_text()?)?;
+        Ok(serde_json::from_slice(&decrypt_mobile_frame(
+            &key, &device_id, &e,
+        )?)?)
+    };
+    assert_eq!(
+        decrypt(&encrypted)?.payload,
+        Op::NodePong { timestamp_ms: 42 }
+    );
+    ws.close(None).await?;
+    drop(ws);
+    // A shared event arriving with no connected client must not be lost.
+    let policy = Op::NodePolicy {
+        security_mode: SecurityMode::FullTrust,
+    };
+    assert_eq!(call(&node, Local, policy.clone()).await, Op::Ack);
+    let mut req = format!("{endpoint}?resume_seq=1").into_client_request()?;
+    req.headers_mut()
+        .insert("Authorization", format!("Bearer {session_token}").parse()?);
+    let (mut ws, _) = connect_async(req).await?;
+    assert_eq!(
+        timeout(Duration::from_secs(3), ws.next()).await?.unwrap()?,
+        encrypted
+    );
+    assert_eq!(
+        decrypt(&timeout(Duration::from_secs(3), ws.next()).await?.unwrap()?)?.payload,
+        policy
+    );
+    assert!(matches!(
+        call(&node, Local, revoke(&device_id)).await,
+        Op::MobileState { .. }
+    ));
+    assert!(matches!(
+        timeout(Duration::from_secs(3), ws.next()).await?,
+        None | Some(Err(_) | Ok(Message::Close(_)))
+    ));
+    assert!(connect_async(&ws_url).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn signed_browser_gate_is_scoped_single_use_and_fails_closed() -> Result<()> {
+    if negiko_browser::discover().is_none() {
+        return Ok(());
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let web = axum::Router::new().route("/",axum::routing::get(|| async {
+        axum::response::Html(r#"<title>Test</title><button onclick="this.innerText='Done'">Confirm Purchase</button>"#)
+    }));
+    let server = tokio::spawn(async move { axum::serve(listener, web).await.unwrap() });
+    let node = NodeHandle::new(NodeConfig::default())?;
+    let phone = pair(&node).await;
+    let config = negiko_protocol::BrowserEngineConfig {
+        allowed_local_ports: vec![addr.port()],
+        ..Default::default()
+    };
+    assert!(matches!(
+        call(&node, Local, Op::BrowserConfigSet { config }).await,
+        Op::BrowserConfigState { .. }
+    ));
+    let Op::BrowserSessionOutput { session_id, output } = call(
+        &node,
+        Local,
+        Op::BrowserOpen {
+            url: format!("http://{addr}/"),
+            allow_private_network: false,
+            headless: true,
+        },
+    )
+    .await
+    else {
+        panic!("browser open failed")
+    };
+    let target_ref = output
+        .text
+        .lines()
+        .find(|l| l.contains("Confirm Purchase"))
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .into();
+    let act = Op::BrowserAct {
+        session_id,
+        step: BrowserStep::Click {
+            target_ref,
+            double: false,
+        },
+        full: false,
+    };
+    for round in 0..2 {
+        let Op::BrowserSessionOutput { output, .. } = call(&node, Local, act.clone()).await else {
+            panic!()
+        };
+        assert!(matches!(
+            output.gate,
+            Some(BrowserGate::ApprovalRequired { .. })
+        ));
+        let items = pending(&node).await;
+        assert_eq!(items.len(), 1);
+        let p = &items[0];
+        assert_eq!(p.kind, "browser");
+        assert_eq!(p.session_id, session_id.to_string());
+        let valid = signed(&phone, p, "once", now());
+        if round == 0 {
+            rejected(&node, valid.clone()).await;
+            assert!(matches!(
+                call(&node, Local, grant(&phone)).await,
+                Op::MobileState { .. }
+            ));
+            let mut tampered = valid.clone();
+            if let Op::MobileDecide { choice, .. } = &mut tampered {
+                *choice = "deny".into();
+            }
+            rejected(&node, tampered).await;
+            rejected(&node, signed(&phone, p, "once", now() - 120_001)).await;
+            rejected(&node, signed(&phone, p, "once", now() + 180_000)).await;
+            rejected(&node, signed("unknown", p, "once", now())).await;
+            assert!(matches!(
+                call(&node, Local, revoke(&phone)).await,
+                Op::MobileState { .. }
+            ));
+            rejected(&node, valid).await;
+            assert_eq!(pending(&node).await, items);
+            assert_eq!(
+                call(
+                    &node,
+                    Local,
+                    Op::BrowserDecide {
+                        session_id,
+                        request_id: p.request_id.parse()?,
+                        allow: false
+                    }
+                )
+                .await,
+                Op::Ack
+            );
+        } else {
+            let next = pair(&node).await;
+            call(&node, Local, grant(&next)).await;
+            let decision = signed(&next, p, "once", now());
+            assert_eq!(call(&node, Hub, decision.clone()).await, Op::Ack);
+            assert!(
+                matches!(call(&node,Hub,decision).await,Op::Error{message,..} if message.contains("redeemed"))
+            );
+        }
+        assert!(pending(&node).await.is_empty());
+    }
+    assert!(
+        matches!(call(&node,Local,act).await,Op::BrowserSessionOutput{output,..} if output.text.contains("Done"))
+    );
+    call(&node, Local, Op::BrowserClose { session_id }).await;
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn signed_acp_choice_resolves_the_live_sdk_permission() -> Result<()> {
+    use negiko_protocol::{ContentBlock, UnifiedEvent};
+    // Use the same real ACP stdio fixture as the middleware suite.
+    let build = tokio::process::Command::new(env!("CARGO"))
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args([
+            "build",
+            "--offline",
+            "--example",
+            "acp_probe",
+            "--message-format=json",
+        ])
+        .output()
+        .await?;
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let exe = String::from_utf8(build.stdout)?
+        .lines()
+        .filter_map(|s| serde_json::from_str::<Value>(s).ok())
+        .find_map(|v| v["executable"].as_str().map(str::to_owned))
+        .unwrap();
+    let dir = tempfile::tempdir()?;
+    let mut config = NodeConfig {
+        allowed_roots: vec![dir.path().into()],
+        ..Default::default()
+    };
+    config.acp_agents.insert(
+        "probe".into(),
+        serde_json::from_value(json!({"label":"probe","command":exe}))?,
+    );
+    let node = NodeHandle::new(config)?;
+    let phone = pair(&node).await;
+    call(&node, Local, grant(&phone)).await;
+    let mut events = node.subscribe();
+    let Op::AcpSpawned { session_id, .. } = call(
+        &node,
+        Local,
+        Op::AcpSpawn {
+            agent: "probe".into(),
+            cwd: dir.path().display().to_string(),
+            resume_session: None,
+            ssh_host_id: None,
+        },
+    )
+    .await
+    else {
+        panic!("ACP spawn failed")
+    };
+    assert_eq!(
+        call(
+            &node,
+            Local,
+            Op::AcpPrompt {
+                session_id,
+                delivery: Default::default(),
+                blocks: vec![ContentBlock::Text {
+                    text: "edit".into()
+                }],
+            }
+        )
+        .await,
+        Op::Ack
+    );
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let Packet::Control(frame) = events.recv().await.unwrap() else {
+                continue;
+            };
+            let Op::AcpEvent { event, .. } = frame.payload else {
+                continue;
+            };
+            match event {
+                UnifiedEvent::PermissionRequired { request_id, .. } => {
+                    let items = pending(&node).await;
+                    assert_eq!(items.len(), 1);
+                    assert_eq!(items[0].kind, "acp");
+                    assert_eq!(items[0].request_id, request_id);
+                    assert_eq!(
+                        call(&node, Hub, signed(&phone, &items[0], "no", now())).await,
+                        Op::Ack
+                    );
+                    assert!(pending(&node).await.is_empty());
+                }
+                UnifiedEvent::PermissionResolved {
+                    chosen_option_id, ..
+                } => {
+                    assert_eq!(chosen_option_id, "no");
+                    break;
+                }
+                _ => (),
+            }
+        }
+    })
+    .await?;
+    call(&node, Local, Op::AcpClose { session_id }).await;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn signed_ssh_reply_reaches_the_pending_child() -> Result<()> {
+    let Some(server) = ["/usr/libexec/sftp-server", "/usr/lib/openssh/sftp-server"]
+        .into_iter()
+        .find(|p| std::path::Path::new(p).is_file())
+    else {
+        return Ok(());
+    };
+    let cmd = r#"answer=$("$SSH_ASKPASS" 'Password:') || exit 2
+    test "$answer" = 'a:b' || exit 3
+    exec "$1""#;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let node = NodeHandle::new(NodeConfig {
+        allowed_roots: vec![root.clone()],
+        ssh_hosts: vec![serde_json::from_value(
+            json!({"id":"fixture","label":"fixture","host":"localhost","sftp_command_override":["/bin/sh","-c",cmd,"fixture",server]}),
+        )?],
+        ..Default::default()
+    })?;
+    let phone = pair(&node).await;
+    call(&node, Local, grant(&phone)).await;
+    let mut events = node.subscribe();
+    let n = node.clone();
+    let task = tokio::spawn(async move {
+        call(
+            &n,
+            Local,
+            Op::SftpListDir {
+                ssh_host_id: "fixture".into(),
+                path: root.display().to_string(),
+            },
+        )
+        .await
+    });
+    timeout(Duration::from_secs(5), events.recv()).await??;
+    let prompts = pending(&node).await;
+    assert_eq!(prompts[0].kind, "ssh_auth");
+    assert_eq!(
+        call(&node, Hub, signed(&phone, &prompts[0], "a:b", now())).await,
+        Op::Ack
+    );
+    assert!(matches!(
+        timeout(Duration::from_secs(5), task).await??,
+        Op::SftpEntries { .. }
+    ));
+    assert!(pending(&node).await.is_empty());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn binary_terminal_and_snapshot_use_remote_scope() -> Result<()> {
+    use negiko_protocol::{BinaryFrame, FrameKind};
+    let dir = tempfile::tempdir()?;
+    let node = NodeHandle::new(NodeConfig {
+        allowed_roots: vec![dir.path().into()],
+        security_mode: SecurityMode::FullTrust,
+        ..Default::default()
+    })?;
+    let Op::MobileState { lan_urls, .. } = call(&node, Local, enable(None)).await else {
+        panic!()
+    };
+    let Op::MobilePairClaimed { session_token, .. } = call(&node, Hub, ticket(&node).await).await
+    else {
+        panic!()
+    };
+    let url = format!(
+        "{}/ws/mobile?token={session_token}",
+        lan_urls.last().unwrap().replace("http:", "ws:")
+    );
+    let (mut ws, _) = connect_async(url).await?;
+    let open = Op::PtyOpen {
+        cwd: dir.path().display().to_string(),
+        program: Some("/bin/cat".into()),
+        args: vec![],
+        rows: 12,
+        cols: 48,
+        ssh_host_id: None,
+    };
+    let Op::PtyOpened {
+        session_id: private,
+    } = call(&node, Local, open.clone()).await
+    else {
+        panic!()
+    };
+    let input = |session_id| {
+        Message::binary(
+            BinaryFrame {
+                session_id,
+                kind: FrameKind::PtyStdin,
+                payload: b"mobile-echo\n",
+            }
+            .encode(),
+        )
+    };
+    ws.send(input(private)).await?;
+    let err = timeout(Duration::from_secs(5), ws.next()).await?.unwrap()?;
+    assert!(err.to_text()?.contains("private PTY"));
+    ws.send(Message::text(serde_json::to_string(&frame(open))?))
+        .await?;
+    let reply = timeout(Duration::from_secs(5), ws.next()).await?.unwrap()?;
+    let Op::PtyOpened { session_id } =
+        serde_json::from_str::<ControlFrame>(reply.to_text()?)?.payload
+    else {
+        panic!()
+    };
+    ws.send(input(session_id)).await?;
+    let bytes = timeout(Duration::from_secs(5), ws.next())
+        .await?
+        .unwrap()?
+        .into_data();
+    let output = BinaryFrame::decode(&bytes)?;
+    assert_eq!(output.kind, FrameKind::PtyStdout);
+    assert_eq!(output.session_id, session_id);
+    assert!(String::from_utf8_lossy(output.payload).contains("mobile-echo"));
+    ws.send(Message::text(serde_json::to_string(&frame(
+        Op::PtySnapshotRequest { session_id },
+    ))?))
+    .await?;
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let bytes = ws.next().await.unwrap().unwrap().into_data();
+            let frame = BinaryFrame::decode(&bytes).unwrap();
+            if frame.kind == FrameKind::ScreenSnapshot {
+                assert_eq!(frame.session_id, session_id);
+                break;
+            }
+        }
+    })
+    .await?;
+    for session_id in [session_id, private] {
+        call(&node, Local, Op::PtyClose { session_id }).await;
+    }
+    Ok(())
+}
