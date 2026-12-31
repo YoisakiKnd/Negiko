@@ -10,11 +10,29 @@
     "homeDir": true,
     "network": {
       "hosts": ["127.0.0.1", "localhost", "::1", "[::1]"],
-      "http": [{"host": "*", "schemes": ["https", "wss", "http", "ws"], "pathPrefix": "/api/v1"}]
+      "http": [
+        {"host": "*", "schemes": ["https", "wss", "http", "ws"], "pathPrefix": "/api/v1"},
+        {"host": "*", "schemes": ["https", "wss", "http", "ws"], "pathPrefix": "/ws"}
+      ]
     }
   },
-  "version": "1.0.0",
-  "build": 1,
+  "version": "0.2.0",
+  "build": 2,
+  "android": {
+    "usesCleartextTraffic": true
+  },
+  "ios": {
+    "infoPlist": {
+      "NSLocalNetworkUsageDescription": "Connect to the Negiko Hub you select on your local network.",
+      "NSAppTransportSecurity": {"NSAllowsLocalNetworking": true}
+    }
+  },
+  "macos": {
+    "infoPlist": {
+      "NSLocalNetworkUsageDescription": "Connect to the Negiko Hub you select on your local network.",
+      "NSAppTransportSecurity": {"NSAllowsLocalNetworking": true}
+    }
+  },
   "dependencies": {
     "negiko-native": {
       "path": "ext/negiko-native"
