@@ -107,6 +107,15 @@ async fn mock(cancelled: CancellationToken) -> String {
     };
     let app = Router::new()
         .route("/v1/chat/completions", post(handler))
+        .route("/v1/responses",post(|headers:HeaderMap,Json(body):Json<Value>| async move {
+            assert_eq!(headers["authorization"],"Bearer secret-route");
+            let prompt = &body["input"][0]["content"][0]["text"];
+            if prompt=="Hello" {assert_eq!(body["max_output_tokens"],64);}
+            if prompt=="resume" {assert_eq!(body["previous_response_id"],"resp_before");}
+            if prompt=="fallback" {assert!(body.get("previous_response_id").is_none());}
+            if prompt=="echo" {return (StatusCode::BAD_REQUEST,"secret-route");}
+            (StatusCode::OK,"data: {\"type\":\"response.output_text.delta\",\"delta\":\"live\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":2,\"output_tokens\":1}}}\n\n")
+        }))
         .route(
             "/v1/models",
             axum::routing::get(|headers: HeaderMap| async move {
@@ -587,6 +596,71 @@ async fn completed(ws: &mut Socket, thread: Uuid) {
             assert_eq!(payload["event"]["usage"]["input_tokens"], 5);
         }
     }
+}
+
+#[tokio::test]
+async fn routed_key_survives_public_edits_and_answers_probe_and_fallback() {
+    let h = TestHub::new().await;
+    let mut edit = h.provider("routed");
+    edit["protocol"] = json!("openai_responses");
+    edit["pinned"] = json!(true);
+    edit["timeout_secs"] = json!(10);
+    let path = "providers/personal";
+    for key in [json!("secret-route"), json!(null), json!("••••••••")] {
+        edit["key_routes"] = json!([{"id":"route","pattern":"model*","api_key":key}]);
+        let public = json_response(h.post(&h.b, path).json(&edit)).await;
+        assert_eq!(
+            public["key_routes"],
+            json!([{"id":"route","pattern":"model*"}])
+        );
+        assert!(!public.to_string().contains("secret"));
+        edit["api_key"] = json!("••••••••");
+    }
+    let list = json_response(h.get(&h.b, "providers")).await;
+    assert_eq!(list[0]["provider_id"], "routed");
+    assert_eq!(list[0]["timeout_secs"], 10);
+    assert!(!list.to_string().contains("secret"));
+    let encrypted: Vec<u8> = sqlx::query_scalar(
+        "SELECT encrypted_routes FROM provider_options WHERE provider_id='routed'",
+    )
+    .fetch_one(&h.db)
+    .await
+    .unwrap();
+    assert!(!String::from_utf8_lossy(&encrypted).contains("secret-route"));
+    let mut disabled = h.provider("off");
+    disabled["disabled"] = json!(true);
+    json_response(h.post(&h.b, path).json(&disabled)).await;
+    let mut ws = h.web(&h.b).await;
+    presence(&mut ws).await;
+    send(
+        &mut ws,
+        None,
+        json!({"op":"ai.assist","kind":"provider_probe","provider_id":"routed","model":"model"}),
+    )
+    .await;
+    let reply = recv(&mut ws, "ai.assist_result").await;
+    assert_eq!(reply["text"], "live");
+    assert!(reply["ttft_ms"].is_number());
+    assert_eq!(reply["usage"]["output_tokens"], 1);
+    for (provider, text) in [("off", "fallback"), ("routed", "resume")] {
+        send(&mut ws,None,json!({"op":"bot.turn_start","thread_id":Uuid::new_v4(),"provider_id":provider,"model":"model","previous_response_id":"resp_before","fallback_targets":[{"provider_id":"routed","model":"model"}],"messages":[{"id":Uuid::new_v4(),"role":"user","created_at_ms":1,"blocks":[{"type":"text","text":text}]}]})).await;
+        for kind in ["turn_started", "text_delta", "turn_completed"] {
+            let event = recv(&mut ws, "bot.event").await;
+            assert_eq!(event["event"]["kind"], kind);
+            if kind == "turn_completed" {
+                assert_eq!(event["event"]["resolved_model"], "routed:model");
+                assert!(event["event"]["duration_ms"].is_number());
+            }
+        }
+    }
+    start(&mut ws, Uuid::new_v4(), "routed", "echo").await;
+    assert!(
+        !recv(&mut ws, "error")
+            .await
+            .to_string()
+            .contains("secret-route")
+    );
+    h.server.shutdown().await.unwrap();
 }
 
 #[tokio::test]

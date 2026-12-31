@@ -14,6 +14,8 @@ pub(crate) mod image;
 pub(crate) mod links;
 #[allow(dead_code)]
 pub mod mouse;
+mod palette;
+pub use palette::TerminalPalette;
 #[allow(dead_code)]
 pub mod resources;
 #[allow(dead_code)]
@@ -217,6 +219,7 @@ pub struct ScreenState {
     row_stamps: Vec<(u64, u64, u64, u64)>,
     last_graphics_rev: u64,
     zoom: f32,
+    palette: TerminalPalette,
 }
 
 fn validate(rows: u16, cols: u16) -> Result<(), ScreenError> {
@@ -354,6 +357,8 @@ impl ScreenState {
             .map_err(|_| ScreenError::Memory)?;
         term.set_scrollback_limit(HISTORY);
         term.set_cell_pixels(9, 20);
+        let palette = TerminalPalette::default();
+        term.set_palette(palette.vt());
         Ok(Self {
             parser: vt::Parser::new(),
             term,
@@ -363,6 +368,7 @@ impl ScreenState {
             row_stamps: Vec::new(),
             last_graphics_rev: 0,
             zoom: 1.,
+            palette,
         })
     }
 
@@ -442,6 +448,18 @@ impl ScreenState {
         self.zoom
     }
 
+    pub fn palette(&self) -> &TerminalPalette {
+        &self.palette
+    }
+
+    pub fn set_palette(&mut self, palette: TerminalPalette) {
+        if self.palette != palette {
+            self.palette = palette;
+            self.term.set_palette(palette.vt());
+            self.dirty.extend(0..self.size().0);
+        }
+    }
+
     pub fn set_zoom(&mut self, zoom: f32) {
         let zoom = if zoom.is_nan() {
             1.
@@ -464,6 +482,7 @@ impl ScreenState {
             let cw = (9.0 * self.zoom).round().max(1.0) as u32;
             let ch = (20.0 * self.zoom).round().max(1.0) as u32;
             next.set_cell_pixels(cw, ch);
+            next.set_palette(self.palette.vt());
             self.term = next;
         }
         self.parser = vt::Parser::new();

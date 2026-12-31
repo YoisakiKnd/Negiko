@@ -1,6 +1,40 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+/// The optional provider response fields share one Rust slot so non-LLM
+/// producers can still construct TurnCompleted with response_id: None.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnCompletion {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttft_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_model: Option<String>,
+}
+
+impl From<String> for TurnCompletion {
+    fn from(id: String) -> Self {
+        Self {
+            response_id: Some(id),
+            ..Self::default()
+        }
+    }
+}
+
+impl From<&str> for TurnCompletion {
+    fn from(id: &str) -> Self {
+        id.to_owned().into()
+    }
+}
+
+fn completion<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<TurnCompletion>, D::Error> {
+    let value = TurnCompletion::deserialize(d)?;
+    Ok((value != TurnCompletion::default()).then_some(value))
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum UnifiedEvent {
@@ -54,8 +88,8 @@ pub enum UnifiedEvent {
         decided_by: String,
     },
     TurnCompleted {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        response_id: Option<String>,
+        #[serde(flatten, deserialize_with = "completion")]
+        response_id: Option<TurnCompletion>,
         usage: Option<TokenUsage>,
         stop_reason: String,
     },

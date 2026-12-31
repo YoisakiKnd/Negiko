@@ -10,8 +10,8 @@ use axum::{
     routing::{delete, get, post},
 };
 use negiko_protocol::{
-    AnthropicAuthStyle, ModelDescriptor, ProviderProbe, ProviderProfile, ProviderScope,
-    PublicProviderInfo, WireProtocol,
+    AnthropicAuthStyle, ModelDescriptor, ProviderKeyRoute, ProviderProbe, ProviderProfile,
+    ProviderScope, PublicKeyRoute, PublicProviderInfo, WireProtocol, merge_route_keys, missing_key,
 };
 use serde::Deserialize;
 use sqlx::{Row, sqlite::SqliteRow, types::Json as DbJson};
@@ -59,6 +59,22 @@ pub struct ProviderInput {
     #[serde(default)]
     pub models: Vec<Model>,
     pub enabled: Option<bool>,
+    pub disabled: Option<bool>,
+    pub pinned: Option<bool>,
+    pub timeout_secs: Option<u32>,
+    pub key_routes: Option<Vec<ProviderKeyRoute>>,
+}
+
+fn private_routes(
+    app: &App,
+    id: &str,
+    encrypted: Option<Vec<u8>>,
+) -> Result<Vec<ProviderKeyRoute>> {
+    let Some(bytes) = encrypted else {
+        return Ok(vec![]);
+    };
+    let clear = app.vault.open(&format!("routes:{id}"), &bytes)?;
+    Ok(serde_json::from_slice(&clear)?)
 }
 
 // Scope and owner are never taken from JSON. Only startup config can read env.
@@ -68,9 +84,10 @@ pub(crate) async fn store(
     input: ProviderInput,
 ) -> Result<PublicProviderInfo> {
     let url = reqwest::Url::parse(&input.base_url).map_err(|_| INVALID)?;
-    let key = input.api_key.filter(|k| !k.trim().is_empty());
+    let key = input.api_key.filter(|k| !missing_key(k));
     let id = input.id.unwrap_or_else(|| Uuid::new_v4().to_string());
     if id.is_empty()
+        || input.timeout_secs.is_some_and(|n| !(1..=600).contains(&n))
         || id.contains('/')
         || input.name.trim().is_empty()
         || !matches!(url.scheme(), "https" | "http")
@@ -100,8 +117,8 @@ pub(crate) async fn store(
     // Serialize read/merge/write so an omitted key cannot roll back a concurrent rotation.
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
     let existing = sqlx::query(
-        "SELECT encrypted_api_key, extra_headers_json
-         FROM providers
+        "SELECT encrypted_api_key, extra_headers_json, disabled, pinned, encrypted_routes, enabled
+         FROM providers LEFT JOIN provider_options ON provider_id=id
          WHERE id=? AND scope=json_extract(?,'$') AND owner_user_id IS ?",
     )
     .bind(&id)
@@ -116,6 +133,34 @@ pub(crate) async fn store(
             .ok_or(INVALID)?
             .try_get("encrypted_api_key")?,
     };
+    let (disabled, pinned, stored, enabled) = match &existing {
+        Some(row) => (
+            row.try_get::<Option<bool>, _>("disabled")?.unwrap_or(false),
+            row.try_get::<Option<bool>, _>("pinned")?.unwrap_or(false),
+            private_routes(app, &id, row.try_get("encrypted_routes")?)?,
+            row.try_get::<bool, _>("enabled")?,
+        ),
+        None => (false, false, vec![], true),
+    };
+    let disabled = input.disabled.unwrap_or(disabled);
+    let pinned = input.pinned.unwrap_or(pinned);
+    let routes = match input.key_routes {
+        Some(mut routes) => {
+            let mut ids = std::collections::HashSet::new();
+            if routes.iter().any(|r| {
+                r.id.trim().is_empty() || r.pattern.trim().is_empty() || !ids.insert(&r.id)
+            }) {
+                return Err(INVALID);
+            }
+            merge_route_keys(&mut routes, &stored);
+            routes
+        }
+        None => stored,
+    };
+    let public_routes: Vec<_> = routes.iter().map(PublicKeyRoute::from).collect();
+    let encrypted_routes = app
+        .vault
+        .seal(&format!("routes:{id}"), &serde_json::to_vec(&routes)?)?;
     let headers = match (input.extra_headers, existing) {
         (None, Some(row)) => row.try_get("extra_headers_json")?,
         (headers, _) => app.vault.seal(
@@ -147,12 +192,14 @@ pub(crate) async fn store(
     .bind(headers)
     .bind(DbJson(input.auth_style))
     .bind(DbJson(&models))
-    .bind(input.enabled.unwrap_or(true))
+    .bind(input.enabled.unwrap_or(enabled))
     .execute(&mut *tx)
     .await?;
     if result.rows_affected() == 0 {
         return Err(CONFLICT);
     }
+    sqlx::query("INSERT OR REPLACE INTO provider_options(provider_id, disabled, pinned, timeout_secs, public_routes, encrypted_routes) VALUES(?,?,?,?,?,?)")
+        .bind(&id).bind(disabled).bind(pinned).bind(input.timeout_secs).bind(DbJson(&public_routes)).bind(encrypted_routes).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(PublicProviderInfo {
         provider_id: id,
@@ -160,6 +207,10 @@ pub(crate) async fn store(
         protocol: input.protocol,
         models,
         badge,
+        disabled,
+        pinned,
+        timeout_secs: input.timeout_secs,
+        key_routes: public_routes,
     })
 }
 
@@ -170,15 +221,23 @@ fn public(row: &SqliteRow) -> Result<PublicProviderInfo> {
         protocol: row.try_get::<DbJson<_>, _>("wire")?.0,
         models: row.try_get::<DbJson<_>, _>("models_json")?.0,
         badge: row.try_get::<DbJson<_>, _>("badge")?.0,
+        disabled: row.try_get::<Option<bool>, _>("disabled")?.unwrap_or(false),
+        pinned: row.try_get::<Option<bool>, _>("pinned")?.unwrap_or(false),
+        timeout_secs: row.try_get("timeout_secs")?,
+        key_routes: row
+            .try_get::<Option<DbJson<_>>, _>("public_routes")?
+            .map(|routes| routes.0)
+            .unwrap_or_default(),
     })
 }
 
 async fn list(State(app): State<App>, s: Session) -> Result<Json<Vec<PublicProviderInfo>>> {
     let rows = sqlx::query(
-        "SELECT id, name, json_quote(protocol) wire, models_json, json_quote(scope) badge
-         FROM providers
+        "SELECT id, name, json_quote(protocol) wire, models_json, json_quote(scope) badge,
+         disabled, pinned, timeout_secs, public_routes
+         FROM providers LEFT JOIN provider_options ON provider_id=id
          WHERE enabled=1 AND (scope='shared' OR owner_user_id=?)
-         ORDER BY scope DESC, id",
+         ORDER BY coalesce(pinned,0) DESC, scope DESC, id",
     )
     .bind(s.user.id)
     .fetch_all(&app.db)
@@ -190,7 +249,7 @@ pub(crate) async fn resolve(app: &App, uid: &str, id: &str) -> Result<ProviderPr
     let row = sqlx::query(
         "SELECT *, json_quote(protocol) wire, json_quote(scope) badge,
          json_quote(auth_style) style
-         FROM providers
+         FROM providers LEFT JOIN provider_options ON provider_id=id
          WHERE id=? AND enabled=1 AND (scope='shared' OR owner_user_id=?)",
     )
     .bind(id)
@@ -218,6 +277,10 @@ pub(crate) async fn resolve(app: &App, uid: &str, id: &str) -> Result<ProviderPr
         models: info.models,
         daily_requests_per_user: None,
         daily_tokens_per_user: None,
+        disabled: info.disabled,
+        pinned: info.pinned,
+        timeout_secs: info.timeout_secs,
+        key_routes: private_routes(app, id, row.try_get("encrypted_routes")?)?,
     })
 }
 

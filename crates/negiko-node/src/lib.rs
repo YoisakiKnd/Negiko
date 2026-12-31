@@ -7,6 +7,7 @@ pub mod config;
 pub mod hub_connector;
 pub mod local_ops;
 pub mod pty_manager;
+pub mod rooms;
 pub mod savings;
 pub mod sftp;
 pub mod ssh;
@@ -331,13 +332,20 @@ impl NodeHandle {
             "expected a local provider"
         );
         ensure!(!profile.provider_id.trim().is_empty(), "empty provider ID");
+        ensure!(
+            profile.timeout_secs.is_none_or(|n| (1..=600).contains(&n)),
+            "invalid timeout"
+        );
+        profile.api_key = profile.api_key.filter(|k| !negiko_protocol::missing_key(k));
+        negiko_protocol::merge_route_keys(&mut profile.key_routes, &[]);
         let public = PublicProviderInfo::from(&profile);
         self.update_providers(|list| {
             if let Some(existing) = list
                 .iter_mut()
                 .find(|p| p.provider_id == profile.provider_id)
             {
-                if profile.api_key.as_ref().is_none_or(|k| k.trim().is_empty()) {
+                negiko_protocol::merge_route_keys(&mut profile.key_routes, &existing.key_routes);
+                if profile.api_key.is_none() {
                     profile.api_key = existing.api_key.take();
                 }
                 if !replace_headers {
@@ -437,6 +445,10 @@ impl NodeHandle {
         self.authorize(origin)?;
         let core = &self.0;
         let reply = match op {
+            Op::RoomsList | Op::RoomsUpsert { .. } | Op::RoomsDelete { .. } => {
+                self.rooms(op).await?
+            }
+            Op::AiAssist { .. } => self.ai_assist(origin, op).await?,
             op @ (Op::ComputerDoctor
             | Op::ComputerListApps
             | Op::ComputerLaunchApp { .. }
@@ -929,14 +941,22 @@ impl NodeHandle {
                     origin == Origin::Local,
                     "local providers are not exposed to the hub"
                 );
-                let provider = core
-                    .providers
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .find(|p| p.provider_id == provider_id)
-                    .context("unknown local provider")?
-                    .clone();
+                let (provider, fallbacks) = {
+                    ensure!(
+                        model.fallback_targets.len() <= 16,
+                        "too many fallback targets"
+                    );
+                    let providers = core.providers.lock().unwrap();
+                    let find = |id: &str| providers.iter().find(|p| p.provider_id == id).cloned();
+                    (
+                        find(&provider_id).context("unknown local provider")?,
+                        model
+                            .fallback_targets
+                            .into_iter()
+                            .filter_map(|t| Some((find(&t.provider_id)?, t.model)))
+                            .collect::<Vec<_>>(),
+                    )
+                };
                 let mut thread = CanonicalThread {
                     id: thread_id,
                     title: String::new(),
@@ -960,7 +980,8 @@ impl NodeHandle {
                         let (tools, schema_saved) =
                             negiko_toksave::project_tools(tools, &thread.messages);
                         delta.lazy_schema_saved_tokens = schema_saved;
-                        let mut req = LlmRequest::new(&model, &thread);
+                        let mut req = LlmRequest::new(&model.model, &thread);
+                        req.previous_response_id = model.previous_response_id.as_deref();
                         req.max_output_tokens = max_output_tokens;
                         req.parse_think_tags = parse_think_tags;
                         req.tools = tools.into_iter().map(Into::into).collect();
@@ -968,13 +989,23 @@ impl NodeHandle {
                         req.temperature = temperature;
                         req.reasoning_effort = reasoning_effort;
                         req.thinking_budget_tokens = thinking_budget_tokens;
-                        let mut events = client
-                            .stream_turn(
-                                &provider,
-                                provider.api_key.as_deref().unwrap_or_default(),
-                                &req,
-                            )
-                            .await?;
+                        let primary = negiko_llm::TurnTarget {
+                            provider: &provider,
+                            model: req.model,
+                            cap: None,
+                        };
+                        let targets: Vec<_> = fallbacks
+                            .iter()
+                            .map(|(provider, model)| negiko_llm::TurnTarget {
+                                provider,
+                                model,
+                                cap: None,
+                            })
+                            .collect();
+                        let (selected, events) = client
+                            .stream_turn_with_fallbacks(&req, primary, &targets)
+                            .await;
+                        let mut events = events?;
                         while let Some(mut event) = events.try_next().await? {
                             if let UnifiedEvent::TurnCompleted { usage, .. } = &mut event {
                                 if let Some(u) = usage {
@@ -982,13 +1013,14 @@ impl NodeHandle {
                                     delta.provider_cache_read_tokens = u.cache_read_input_tokens;
                                     delta.provider_cache_write_tokens =
                                         u.cache_creation_input_tokens;
-                                    delta.provider_uncached_input_tokens = if provider.protocol
-                                        == negiko_protocol::WireProtocol::AnthropicMessages
-                                    {
-                                        u.input_tokens
-                                    } else {
-                                        u.input_tokens.saturating_sub(u.cache_read_input_tokens)
-                                    };
+                                    delta.provider_uncached_input_tokens =
+                                        if selected.provider.protocol
+                                            == negiko_protocol::WireProtocol::AnthropicMessages
+                                        {
+                                            u.input_tokens
+                                        } else {
+                                            u.input_tokens.saturating_sub(u.cache_read_input_tokens)
+                                        };
                                 }
                                 savings.record(Some(thread_id), delta).await;
                             }

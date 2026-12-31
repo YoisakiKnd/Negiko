@@ -96,7 +96,7 @@ async fn retry_after_precedes_one_response_stream() {
             .await
             .unwrap();
         assert!(
-            matches!(events.as_slice(),[TurnStarted{..},TextDelta{text},TurnCompleted{response_id:Some(id),..}] if text=="once" && id=="resp_42")
+            matches!(events.as_slice(),[TurnStarted{..},TextDelta{text},TurnCompleted{response_id:Some(meta),..}] if text=="once" && meta.response_id.as_deref()==Some("resp_42") && meta.ttft_ms.unwrap() >= 1000 && meta.duration_ms >= meta.ttft_ms)
         );
     };
     timeout(Duration::from_secs(4), async {
