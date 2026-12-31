@@ -1,6 +1,7 @@
 {
   "name": "Negiko",
   "id": "dev.negiko.app",
+  "icon": "assets/icon.png",
   "capabilities": {
     "windows": true,
     "application": true,

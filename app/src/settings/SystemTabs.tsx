@@ -1,0 +1,483 @@
+import { Clipboard, Image, platform, signal, Text, View } from 'nsh';
+import { Input } from 'nsh/base';
+import appIcon from '../../assets/icon-256.png';
+import { Action, Field, Flag, SearchField, SectionBlock, label, row, wrap } from '../components/kit';
+import { appLocale, setAppLocale, t } from '../i18n';
+import {
+  applyThemePreset, appearance, colors, customTheme, DEFAULT_UI_PREFS,
+  resetCustomTheme, updateCustomTheme, updateUiPrefs,
+} from '../theme';
+import type { CronJob, PromptTemplate, SecretEntry, User } from '../types';
+import { DEFAULT_V7_SETTINGS, type Workspace } from '../workspace';
+import { parseBackup, snapshotSettings } from './backup';
+
+const hairline = {
+  ...row,
+  borderTopWidth: 1,
+  get borderColor() { return colors().line; },
+  paddingVertical: 10,
+} as const;
+
+function CopyAction(p: { w: Workspace; id: string; title: string; content: () => string; disabled?: boolean }) {
+  const copied = signal(false);
+  let timer: number | undefined;
+  return (
+    <Action size="xs" variant="subtle" icon={copied() ? 'check' : 'copy'} id={p.id}
+      text={copied() ? t('common.copied') : p.title} disabled={p.disabled}
+      on={() => void p.w.run(async () => {
+        await Clipboard.writeText(p.content());
+        copied.set(true);
+        clearTimeout(timer);
+        timer = setTimeout(() => copied.set(false), 1800);
+      })} />
+  );
+}
+
+export function SecretsTab(props: { w: Workspace }) {
+  const { w } = props;
+  const entries = signal<SecretEntry[]>([]);
+  const name = signal('');
+  const value = signal('');
+  const query = signal('');
+  const visible = () => entries().filter((s) => s.name.includes(query().trim().toUpperCase()));
+  const prefill = (key: string) => {
+    name.set(key);
+    value.set('');
+  };
+  const request = async (op: object) => {
+    const r = await w.requestLocal(op);
+    if (r.op === 'secrets.entries') entries.set(r.secrets);
+  };
+  queueMicrotask(() => void request({ op: 'secrets.list' }).catch((e) => w.fail(e)));
+  const save = () => void w.run(async () => {
+    const key = name().trim().toUpperCase();
+    if (!/^[A-Z0-9_]{1,64}$/.test(key)) throw Error(t('secrets.invalid'));
+    if (!value()) return;
+    await request({ op: 'secrets.set', name: key, value: value() });
+    prefill('');
+    query.set('');
+  });
+
+  return (
+    <View testID="settings-page-secrets" style={{ gap: 14 }}>
+      <View style={{ ...wrap, gap: 5 }}>
+        <SearchField id="secret-search-input" value={query} placeholder={t('secrets.search')} />
+        <Each of={['GITHUB_TOKEN', 'BRAVE_API_KEY', 'TAVILY_API_KEY', 'OPENAI_API_KEY']}>
+          {(key) => (
+            <Action size="xs" variant="subtle" icon="plus" id={'secret-template-' + key()}
+              text={key()} on={() => prefill(key())} />
+          )}
+        </Each>
+      </View>
+      <View style={{ ...wrap, alignItems: 'flex-end' }}>
+        <View style={{ flex: 1, minWidth: 170 }}>
+          <Field id="secret-name-input" title={t('secrets.name')} value={name} placeholder="GITHUB_TOKEN" />
+        </View>
+        <View style={{ flex: 1, minWidth: 150 }}>
+          <Field id="secret-value-input" title={t('secrets.value')} value={value} secret placeholder="••••••••" submit={save} />
+        </View>
+        <Action primary id="save-secret-btn" text={t('secrets.save')} disabled={!name().trim() || !value()} on={save} />
+      </View>
+      <Text style={label}>{t('secrets.vaultHint')}</Text>
+      <View testID="settings-secrets-vault">
+        <If when={!visible().length}>
+          <Text style={{ ...label, textAlign: 'center', paddingVertical: 28 }}>{t('secrets.empty')}</Text>
+        </If>
+        <Each of={visible()} key={(s) => s.name}>
+          {(s) => {
+            const ref = () => '${SECRET:' + s().name + '}';
+            return (
+              <View style={{ ...hairline, flexWrap: 'wrap' }}>
+                <View style={{ flex: 1, minWidth: 170, gap: 4 }}>
+                  <Text style={{ fontFamily: 'monospace', fontSize: 12, fontWeight: 600, color: colors().ink }}>{ref()}</Text>
+                  <Text style={label}>
+                    {'••••••••  ' + (s().updated_at_ms ? t('secrets.updated', { date: new Date(s().updated_at_ms!).toISOString().slice(0, 10) }) : '')}
+                  </Text>
+                </View>
+                <CopyAction w={w} id={'copy-secret-' + s().name} title={t('secrets.copy')} content={ref} />
+                <Action size="xs" id={'update-secret-' + s().name} text={t('secrets.update')} on={() => prefill(s().name)} />
+                <Action size="xs" danger id={'delete-secret-' + s().name} text={t('common.delete')}
+                  on={() => void w.run(() => request({ op: 'secrets.delete', name: s().name }))} />
+              </View>
+            );
+          }}
+        </Each>
+      </View>
+    </View>
+  );
+}
+
+export function NetworkTab(props: { w: Workspace }) {
+  const { w } = props;
+  const proxy = () => w.v7Settings().proxy;
+  const http = signal(proxy().http_proxy);
+  const socks = signal(proxy().socks5_proxy);
+  const bypass = signal(proxy().no_proxy ?? DEFAULT_V7_SETTINGS.proxy.no_proxy!);
+  const saved = signal(false);
+  const probing = signal(false);
+  const result = signal('');
+  const save = (clear: boolean) => void w.run(async () => {
+    if (clear) {
+      http.set('');
+      socks.set('');
+      bypass.set(DEFAULT_V7_SETTINGS.proxy.no_proxy!);
+    }
+    await w.patchV7Settings({ proxy: {
+      http_proxy: http().trim(), socks5_proxy: socks().trim(), no_proxy: bypass().trim(),
+    } });
+    saved.set(true);
+    setTimeout(() => saved.set(false), 1800);
+  });
+  const ping = async () => {
+    const start = Date.now();
+    probing.set(true);
+    result.set('');
+    try {
+      const r = await w.requestNode({ op: 'node.ping', timestamp_ms: start });
+      if (r.op !== 'node.pong' || r.timestamp_ms !== start) throw Error('Invalid pong');
+      result.set(String(Date.now() - start) + ' ms');
+    } catch (e) {
+      result.set(String(e));
+    } finally {
+      probing.set(false);
+    }
+  };
+
+  return (
+    <View testID="settings-page-network" style={{ gap: 14 }}>
+      <SectionBlock first title={t('network.endpoints')}>
+        <View style={wrap}>
+          <View style={{ flex: 1, minWidth: 185 }}>
+            <Field id="proxy-http" title={t('secrets.httpProxy')} value={http} placeholder="http://127.0.0.1:7890" />
+          </View>
+          <View style={{ flex: 1, minWidth: 185 }}>
+            <Field id="proxy-socks5" title={t('secrets.socks5Proxy')} value={socks} placeholder="socks5://127.0.0.1:7891" />
+          </View>
+        </View>
+        <Field id="proxy-bypass" title={t('network.bypass')} value={bypass} submit={() => save(false)} />
+        <View style={wrap}>
+          <Action primary id="save-proxy-btn" text={t('network.save')} on={() => save(false)} />
+          <Action danger id="clear-proxy-btn" text={t('network.clear')} on={() => save(true)} />
+          <If when={saved()}><Text style={{ ...label, color: colors().jade }}>{t('network.saved')}</Text></If>
+        </View>
+      </SectionBlock>
+      <SectionBlock title={t('network.scope')} gap={0}>
+        <Flag id="proxy-scope-llm" text={t('network.llm')} checked={proxy().scope_llm}
+          set={(scope_llm) => void w.patchV7Settings({ proxy: { scope_llm } })} />
+        <Flag divider id="proxy-scope-search" text={t('network.search')} checked={proxy().scope_search}
+          set={(scope_search) => void w.patchV7Settings({ proxy: { scope_search } })} />
+        <Flag divider id="proxy-scope-mcp" text={t('network.mcp')} checked={proxy().scope_mcp}
+          set={(scope_mcp) => void w.patchV7Settings({ proxy: { scope_mcp } })} />
+      </SectionBlock>
+      <SectionBlock title={t('network.diagnostics')}>
+        <View style={wrap}>
+          <Text style={label}>{w.nodes.find((n) => n.node_id === w.activeNodeId())?.display_name ?? t('network.noNode')}</Text>
+          <Action size="xs" variant="subtle" icon="activity" id="network-ping-btn" disabled={probing() || !w.activeNodeId()}
+            text={probing() ? t('p1.testing') : t('network.ping')} on={() => void ping()} />
+          <Text testID="network-ping-result" style={{ ...label, color: colors().ink }}>{result()}</Text>
+        </View>
+      </SectionBlock>
+    </View>
+  );
+}
+
+export function AccountTab(props: { w: Workspace }) {
+  const { w } = props;
+  const origin = signal(w.origin());
+  const username = signal('');
+  const password = signal('');
+  const users = signal<User[]>([]);
+  const selectedUser = signal<User | null>(null);
+  const quotaAmount = signal('');
+  const quota = () => w.usage()?.daily_token_quota ?? w.account()?.daily_token_quota;
+  const progress = () => {
+    const limit = quota();
+    if (!limit || !w.usage()) return 0;
+    return Math.min(100, Math.max(0, w.usage()!.daily_used_tokens / limit * 100));
+  };
+  const loadAdminUsers = async () => {
+    if (w.account()?.role !== 'admin') return;
+    const hub = w.hub;
+    const list = await hub.api<User[]>('admin/users');
+    if (w.account()?.role === 'admin' && w.hub === hub) users.set(list);
+  };
+  queueMicrotask(() => void loadAdminUsers().catch((e) => w.fail(e)));
+
+  const auth = (action: 'login' | 'register') => void w.run(async () => {
+    await w.login(origin(), action, username().trim(), password());
+    password.set('');
+    await loadAdminUsers();
+  });
+  const saveQuota = () => void w.run(async () => {
+    const id = selectedUser()!.id;
+    const amount = quotaAmount().trim() ? Number(quotaAmount()) : null;
+    if (amount !== null && (!Number.isSafeInteger(amount) || amount < 0))
+      throw Error('Quota must be a nonnegative integer');
+    const changed = await w.hub.api<User>(
+      'admin/users/' + encodeURIComponent(id) + '/quota', 'PATCH', { daily_token_quota: amount },
+    );
+    if (id === w.account()?.id) {
+      w.account.set(changed);
+      await w.refreshUsage();
+    }
+    selectedUser.set(null);
+    await loadAdminUsers();
+  });
+
+  return (
+    <View testID="settings-page-account" style={{ gap: 14 }}>
+      <SectionBlock first id="settings-account-card" title={t('account.section')}>
+        <If when={w.account()} else={
+          <View style={{ gap: 10, maxWidth: 480 }}>
+            <Field title={t('account.hubUrl')} id="hub-url" value={origin} />
+            <Field title={t('account.username')} id="username" value={username} />
+            <Field title={t('account.password')} id="password" value={password} secret submit={() => auth('login')} />
+            <View style={row}>
+              <Action primary id="Sign in" text={t('account.signIn')} on={() => auth('login')} />
+              <Action id="Register" text={t('account.register')} on={() => auth('register')} />
+            </View>
+            <Text style={label}>{t('account.firstAdminHint')}</Text>
+          </View>
+        }>
+          {(account) => (
+            <View style={{ gap: 10 }}>
+              <View style={wrap}>
+                <Text style={{ fontSize: 15, fontWeight: 700, color: colors().ink }}>
+                  {account().username + ' · ' + t(account().role === 'admin' ? 'account.admin' : 'account.member')}
+                </Text>
+                <Text style={label}>{w.origin()}</Text>
+              </View>
+              <View style={{ ...row, justifyContent: 'space-between' }}>
+                <Text style={label}>{t('account.usage')}</Text>
+                <Text style={{ ...label, color: colors().ink }}>
+                  {(w.usage()?.daily_used_tokens ?? '—') + ' / ' + (quota() ?? t('common.unlimited'))}
+                </Text>
+              </View>
+              <View testID="account-quota-track" style={{ height: 6, borderRadius: 3, backgroundColor: colors().line, overflow: 'hidden' }}>
+                <View testID="account-quota-progress" style={{ height: 6, width: `${progress()}%`, backgroundColor: progress() >= 90 ? colors().amber : colors().jade }} />
+              </View>
+              <Text style={label}>{t('account.online', { count: w.usage()?.online_nodes ?? w.cloud.nodes().filter((n) => n.online).length })}</Text>
+              <View style={wrap}>
+                <Action id="Refresh Hub" icon="refresh" variant="subtle" text={t('account.refreshHub')}
+                  on={() => void w.run(async () => { await w.refreshAccount(); await loadAdminUsers(); })} />
+                <Action id="Sign out" danger text={t('account.signOut')}
+                  on={() => void w.run(async () => {
+                    users.set([]);
+                    selectedUser.set(null);
+                    await w.logout();
+                  })} />
+              </View>
+            </View>
+          )}
+        </If>
+      </SectionBlock>
+      <If when={w.account()?.role === 'admin'}>
+        <SectionBlock id="settings-admin-card" title={t('admin.section')}>
+          <View>
+            <Each of={users()} key={(u) => u.id}>
+              {(u) => (
+                <View style={{ ...hairline, justifyContent: 'space-between' }}>
+                  <Action icon="edit" text={u().username} active={selectedUser()?.id === u().id}
+                    on={() => {
+                      selectedUser.set(u());
+                      quotaAmount.set(u().daily_token_quota?.toString() ?? '');
+                    }} />
+                  <Text style={label}>{String(u().daily_token_quota ?? t('common.unlimited'))}</Text>
+                </View>
+              )}
+            </Each>
+          </View>
+          <If when={selectedUser()}>
+            {(selected) => (
+              <View style={{ ...row, alignItems: 'flex-end' }}>
+                <View style={{ flex: 1 }}>
+                  <Field id="quota" value={quotaAmount} title={selected().username + ' · ' + t('admin.quotaField')} submit={saveQuota} />
+                </View>
+                <Action id="Save quota" text={t('admin.saveQuota')} on={saveQuota} primary />
+              </View>
+            )}
+          </If>
+          <Text style={label}>{t('admin.sharedHint')}</Text>
+        </SectionBlock>
+      </If>
+    </View>
+  );
+}
+
+export function DataTab(props: { w: Workspace }) {
+  const { w } = props;
+  const prompts = signal<PromptTemplate[]>([]);
+  const jobs = signal<CronJob[]>([]);
+  const loading = signal(true);
+  const offline = signal(false);
+  const raw = signal('');
+  const status = signal('');
+  const invalid = signal(false);
+  const confirmReset = signal(false);
+  const localStatus = signal('');
+  const loadSnapshot = async () => {
+    loading.set(true);
+    try {
+      const [templates, cron] = await Promise.all([
+        w.requestLocal({ op: 'prompts.list' }), w.requestLocal({ op: 'cron.list' }),
+      ]);
+      if (templates.op !== 'prompts.entries' || cron.op !== 'cron.entries') throw Error('Unexpected snapshot');
+      prompts.set(templates.templates);
+      jobs.set(cron.jobs);
+      offline.set(false);
+    } catch {
+      prompts.set([]);
+      jobs.set([]);
+      offline.set(true);
+    } finally {
+      loading.set(false);
+    }
+  };
+  queueMicrotask(() => void loadSnapshot());
+
+  const backup = () => JSON.stringify({
+    version: 1,
+    v7Settings: snapshotSettings(w.v7Settings()),
+    customTheme: customTheme(),
+    bots: w.bots().map((b) => b.spec()),
+    botRooms: w.botRooms().map(({ messages, ...room }) => room),
+    promptTemplates: offline() ? undefined : prompts(),
+    cronJobs: offline() ? undefined : jobs().map(({ last_output, ...job }) => job),
+  }, null, 2);
+
+  const restore = () => void w.run(async () => {
+    let parsed: ReturnType<typeof parseBackup>;
+    try {
+      parsed = parseBackup(raw());
+    } catch {
+      invalid.set(true);
+      status.set(t('data.invalid'));
+      return;
+    }
+    await w.patchV7Settings(parsed.settings);
+    if (parsed.theme) {
+      resetCustomTheme();
+      updateCustomTheme(parsed.theme);
+    }
+    raw.set('');
+    invalid.set(false);
+    status.set(t('data.imported'));
+  });
+  const reset = () => void w.run(async () => {
+    await w.patchV7Settings(DEFAULT_V7_SETTINGS);
+    w.resetKeybinding();
+    w.monitorAlertsEnabled.set(true);
+    w.monitorAlertThreshold.set(90);
+    resetCustomTheme();
+    updateUiPrefs(DEFAULT_UI_PREFS);
+    applyThemePreset('negiko-obsidian');
+    appearance('dark');
+    setAppLocale('zh-CN');
+    confirmReset.set(false);
+    status.set('');
+    localStatus.set(t('data.resetDone'));
+  });
+
+  return (
+    <View testID="settings-page-data" style={{ gap: 14 }}>
+      <SectionBlock first title={t('data.export')}>
+        <Text style={{ ...label, color: colors().ink }}>
+          {loading() ? t('common.loading') : t('data.summary', {
+            bots: w.bots().length, rooms: w.botRooms().length,
+            prompts: offline() ? '—' : prompts().length, jobs: offline() ? '—' : jobs().length,
+            theme: Object.values(customTheme()).filter(Boolean).length,
+          })}
+        </Text>
+        <If when={offline()}><Text style={{ ...label, color: colors().amber }}>{t('data.offline')}</Text></If>
+        <Text style={label}>{t('data.privacy')}</Text>
+        <View style={row}>
+          <CopyAction w={w} id="export-config-json" title={t('data.copy')} content={backup} disabled={loading()} />
+        </View>
+      </SectionBlock>
+      <SectionBlock title={t('data.restore')}>
+        <Text style={label}>{t('data.paste')}</Text>
+        <Input testID="import-config-input" multiline value={raw()} autoCorrect={false} autoCapitalize="none"
+          placeholder='{ "v7Settings": … }' onChange={(e) => { raw.set(e.value); status.set(''); }}
+          style={{ height: 110, fontFamily: 'monospace', fontSize: 12, color: colors().ink,
+            borderWidth: 1, borderColor: colors().lineStrong, borderRadius: 7, padding: 9 }} />
+        <View style={wrap}>
+          <Action primary id="import-config-json" disabled={!raw().trim()} text={t('data.import')} on={restore} />
+          <Text testID="import-status" style={{ ...label, color: invalid() ? colors().danger : colors().jade }}>{status()}</Text>
+        </View>
+      </SectionBlock>
+      <SectionBlock title={t('data.local')}>
+        <View style={wrap}>
+          <Action variant="subtle" id="refresh-local-cache" icon="refresh" text={t('data.refresh')}
+            on={() => void w.run(async () => {
+              w.refreshLocal();
+              await Promise.all([w.refreshTokenSavings(), loadSnapshot()]);
+              localStatus.set(t('data.refreshed'));
+            })} />
+          <Action danger id="reset-all-settings" text={t('data.reset')}
+            on={() => { confirmReset.set(true); localStatus.set(''); }} />
+          <Text style={{ ...label, color: colors().jade }}>{localStatus()}</Text>
+        </View>
+        <If when={confirmReset()}>
+          <View style={wrap}>
+            <Text style={label}>{t('data.confirm')}</Text>
+            <Action size="xs" danger primary id="confirm-reset-settings" text={t('data.confirmBtn')} on={reset} />
+            <Action size="xs" id="cancel-reset-settings" text={t('common.cancel')} on={() => confirmReset.set(false)} />
+          </View>
+        </If>
+      </SectionBlock>
+    </View>
+  );
+}
+
+const version = 'v1.0.0 (Engine Suite v7)';
+const runtime = 'Longbridge NSH 0.10.1';
+
+export function AboutTab(props: { w: Workspace }) {
+  const { w } = props;
+  const components = () => [
+    ['negiko-term', 'Congminal TrueType GPU'],
+    ['negiko-toksave', 'Zero-LLM Token Saver'],
+    ['negiko-browser', 'Direct CDP + MV3 Relay'],
+    ['negiko-computer', 'Zero-Focus-Steal macOS AX'],
+    ['negiko-node', t('about.node')],
+    ['negikod', t('about.daemon')],
+    ['negiko-hub', t('about.hub')],
+    ['negiko-llm', t('about.llm')],
+    ['negiko-protocol', t('about.protocol')],
+    ['negiko-monitor', t('about.monitor')],
+    [runtime, t('about.nsh')],
+  ];
+  const diagnostics = () => JSON.stringify({
+    app: 'Negiko', version, runtime, platform: platform.os, locale: appLocale(),
+    policy: w.nodes.find((n) => n.node_id === w.activeNodeId())?.security_mode ?? null,
+  }, null, 2);
+  return (
+    <View testID="settings-page-about" style={{ gap: 16 }}>
+      <View style={{ ...row, gap: 14 }}>
+        <Image testID="about-icon" src={appIcon} style={{ width: 64, height: 64, borderRadius: 16 }} />
+        <View style={{ flex: 1, gap: 4 }}>
+          <View style={wrap}>
+            <Text style={{ fontSize: 22, fontWeight: 700, color: colors().ink }}>Negiko</Text>
+            <Text style={{ fontSize: 11, color: colors().jade, backgroundColor: colors().soft, borderRadius: 5, padding: 4 }}>GPL-3.0-only</Text>
+          </View>
+          <Text style={label}>{version}</Text>
+        </View>
+      </View>
+      <SectionBlock first title={t('about.components')} gap={6}>
+        <View>
+          <Each of={components()} key={(item) => item[0]}>
+            {(item) => (
+              <View style={{ ...hairline, paddingVertical: 8 }}>
+                <Text style={{ flex: 0.9, fontFamily: 'monospace', fontSize: 12, color: colors().ink }}>{item()[0]}</Text>
+                <Text style={{ ...label, flex: 1.4 }}>{item()[1]}</Text>
+              </View>
+            )}
+          </Each>
+        </View>
+      </SectionBlock>
+      <View style={row}>
+        <CopyAction w={w} id="copy-diagnostics-btn" title={t('about.copy')} content={diagnostics} />
+      </View>
+    </View>
+  );
+}

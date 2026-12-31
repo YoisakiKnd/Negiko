@@ -50,18 +50,7 @@ export function FilledField(p: {
   submit?: () => void;
 }) {
   return (
-    <View
-      style={{
-        backgroundColor: colors().subtle,
-        borderWidth: 1,
-        borderColor: colors().line,
-        borderRadius: 11,
-        borderCurve: 'continuous',
-        paddingHorizontal: 12,
-        paddingVertical: 8,
-        gap: 4,
-      }}
-    >
+    <View style={{ gap: 4 }}>
       <Text style={{ fontSize: 11, fontWeight: 500, color: colors().muted }}>{p.label}</Text>
       <Input
         testID={p.id}
@@ -74,13 +63,15 @@ export function FilledField(p: {
         onChange={(e) => p.onChange(e.value)}
         onSubmit={() => p.submit?.()}
         style={{
-          height: p.multiline ? 62 : 24,
+          height: p.multiline ? 68 : 32,
           fontSize: 13.5,
           color: colors().ink,
           placeholderColor: colors().muted,
-          paddingHorizontal: 0,
-          paddingVertical: 0,
-          backgroundColor: 'transparent',
+          paddingHorizontal: 9,
+          paddingVertical: 5,
+          borderWidth: 1,
+          borderRadius: 7,
+          borderColor: colors().lineStrong,
           fontSmoothing: 'antialiased',
         }}
       />
@@ -95,18 +86,7 @@ export function ChipField(p: {
   onToggle: (id: string) => void;
 }) {
   return (
-    <View
-      style={{
-        backgroundColor: colors().subtle,
-        borderWidth: 1,
-        borderColor: colors().line,
-        borderRadius: 11,
-        borderCurve: 'continuous',
-        paddingHorizontal: 12,
-        paddingVertical: 8,
-        gap: 6,
-      }}
-    >
+    <View style={{ gap: 6 }}>
       <Text style={{ fontSize: 11, fontWeight: 500, color: colors().muted }}>{p.label}</Text>
       <View style={{ ...wrap, gap: 6 }}>
         <Each of={p.options} key={(o) => o.id}>
@@ -161,12 +141,9 @@ export function CapabilityTestCard(p: {
     <View
       testID={p.idPrefix + '-capability-test'}
       style={{
-        backgroundColor: colors().card,
-        borderWidth: 1,
+        borderTopWidth: 1,
         borderColor: colors().line,
-        borderRadius: 14,
-        borderCurve: 'continuous',
-        padding: 16,
+        paddingTop: 14,
         gap: 12,
       }}
     >
@@ -207,18 +184,7 @@ export function CapabilityTestCard(p: {
         </If>
       </View>
 
-      <View
-        style={{
-          backgroundColor: colors().subtle,
-          borderWidth: 1,
-          borderColor: colors().line,
-          borderRadius: 11,
-          borderCurve: 'continuous',
-          paddingHorizontal: 12,
-          paddingVertical: 8,
-          gap: 6,
-        }}
-      >
+      <View style={{ gap: 6 }}>
         <Text style={{ fontSize: 11, color: colors().muted }}>{t('p1.testCapability')}</Text>
         <View style={{ ...wrap, gap: 6 }}>
           <Each of={p.capabilities} key={(c) => c.id}>
@@ -583,8 +549,8 @@ export function MasterDetailLayout(p: {
           </View>
         </If>
 
-        {/* Master Item Cards Stack */}
-        <Scroll style={{ flex: 1, minHeight: 0 }} contentStyle={{ gap: 7, paddingBottom: 12 }}>
+        {/* Master list */}
+        <Scroll style={{ flex: 1, minHeight: 0 }} contentStyle={{ paddingBottom: 12 }}>
           <Each of={p.items} key={(it) => it.id}>
             {(item) => {
               const active = () => item().id === p.selectedId;
@@ -605,11 +571,9 @@ export function MasterDetailLayout(p: {
                     gap: 9,
                     paddingHorizontal: 10,
                     paddingVertical: 10,
-                    borderRadius: 12,
-                    borderCurve: 'continuous',
-                    borderWidth: 1,
-                    borderColor: active() ? colors().lineStrong : colors().line,
-                    backgroundColor: active() ? colors().activeRow : colors().card,
+                    borderBottomWidth: 1,
+                    borderColor: colors().line,
+                    backgroundColor: active() ? colors().activeRow : 'transparent',
                     opacity: item().disabled ? 0.52 : 1,
                     cursor: 'pointer',
                     transitionProperty: 'colors, opacity',
@@ -691,21 +655,9 @@ export function MasterDetailLayout(p: {
         </Scroll>
       </View>
 
-      {/* Right Detail Column (flex: 1, scrollable stack of 2 rounded cards) */}
-      <Scroll style={{ flex: 1, minWidth: 0, minHeight: 0 }} contentStyle={{ gap: 14, paddingBottom: 16 }}>
-        {/* Top Configuration Card */}
-        <View
-          testID={p.idPrefix + '-detail-card'}
-          style={{
-            backgroundColor: colors().card,
-            borderWidth: 1,
-            borderColor: colors().line,
-            borderRadius: 14,
-            borderCurve: 'continuous',
-            padding: 16,
-            gap: 12,
-          }}
-        >
+      {/* Detail column */}
+      <Scroll style={{ flex: 1, minWidth: 0, minHeight: 0, borderLeftWidth: 1, borderColor: colors().line }} contentStyle={{ gap: 14, paddingBottom: 16, paddingLeft: 14 }}>
+        <View testID={p.idPrefix + '-detail-card'} style={{ gap: 12 }}>
           <If when={p.detailHeader}>
             {(hdr) => (
               <View style={{ ...row, gap: 10, paddingBottom: 4 }}>
@@ -855,7 +807,7 @@ export function MasterDetailLayout(p: {
           </If>
         </View>
 
-        {/* Bottom Live Capability Test Card */}
+        {/* Live capability test */}
         <If when={p.capabilityCard}>{p.capabilityCard}</If>
       </Scroll>
     </View>

@@ -36,11 +36,15 @@ export type SettingsCategory =
   | 'Prompts & Skills'
   | 'Memory'
   | 'Search & Cron'
-  | 'Secrets & Data'
+  | 'Secrets'
+  | 'Network'
+  | 'Account'
+  | 'Data & Backup'
+  | 'About'
   // Legacy aliases preserved for backward compatibility
   | 'Nodes'
   | 'CLI & Recipes'
-  | 'Account'
+  | 'Secrets & Data'
   | 'Admin';
 
 export const DEFAULT_V7_SETTINGS: NegikoSettings = {
@@ -86,6 +90,7 @@ export const DEFAULT_V7_SETTINGS: NegikoSettings = {
   proxy: {
     http_proxy: '',
     socks5_proxy: '',
+    no_proxy: '127.0.0.1, localhost, ::1, *.local',
     scope_llm: true,
     scope_search: true,
     scope_mcp: true,
@@ -112,7 +117,7 @@ export const DEFAULT_KEYBINDINGS: KeybindingEntry[] = [
 
 export function normalizeSettingsCategory(cat: SettingsCategory): SettingsCategory {
   if (cat === 'Nodes' || cat === 'CLI & Recipes') return 'Nodes & CLI';
-  if (cat === 'Account' || cat === 'Admin') return 'Secrets & Data';
+  if (cat === 'Secrets & Data' || cat === 'Admin') return 'Account';
   return cat;
 }
 
@@ -247,7 +252,7 @@ export class Workspace {
   }
   openSettings(category?: SettingsCategory) {
     this.settings.set(
-      category ?? (this.mode() === 'Local' || this.account() ? 'Providers' : 'Secrets & Data'),
+      category ?? (this.mode() === 'Local' || this.account() ? 'Providers' : 'Account'),
     );
     void this.refreshTokenSavings();
     void this.loadV7Settings();

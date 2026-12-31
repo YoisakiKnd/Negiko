@@ -18,12 +18,12 @@ import {
   MemoryTab,
   PromptsAndSkillsTab,
   SearchAndCronTab,
-  SecretsAndDataTab,
 } from '../settings/IntelligenceTabs';
+import { SecretsTab, NetworkTab, AccountTab, DataTab, AboutTab } from '../settings/SystemTabs';
 
 type PageMeta = {
   id: SettingsCategory;
-  group: 'core' | 'models' | 'engines' | 'intelligence';
+  group: 'core' | 'models' | 'engines' | 'intelligence' | 'system';
   icon: Glyph;
   labelKey: MessageKey;
   subKey: MessageKey;
@@ -109,7 +109,7 @@ const PAGES: PageMeta[] = [
     subKey: 'settings.sub.computer',
     keywords: 'computeruse desktop accessibility ax screen recording privacy doctor approved apps allowlist audit log 桌面 控制 辅助功能 录屏 权限 白名单 审计',
   },
-  // Group 4 · Intelligence & System
+  // Group 4 · Intelligence
   {
     id: 'Prompts & Skills',
     group: 'intelligence',
@@ -134,13 +134,46 @@ const PAGES: PageMeta[] = [
     subKey: 'settings.sub.searchCron',
     keywords: 'search duckduckgo brave tavily searxng cron schedule routine 联网搜索 定时任务 调度',
   },
+  // Group 5 · System & Account
   {
-    id: 'Secrets & Data',
-    group: 'intelligence',
+    id: 'Secrets',
+    group: 'system',
     icon: 'lock',
-    labelKey: 'settings.tab.secretsData',
-    subKey: 'settings.sub.secretsData',
-    keywords: 'secrets vault proxy http socks5 account hub login admin quota export backup about gpl 密钥 保险箱 代理 账号 云端 配额 导出 关于',
+    labelKey: 'settings.tab.secrets',
+    subKey: 'settings.sub.secrets',
+    keywords: 'vault key github brave tavily openai 密钥 保险箱',
+  },
+  {
+    id: 'Network',
+    group: 'system',
+    icon: 'globe',
+    labelKey: 'settings.tab.network',
+    subKey: 'settings.sub.network',
+    keywords: 'proxy http socks5 no_proxy ping latency 代理 网络 诊断',
+  },
+  {
+    id: 'Account',
+    group: 'system',
+    icon: 'users',
+    labelKey: 'settings.tab.account',
+    subKey: 'settings.sub.account',
+    keywords: 'team hub login register admin quota 账户 账号 登录 注册 云端 团队 配额',
+  },
+  {
+    id: 'Data & Backup',
+    group: 'system',
+    icon: 'archive',
+    labelKey: 'settings.tab.data',
+    subKey: 'settings.sub.data',
+    keywords: 'export import backup reset json 导出 导入 备份 数据 重置',
+  },
+  {
+    id: 'About',
+    group: 'system',
+    icon: 'negiko',
+    labelKey: 'settings.tab.about',
+    subKey: 'settings.sub.about',
+    keywords: 'version diagnostics license gpl 关于 版本 诊断',
   },
 ];
 
@@ -149,6 +182,7 @@ const GROUPS: { id: PageMeta['group']; titleKey: MessageKey }[] = [
   { id: 'models', titleKey: 'settings.group.models' },
   { id: 'engines', titleKey: 'settings.group.engines' },
   { id: 'intelligence', titleKey: 'settings.group.intelligence' },
+  { id: 'system', titleKey: 'settings.group.system' },
 ];
 
 export function SettingsModal(props: { w: Workspace }) {
@@ -300,7 +334,7 @@ export function SettingsModal(props: { w: Workspace }) {
               </Text>
             </View>
 
-            {/* Top Search Input across all 13 pages */}
+            {/* Top Search Input across settings */}
             <View
               focusWithinStyle={{ borderColor: colors().focusRing }}
               style={{
@@ -344,8 +378,8 @@ export function SettingsModal(props: { w: Workspace }) {
               </If>
             </View>
 
-            {/* 4 Titled Workspace Groups (13 Pages) */}
-            <Scroll style={{ flex: 1, minHeight: 0 }} contentStyle={{ gap: 10, paddingBottom: 8 }}>
+            {/* Settings groups */}
+            <Scroll style={{ flex: 1, minHeight: 0 }} contentStyle={{ gap: 6, paddingBottom: 8 }}>
               <If
                 when={filteredPages().length > 0}
                 else={
@@ -360,7 +394,7 @@ export function SettingsModal(props: { w: Workspace }) {
                       filteredPages().filter((p) => p.group === grp().id);
                     return (
                       <If when={groupPages().length > 0}>
-                        <View style={{ gap: 2 }}>
+                        <View style={{ gap: 1 }}>
                           <Text
                             style={{
                               fontSize: 10.5,
@@ -368,7 +402,7 @@ export function SettingsModal(props: { w: Workspace }) {
                               color: colors().muted,
                               letterSpacing: 0.3,
                               paddingHorizontal: 8,
-                              paddingVertical: 3,
+                              paddingVertical: 2,
                             }}
                           >
                             {t(grp().titleKey)}
@@ -389,7 +423,7 @@ export function SettingsModal(props: { w: Workspace }) {
                                   }}
                                   style={{
                                     ...row,
-                                    height: 31,
+                                    height: 28,
                                     paddingHorizontal: 9,
                                     gap: 8,
                                     borderRadius: 8,
@@ -530,8 +564,20 @@ export function SettingsModal(props: { w: Workspace }) {
                 <If when={tab() === 'Search & Cron'}>
                   <SearchAndCronTab w={w} />
                 </If>
-                <If when={tab() === 'Secrets & Data'}>
-                  <SecretsAndDataTab w={w} />
+                <If when={tab() === 'Secrets'}>
+                  <SecretsTab w={w} />
+                </If>
+                <If when={tab() === 'Network'}>
+                  <NetworkTab w={w} />
+                </If>
+                <If when={tab() === 'Account'}>
+                  <AccountTab w={w} />
+                </If>
+                <If when={tab() === 'Data & Backup'}>
+                  <DataTab w={w} />
+                </If>
+                <If when={tab() === 'About'}>
+                  <AboutTab w={w} />
                 </If>
               </Scroll>
             }

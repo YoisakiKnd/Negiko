@@ -2,8 +2,7 @@ import { signal, Text, View } from 'nsh';
 import { colors } from '../theme';
 import { appLocale, setAppLocale, t, type AppLocale } from '../i18n';
 import type { Workspace } from '../workspace';
-import { Action, Field, Flag, Segments, card, label, row, wrap } from '../components/kit';
-import { Icon } from '../components/icons';
+import { Action, Field, Flag, Segments, SectionBlock, label, row, wrap } from '../components/kit';
 
 export function GeneralTab(props: { w: Workspace }) {
   const { w } = props;
@@ -24,8 +23,7 @@ export function GeneralTab(props: { w: Workspace }) {
   return (
     <View testID="settings-page-general" style={{ gap: 14 }}>
       {/* Language & Startup */}
-      <View style={card}>
-        <Text style={label}>{t('settings.language')}</Text>
+      <SectionBlock first title={t('settings.language')}>
         <View style={{ ...row, gap: 8 }}>
           <Segments
             items={['zh-CN', 'en']}
@@ -49,14 +47,10 @@ export function GeneralTab(props: { w: Workspace }) {
             })
           }
         />
-      </View>
+      </SectionBlock>
 
       {/* Tool Model & Vision Model */}
-      <View style={card}>
-        <View style={{ ...row, gap: 6 }}>
-          <Icon name="sparkles" size={14} color={colors().jade} />
-          <Text style={label}>{t('general.modelsSection')}</Text>
-        </View>
+      <SectionBlock title={t('general.modelsSection')}>
         <Text style={{ fontSize: 12, color: colors().secondary }}>{t('general.toolModel')}</Text>
         <Text style={{ fontSize: 11.5, color: colors().muted }}>{t('general.toolModelHint')}</Text>
         <View style={{ ...wrap, gap: 6 }}>
@@ -167,20 +161,18 @@ export function GeneralTab(props: { w: Workspace }) {
             )}
           </Each>
         </View>
-      </View>
+      </SectionBlock>
 
       {/* Keep Awake & Monitor Alerts */}
-      <View style={card}>
-        <Text style={label}>{t('settings.monitorSection')}</Text>
+      <SectionBlock title={t('settings.monitorSection')}>
         <Flag
           id="general-keep-awake"
+          desc={t('general.keepAwakeHint')}
           text={t('general.keepAwake')}
           checked={s().keep_awake}
           set={(keep_awake) => void w.patchV7Settings({ general: { keep_awake } })}
         />
-        <Text style={{ fontSize: 11.5, color: colors().muted }}>{t('general.keepAwakeHint')}</Text>
-        <View style={{ height: 1, backgroundColor: colors().line, marginVertical: 2 }} />
-        <Flag
+        <Flag divider
           id="settings-monitor-alert-toggle"
           text={t('monitor.alertToggle', { pct: w.monitorAlertThreshold() })}
           checked={w.monitorAlertsEnabled()}
@@ -198,7 +190,7 @@ export function GeneralTab(props: { w: Workspace }) {
             set={(v) => w.monitorAlertThreshold.set(Number(v))}
           />
         </View>
-      </View>
+      </SectionBlock>
     </View>
   );
 }
@@ -210,8 +202,7 @@ export function ChatAndStudioTab(props: { w: Workspace }) {
 
   return (
     <View testID="settings-page-chat-studio" style={{ gap: 14 }}>
-      <View style={card}>
-        <Text style={label}>{t('chat.interactionSection')}</Text>
+      <SectionBlock first title={t('chat.interactionSection')}>
         <Text style={{ fontSize: 12, color: colors().secondary }}>{t('chat.sendKey')}</Text>
         <Segments
           items={['enter', 'mod_enter']}
@@ -251,10 +242,9 @@ export function ChatAndStudioTab(props: { w: Workspace }) {
           checked={c().copy_on_select}
           set={(copy_on_select) => void w.patchV7Settings({ chat: { copy_on_select } })}
         />
-      </View>
+      </SectionBlock>
 
-      <View style={card}>
-        <Text style={label}>{t('chat.contextSection')}</Text>
+      <SectionBlock title={t('chat.contextSection')}>
         <Text style={{ fontSize: 12, color: colors().secondary }}>{t('chat.autoCompact')}</Text>
         <Segments
           items={['70', '80', '90']}
@@ -280,10 +270,9 @@ export function ChatAndStudioTab(props: { w: Workspace }) {
             })
           }
         />
-      </View>
+      </SectionBlock>
 
-      <View style={card}>
-        <Text style={label}>{t('chat.terminalSection')}</Text>
+      <SectionBlock title={t('chat.terminalSection')}>
         <View style={{ ...row, gap: 6 }}>
           <View style={{ flex: 1 }}>
             <Field
@@ -309,7 +298,7 @@ export function ChatAndStudioTab(props: { w: Workspace }) {
           checked={c().cursor_blink}
           set={(cursor_blink) => void w.patchV7Settings({ chat: { cursor_blink } })}
         />
-        <Flag
+        <Flag divider
           id="chat-confirm-close"
           text={t('chat.confirmClose')}
           checked={c().confirm_close_terminal}
@@ -317,7 +306,7 @@ export function ChatAndStudioTab(props: { w: Workspace }) {
             void w.patchV7Settings({ chat: { confirm_close_terminal } })
           }
         />
-      </View>
+      </SectionBlock>
     </View>
   );
 }

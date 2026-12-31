@@ -14,7 +14,7 @@ import type {
   TokenSavingsSnapshot,
 } from '../types';
 import type { Workspace } from '../workspace';
-import { Action, Field, Flag, Segments, StyledSlider, card, label, row, wrap } from '../components/kit';
+import { Action, Field, Flag, Segments, StyledSlider, SectionBlock, label, row, wrap } from '../components/kit';
 import { Icon } from '../components/icons';
 
 function formatCompactTokens(n: number): string {
@@ -94,16 +94,12 @@ export function TokenSaverTab(props: { w: Workspace }) {
       else await w.refreshTokenSavings();
     });
 
-  const StatTile = (p: { title: string; value: string; accent?: boolean }) => (
+  const Metric = (p: { title: string; value: string; accent?: boolean }) => (
     <View
       style={{
         flex: 1,
         minWidth: 120,
-        padding: 10,
-        borderRadius: 9,
-        backgroundColor: colors().subtle,
-        borderWidth: 1,
-        borderColor: colors().line,
+        paddingVertical: 8,
         gap: 3,
       }}
     >
@@ -124,10 +120,10 @@ export function TokenSaverTab(props: { w: Workspace }) {
   return (
     <View testID="settings-page-toksave" style={{ gap: 14 }}>
       {/* 5-Metric Dashboard + By-Source Bar Chart + Recent Table */}
-      <View testID="settings-toksave-card" style={card}>
+      <SectionBlock first id="settings-toksave-card">
         <View style={{ ...row, gap: 6 }}>
           <Icon name="activity" size={14} color={colors().jade} />
-          <Text style={{ ...label, flex: 1 }}>{t('toksave.title')}</Text>
+          <Text style={{ ...label, fontWeight: 600, flex: 1 }}>{t('toksave.title')}</Text>
           <Action
             size="xs"
             variant="ghost"
@@ -151,21 +147,21 @@ export function TokenSaverTab(props: { w: Workspace }) {
         >
           {(s) => (
             <View style={{ gap: 10 }}>
-              <View style={{ ...wrap, gap: 8 }}>
-                <StatTile title={t('toksave.netSaved')} value={formatCompactTokens(netSaved())} accent={netSaved() > 0} />
-                <StatTile title={t('toksave.avgCompression')} value={`${avgPct()}%`} accent />
-                <StatTile
+              <View style={{ ...wrap, gap: 8, paddingHorizontal: 12, borderRadius: 8, backgroundColor: colors().subtle }}>
+                <Metric title={t('toksave.netSaved')} value={formatCompactTokens(netSaved())} accent={netSaved() > 0} />
+                <Metric title={t('toksave.avgCompression')} value={`${avgPct()}%`} accent />
+                <Metric
                   title={t('toksave.toolCompress')}
                   value={`${formatCompactTokens(s().raw_tool_tokens)} → ${formatCompactTokens(s().compressed_tool_tokens)}`}
                 />
-                <StatTile
+                <Metric
                   title={t('toksave.dedupAndLazy')}
                   value={t('toksave.dedupHits', {
                     hits: s().dedup_hits,
                     lazy: formatCompactTokens(s().lazy_schema_saved_tokens),
                   })}
                 />
-                <StatTile
+                <Metric
                   title={t('toksave.cacheHits')}
                   value={`${formatCompactTokens(s().provider_cache_read_tokens)} · ${cacheHitPercent(s())}%`}
                 />
@@ -227,18 +223,17 @@ export function TokenSaverTab(props: { w: Workspace }) {
             </View>
           )}
         </If>
-      </View>
+      </SectionBlock>
 
       {/* Granular Strategy Toggles */}
-      <View style={card}>
-        <Text style={label}>{t('toksave.strategyCard')}</Text>
+      <SectionBlock title={t('toksave.strategyCard')} gap={0}>
         <Flag id="toksave-enabled" text={t('toksave.enabled')} checked={ts().enabled} set={(enabled) => void w.patchV7Settings({ toksave: { enabled } })} />
-        <Flag id="toksave-cli-fold" text={t('toksave.cliFolding')} checked={ts().cli_folding} set={(cli_folding) => void w.patchV7Settings({ toksave: { cli_folding } })} />
-        <Flag id="toksave-ansi" text={t('toksave.ansiScrub')} checked={ts().ansi_scrub} set={(ansi_scrub) => void w.patchV7Settings({ toksave: { ansi_scrub } })} />
-        <Flag id="toksave-dedup" text={t('toksave.readDedup')} checked={ts().read_dedup} set={(read_dedup) => void w.patchV7Settings({ toksave: { read_dedup } })} />
-        <Flag id="toksave-lockfile" text={t('toksave.stripLockfile')} checked={ts().strip_lockfile_diffs} set={(strip_lockfile_diffs) => void w.patchV7Settings({ toksave: { strip_lockfile_diffs } })} />
-        <Flag id="toksave-lazy" text={t('toksave.lazySchema')} checked={ts().lazy_tool_schema} set={(lazy_tool_schema) => void w.patchV7Settings({ toksave: { lazy_tool_schema } })} />
-        <Flag id="toksave-cache-pin" text={t('toksave.cachePin')} checked={ts().prompt_cache_pin} set={(prompt_cache_pin) => void w.patchV7Settings({ toksave: { prompt_cache_pin } })} />
+        <Flag divider id="toksave-cli-fold" text={t('toksave.cliFolding')} checked={ts().cli_folding} set={(cli_folding) => void w.patchV7Settings({ toksave: { cli_folding } })} />
+        <Flag divider id="toksave-ansi" text={t('toksave.ansiScrub')} checked={ts().ansi_scrub} set={(ansi_scrub) => void w.patchV7Settings({ toksave: { ansi_scrub } })} />
+        <Flag divider id="toksave-dedup" text={t('toksave.readDedup')} checked={ts().read_dedup} set={(read_dedup) => void w.patchV7Settings({ toksave: { read_dedup } })} />
+        <Flag divider id="toksave-lockfile" text={t('toksave.stripLockfile')} checked={ts().strip_lockfile_diffs} set={(strip_lockfile_diffs) => void w.patchV7Settings({ toksave: { strip_lockfile_diffs } })} />
+        <Flag divider id="toksave-lazy" text={t('toksave.lazySchema')} checked={ts().lazy_tool_schema} set={(lazy_tool_schema) => void w.patchV7Settings({ toksave: { lazy_tool_schema } })} />
+        <Flag divider id="toksave-cache-pin" text={t('toksave.cachePin')} checked={ts().prompt_cache_pin} set={(prompt_cache_pin) => void w.patchV7Settings({ toksave: { prompt_cache_pin } })} />
         <View style={{ ...row, gap: 8 }}>
           <View style={{ flex: 1 }}>
             <Field
@@ -265,13 +260,13 @@ export function TokenSaverTab(props: { w: Workspace }) {
             />
           </View>
         </View>
-      </View>
+      </SectionBlock>
 
       {/* Compression Preview Lab */}
-      <View testID="toksave-preview-lab" style={card}>
+      <SectionBlock id="toksave-preview-lab">
         <View style={{ ...row, gap: 6 }}>
           <Icon name="zap" size={14} color={colors().jade} />
-          <Text style={{ ...label, flex: 1 }}>{t('toksave.labTitle')}</Text>
+          <Text style={{ ...label, fontWeight: 600, flex: 1 }}>{t('toksave.labTitle')}</Text>
           <Action
             size="xs"
             primary
@@ -342,13 +337,13 @@ export function TokenSaverTab(props: { w: Workspace }) {
             );
           }}
         </If>
-      </View>
+      </SectionBlock>
 
-      {/* External CLI MCP Proxy Card */}
-      <View testID="settings-mcp-proxy-card" style={card}>
+      {/* External CLI MCP Proxy */}
+      <SectionBlock id="settings-mcp-proxy-card">
         <View style={{ ...row, gap: 8 }}>
           <Icon name="terminal" size={14} color={colors().jade} />
-          <Text style={{ ...label, flex: 1 }}>{t('mcpProxy.title')}</Text>
+          <Text style={{ ...label, fontWeight: 600, flex: 1 }}>{t('mcpProxy.title')}</Text>
           <Action
             size="xs"
             variant="subtle"
@@ -382,7 +377,7 @@ export function TokenSaverTab(props: { w: Workspace }) {
         <Text style={{ fontFamily: 'monospace', fontSize: 11, color: colors().muted }}>
           {t('mcpProxy.execTip')}
         </Text>
-      </View>
+      </SectionBlock>
     </View>
   );
 }
@@ -466,8 +461,7 @@ export function BrowserUseTab(props: { w: Workspace }) {
   return (
     <View testID="settings-page-browser" style={{ gap: 14 }}>
       {/* Dual Driver Switch */}
-      <View style={card}>
-        <Text style={label}>{t('browser.driverCard')}</Text>
+      <SectionBlock first title={t('browser.driverCard')}>
         <Segments
           items={['extension_relay', 'isolated_cdp']}
           labels={{
@@ -570,16 +564,7 @@ export function BrowserUseTab(props: { w: Workspace }) {
               <Text style={{ fontSize: 11.5, color: colors().jade }}>{statusMsg()}</Text>
             </If>
             <If when={advOpen()}>
-              <View
-                style={{
-                  padding: 10,
-                  borderRadius: 9,
-                  backgroundColor: colors().subtle,
-                  borderWidth: 1,
-                  borderColor: colors().line,
-                  gap: 6,
-                }}
-              >
+              <View style={{ gap: 6 }}>
                 <Text style={{ fontFamily: 'monospace', fontSize: 11.5, color: colors().ink }}>
                   {(() => {
                     const r = relay();
@@ -607,11 +592,10 @@ export function BrowserUseTab(props: { w: Workspace }) {
             </If>
           </View>
         </If>
-      </View>
+      </SectionBlock>
 
       {/* Security & Local Dev Ports */}
-      <View style={card}>
-        <Text style={label}>{t('browser.securityCard')}</Text>
+      <SectionBlock title={t('browser.securityCard')}>
         <View style={{ ...row, gap: 6 }}>
           <View style={{ flex: 1 }}>
             <Field
@@ -664,11 +648,10 @@ export function BrowserUseTab(props: { w: Workspace }) {
           value={config().webp_quality}
           onChange={(e) => saveConfig({ webp_quality: Number(e.value) })}
         />
-      </View>
+      </SectionBlock>
 
       {/* Live Snapshot Test Card */}
-      <View testID="browser-snapshot-test" style={card}>
-        <Text style={label}>{t('browser.testCard')}</Text>
+      <SectionBlock id="browser-snapshot-test" title={t('browser.testCard')}>
         <View style={{ ...row, gap: 6 }}>
           <View style={{ flex: 1 }}>
             <Field
@@ -705,7 +688,7 @@ export function BrowserUseTab(props: { w: Workspace }) {
             </Text>
           </View>
         </If>
-      </View>
+      </SectionBlock>
     </View>
   );
 }
@@ -872,11 +855,7 @@ export function ComputerUseTab(props: { w: Workspace }) {
       style={{
         flex: 1,
         minWidth: 210,
-        padding: 10,
-        borderRadius: 9,
-        backgroundColor: colors().subtle,
-        borderWidth: 1,
-        borderColor: colors().line,
+        paddingVertical: 8,
         gap: 6,
       }}
     >
@@ -903,10 +882,10 @@ export function ComputerUseTab(props: { w: Workspace }) {
   return (
     <View testID="settings-page-computer" style={{ gap: 14 }}>
       {/* Permissions & Self-Check */}
-      <View testID="settings-computer-doctor" style={card}>
+      <SectionBlock first id="settings-computer-doctor">
         <View style={{ ...row, gap: 8 }}>
           <Icon name="cpu" size={14} color={colors().jade} />
-          <Text style={{ ...label, flex: 1 }}>{t('computer.doctorTitle')}</Text>
+          <Text style={{ ...label, fontWeight: 600, flex: 1 }}>{t('computer.doctorTitle')}</Text>
           <Action
             size="xs"
             variant="subtle"
@@ -965,11 +944,10 @@ export function ComputerUseTab(props: { w: Workspace }) {
             </View>
           )}
         </If>
-      </View>
+      </SectionBlock>
 
       {/* Policy Switches */}
-      <View style={card}>
-        <Text style={label}>{t('computer.policyCard')}</Text>
+      <SectionBlock title={t('computer.policyCard')}>
         <Flag
           id="computer-ask-new-app"
           text={t('computer.askNewApp')}
@@ -988,11 +966,10 @@ export function ComputerUseTab(props: { w: Workspace }) {
           checked={config().action_logging}
           set={(action_logging) => patchConfig({ action_logging })}
         />
-      </View>
+      </SectionBlock>
 
       {/* Approved Apps Allowlist */}
-      <View testID="computer-approved-apps" style={card}>
-        <Text style={label}>{t('computer.approvedAppsCard')}</Text>
+      <SectionBlock id="computer-approved-apps" title={t('computer.approvedAppsCard')}>
         <Each of={approvedApps()} key={(app) => app.bundle_id}>
           {(app) => (
             <View style={{ ...row, paddingVertical: 5, borderBottomWidth: 1, borderColor: colors().line }}>
@@ -1026,11 +1003,10 @@ export function ComputerUseTab(props: { w: Workspace }) {
         <Text style={{ fontSize: 11.5, color: colors().amber, lineHeight: 17 }}>
           {t('computer.denylistNote')}
         </Text>
-      </View>
+      </SectionBlock>
 
       {/* Recent Action Audit Log */}
-      <View style={card}>
-        <Text style={label}>{t('computer.auditLogCard')}</Text>
+      <SectionBlock title={t('computer.auditLogCard')}>
         <If
           when={auditLogs().length > 0}
           else={<Text style={{ fontSize: 12, color: colors().muted }}>{t('computer.auditEmpty')}</Text>}
@@ -1046,12 +1022,12 @@ export function ComputerUseTab(props: { w: Workspace }) {
             )}
           </Each>
         </If>
-      </View>
+      </SectionBlock>
 
       {/* Live Window AX Snapshot Tester */}
-      <View style={card}>
+      <SectionBlock>
         <View style={{ ...row, gap: 6 }}>
-          <Text style={{ ...label, flex: 1 }}>{t('computer.snapshotTestCard')}</Text>
+          <Text style={{ ...label, fontWeight: 600, flex: 1 }}>{t('computer.snapshotTestCard')}</Text>
           <Action size="xs" variant="subtle" icon="refresh" id="computer-list-windows" text={t('computer.listWindows')} on={listWindows} />
         </View>
         <View style={{ ...wrap, gap: 6 }}>
@@ -1080,7 +1056,7 @@ export function ComputerUseTab(props: { w: Workspace }) {
             </Text>
           </View>
         </If>
-      </View>
+      </SectionBlock>
     </View>
   );
 }

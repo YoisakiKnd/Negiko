@@ -1,4 +1,4 @@
-import { Clipboard, signal, Text, View } from 'nsh';
+import { signal, Text, View } from 'nsh';
 import { Input } from 'nsh/base';
 import { colors } from '../theme';
 import { t } from '../i18n';
@@ -7,14 +7,12 @@ import {
   type CronJob,
   type MemoryItem,
   type PromptTemplate,
-  type SecretEntry,
   type SkillSource,
   type SkillSummary,
-  type User,
   type WebSearchEngine,
 } from '../types';
 import type { Workspace } from '../workspace';
-import { Action, Field, Flag, PillSwitch, Segments, card, label, row, wrap } from '../components/kit';
+import { Action, Field, PillSwitch, SearchField, SectionBlock, Segments, label, row, wrap } from '../components/kit';
 import { Icon } from '../components/icons';
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -23,6 +21,7 @@ import { Icon } from '../components/icons';
 
 export function PromptsAndSkillsTab(props: { w: Workspace }) {
   const { w } = props;
+  const view = signal('skills');
   const skills = signal<SkillSummary[]>([]);
   const prompts = signal<PromptTemplate[]>([]);
   const sourceFilter = signal<'all' | SkillSource>('all');
@@ -62,14 +61,20 @@ export function PromptsAndSkillsTab(props: { w: Workspace }) {
     );
   };
 
+  const filteredPrompts = () => {
+    const q = query().trim().toLowerCase();
+    return prompts().filter((p) => [p.title, p.name, p.category, p.content].join(' ').toLowerCase().includes(q));
+  };
+
   return (
-    <View testID="settings-page-skills" style={{ gap: 14 }}>
-      <View style={card}>
-        <View style={{ ...row, gap: 6 }}>
-          <Text style={{ ...label, flex: 1 }}>{t('skills.title')}</Text>
-          <Action size="xs" variant="subtle" icon="plus" id="new-personal-skill" text={t('skills.newSkill')} on={() => addingSkill.set(!addingSkill())} />
-        </View>
-        <View style={{ ...wrap, gap: 6 }}>
+    <View testID="settings-page-skills" style={{ gap: 12 }}>
+      <View style={row}>
+        <Segments items={['skills', 'prompts']} value={view()}
+          labels={{ skills: t('skills.title'), prompts: t('skills.promptsTitle') }}
+          set={(v) => { view.set(v); query.set(''); }} />
+      </View>
+      <View style={wrap}>
+        <If when={view() === 'skills'}>
           <Segments
             size="xs"
             items={['all', 'personal', 'claude', 'codex', 'project']}
@@ -83,29 +88,19 @@ export function PromptsAndSkillsTab(props: { w: Workspace }) {
             value={sourceFilter()}
             set={(v) => sourceFilter.set(v as 'all' | SkillSource)}
           />
-          <Input
-            placeholder={t('composer.filterFiles')}
-            value={query()}
-            onChange={(e) => query.set(e.value)}
-            style={{
-              flex: 1,
-              minWidth: 140,
-              height: 28,
-              paddingHorizontal: 8,
-              borderRadius: 7,
-              borderWidth: 1,
-              borderColor: colors().lineStrong,
-              backgroundColor: colors().subtle,
-              color: colors().ink,
-              fontSize: 12,
-            }}
-          />
-        </View>
-
+        </If>
+        <SearchField id="skills-search" placeholder={t('skills.search')} value={query} />
+        <If when={view() === 'skills'} else={
+          <Action size="xs" variant="subtle" icon="plus" id="new-prompt-template" text={t('skills.newPrompt')} on={() => addingPrompt.set(!addingPrompt())} />
+        }>
+          <Action size="xs" variant="subtle" icon="plus" id="new-personal-skill" text={t('skills.newSkill')} on={() => addingSkill.set(!addingSkill())} />
+        </If>
+      </View>
+      <If when={view() === 'skills'}>
         <If when={addingSkill()}>
-          <View style={{ gap: 6, padding: 10, borderRadius: 9, backgroundColor: colors().subtle }}>
-            <Field id="skill-name-input" title="Skill Name" value={newSkillName} placeholder="rust-reviewer" />
-            <Field id="skill-desc-input" title="Description" value={newSkillDesc} placeholder="Review Rust PRs" />
+          <View style={{ gap: 6, paddingVertical: 6 }}>
+            <Field id="skill-name-input" title={t('skills.name')} value={newSkillName} placeholder="rust-reviewer" />
+            <Field id="skill-desc-input" title={t('skills.description')} value={newSkillDesc} placeholder="Review Rust PRs" />
             <Input
               testID="skill-content-input"
               multiline
@@ -116,7 +111,7 @@ export function PromptsAndSkillsTab(props: { w: Workspace }) {
                 height: 68,
                 padding: 8,
                 borderRadius: 7,
-                backgroundColor: colors().canvas,
+                backgroundColor: colors().subtle,
                 color: colors().ink,
                 fontSize: 12,
               }}
@@ -193,7 +188,7 @@ export function PromptsAndSkillsTab(props: { w: Workspace }) {
 
         <If when={previewSkill()}>
           {(pv) => (
-            <View style={{ padding: 10, borderRadius: 9, backgroundColor: colors().canvas, borderWidth: 1, borderColor: colors().line, gap: 6 }}>
+            <View style={{ padding: 10, borderRadius: 7, backgroundColor: colors().subtle, gap: 6 }}>
               <View style={row}>
                 <Text style={{ flex: 1, fontSize: 12, fontWeight: 600, color: colors().jade }}>
                   {pv().name + ' · SKILL.md'}
@@ -204,16 +199,10 @@ export function PromptsAndSkillsTab(props: { w: Workspace }) {
             </View>
           )}
         </If>
-      </View>
-
-      {/* Prompt Templates */}
-      <View style={card}>
-        <View style={{ ...row, gap: 6 }}>
-          <Text style={{ ...label, flex: 1 }}>{t('skills.promptsTitle')}</Text>
-          <Action size="xs" variant="subtle" icon="plus" id="new-prompt-template" text={t('skills.newPrompt')} on={() => addingPrompt.set(!addingPrompt())} />
-        </View>
+      </If>
+      <If when={view() === 'prompts'}>
         <If when={addingPrompt()}>
-          <View style={{ gap: 6, padding: 10, borderRadius: 9, backgroundColor: colors().subtle }}>
+          <View style={{ gap: 6, paddingVertical: 6 }}>
             <View style={{ ...row, gap: 8 }}>
               <View style={{ flex: 1 }}>
                 <Field id="prompt-tpl-name" title={t('skills.promptName')} value={newPromptName} />
@@ -228,7 +217,7 @@ export function PromptsAndSkillsTab(props: { w: Workspace }) {
               placeholder={t('skills.promptContent')}
               value={newPromptContent()}
               onChange={(e) => newPromptContent.set(e.value)}
-              style={{ height: 64, padding: 8, borderRadius: 7, backgroundColor: colors().canvas, color: colors().ink, fontSize: 12 }}
+              style={{ height: 64, padding: 8, borderRadius: 7, backgroundColor: colors().subtle, color: colors().ink, fontSize: 12 }}
             />
             <Action
               size="xs"
@@ -255,7 +244,7 @@ export function PromptsAndSkillsTab(props: { w: Workspace }) {
             />
           </View>
         </If>
-        <Each of={prompts()} key={(pt) => pt.id}>
+        <Each of={filteredPrompts()} key={(pt) => pt.id}>
           {(pt) => (
             <View style={{ ...row, paddingVertical: 5, borderTopWidth: 1, borderColor: colors().line, gap: 8 }}>
               <View style={{ flex: 1, minWidth: 0 }}>
@@ -284,7 +273,7 @@ export function PromptsAndSkillsTab(props: { w: Workspace }) {
             </View>
           )}
         </Each>
-      </View>
+      </If>
     </View>
   );
 }
@@ -293,10 +282,21 @@ export function PromptsAndSkillsTab(props: { w: Workspace }) {
 // PAGE 11: MEMORY
 // ═════════════════════════════════════════════════════════════════════════════
 
+function MemoryToggle(p: { id: string; text: string; checked: boolean; set: (v: boolean) => void }) {
+  return (
+    <View style={row}>
+      <PillSwitch id={p.id + '-switch'} label={p.text} checked={p.checked} set={p.set} />
+      <View testID={p.id} onPress={() => p.set(!p.checked)} style={{ cursor: 'pointer', paddingVertical: 5 }}>
+        <Text style={{ fontSize: 12.5, fontWeight: 500, color: colors().ink }}>{p.text}</Text>
+      </View>
+    </View>
+  );
+}
+
 export function MemoryTab(props: { w: Workspace }) {
   const { w } = props;
   const memCfg = () => w.v7Settings().memory;
-  const items = signal<MemoryItem[]>([]);
+  const result = signal<{ items: MemoryItem[]; total?: number }>({ items: [] });
   const query = signal('');
   const newContent = signal('');
 
@@ -304,112 +304,60 @@ export function MemoryTab(props: { w: Workspace }) {
     void w
       .requestLocal({ op: 'memory.list', query: q || undefined })
       .then((r) => {
-        if (r.op === 'memory.entries') items.set(r.items);
+        if (r.op === 'memory.entries' && q === query()) result.set(r);
       })
       .catch(() => {});
   };
   queueMicrotask(() => load());
 
+  const add = () => void w.run(async () => {
+    if (!newContent().trim()) return;
+    const r = await w.requestLocal({
+      op: 'memory.upsert', content: newContent().trim(), tags: [],
+      workspace: w.selected()?.spec().workspace_dir ?? null,
+    });
+    if (r.op === 'memory.entries') {
+      query.set('');
+      result.set(r);
+      newContent.set('');
+    }
+  });
+
   return (
-    <View testID="settings-page-memory" style={{ gap: 14 }}>
-      <View style={card}>
-        <Text style={label}>{t('memory.title')}</Text>
-        <Flag
-          id="memory-enable"
-          text={t('memory.enable')}
-          checked={memCfg().enabled}
-          set={(enabled) => void w.patchV7Settings({ memory: { enabled } })}
-        />
-        <Flag
-          id="memory-auto-inject"
-          text={t('memory.autoInject')}
-          checked={memCfg().auto_inject}
-          set={(auto_inject) => void w.patchV7Settings({ memory: { auto_inject } })}
-        />
+    <View testID="settings-page-memory" style={{ gap: 12 }}>
+      <View style={{ ...wrap, justifyContent: 'space-between', paddingBottom: 10, borderBottomWidth: 1, borderColor: colors().line }}>
+        <View style={{ ...wrap, gap: 18 }}>
+          <MemoryToggle id="memory-enable" text={t('memory.enable')} checked={memCfg().enabled}
+            set={(enabled) => void w.patchV7Settings({ memory: { enabled } })} />
+          <MemoryToggle id="memory-auto-inject" text={t('memory.autoInject')} checked={memCfg().auto_inject}
+            set={(auto_inject) => void w.patchV7Settings({ memory: { auto_inject } })} />
+        </View>
+        <View style={row}>
+          <Text testID="memory-count" style={{ ...label, color: colors().jade }}>{t('memory.count', { count: result().total ?? result().items.length })}</Text>
+          <Action size="xs" variant="ghost" danger id="memory-clear-all" text={t('memory.clearAll')}
+            on={() => void w.run(async () => {
+              const r = await w.requestLocal({ op: 'memory.clear' });
+              if (r.op === 'memory.entries') result.set(r);
+            })} />
+        </View>
       </View>
-
-      <View style={card}>
-        <View style={{ ...row, gap: 6 }}>
-          <Input
-            testID="memory-search-input"
-            placeholder={t('memory.searchPlaceholder')}
-            value={query()}
-            onChange={(e) => {
-              query.set(e.value);
-              load(e.value);
-            }}
-            style={{
-              flex: 1,
-              height: 32,
-              paddingHorizontal: 9,
-              borderRadius: 7,
-              borderWidth: 1,
-              borderColor: colors().lineStrong,
-              backgroundColor: colors().subtle,
-              color: colors().ink,
-              fontSize: 12.5,
-            }}
-          />
-          <Action
-            size="xs"
-            danger
-            id="memory-clear-all"
-            text={t('memory.clearAll')}
-            on={() =>
-              void w
-                .requestLocal({ op: 'memory.clear' })
-                .then((r) => {
-                  if (r.op === 'memory.entries') items.set(r.items);
-                })
-                .catch(() => {})
-            }
-          />
+      <View style={wrap}>
+        <SearchField id="memory-search-input" placeholder={t('memory.searchPlaceholder')} value={query} onChange={load} />
+        <View style={{ ...row, flex: 1.3, minWidth: 230 }}>
+          <Input testID="memory-add-input" placeholder={t('memory.addPlaceholder')} value={newContent()}
+            onChange={(e) => newContent.set(e.value)} onSubmit={add}
+            style={{ flex: 1, minWidth: 0, height: 32, paddingHorizontal: 9, borderRadius: 7,
+              borderWidth: 1, borderColor: colors().lineStrong, color: colors().ink,
+              placeholderColor: colors().muted, fontSize: 12.5 }} />
+          <Action size="xs" variant="subtle" icon="plus" id="memory-add-btn" text={t('memory.addBtn')} on={add} />
         </View>
-
-        <View style={{ ...row, gap: 6 }}>
-          <Input
-            testID="memory-add-input"
-            placeholder={t('memory.addPlaceholder')}
-            value={newContent()}
-            onChange={(e) => newContent.set(e.value)}
-            style={{
-              flex: 1,
-              height: 32,
-              paddingHorizontal: 9,
-              borderRadius: 7,
-              borderWidth: 1,
-              borderColor: colors().lineStrong,
-              backgroundColor: colors().subtle,
-              color: colors().ink,
-              fontSize: 12.5,
-            }}
-          />
-          <Action
-            size="xs"
-            primary
-            id="memory-add-btn"
-            text={t('memory.addBtn')}
-            on={() =>
-              void w.run(async () => {
-                if (!newContent().trim()) return;
-                const r = await w.requestLocal({
-                  op: 'memory.upsert',
-                  content: newContent().trim(),
-                  tags: [],
-                  workspace: w.selected()?.spec().workspace_dir ?? null,
-                });
-                if (r.op === 'memory.entries') items.set(r.items);
-                newContent.set('');
-              })
-            }
-          />
-        </View>
-
+      </View>
+      <View>
         <If
-          when={items().length > 0}
-          else={<Text style={{ fontSize: 12, color: colors().muted }}>{t('memory.empty')}</Text>}
+          when={result().items.length > 0}
+          else={<Text style={{ textAlign: 'center', paddingVertical: 36, fontSize: 12, color: colors().muted }}>{t('memory.empty')}</Text>}
         >
-          <Each of={items()} key={(m) => m.id}>
+          <Each of={result().items} key={(m) => m.id}>
             {(m) => (
               <View style={{ ...row, paddingVertical: 6, borderTopWidth: 1, borderColor: colors().line, gap: 8 }}>
                 <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
@@ -428,7 +376,8 @@ export function MemoryTab(props: { w: Workspace }) {
                     void w
                       .requestLocal({ op: 'memory.delete', id: m().id })
                       .then((r) => {
-                        if (r.op === 'memory.entries') items.set(r.items);
+                        if (query()) load(query());
+                        else if (r.op === 'memory.entries') result.set(r);
                       })
                       .catch(() => {})
                   }
@@ -471,8 +420,7 @@ export function SearchAndCronTab(props: { w: Workspace }) {
 
   return (
     <View testID="settings-page-search-cron" style={{ gap: 14 }}>
-      <View style={card}>
-        <Text style={label}>{t('search.engineCard')}</Text>
+      <SectionBlock first title={t('search.engineCard')}>
         <Segments
           size="xs"
           items={['duckduckgo', 'brave', 'tavily', 'searxng']}
@@ -540,16 +488,16 @@ export function SearchAndCronTab(props: { w: Workspace }) {
             <Text style={{ fontFamily: 'monospace', fontSize: 11.5, color: colors().ink }}>{testResult()}</Text>
           </View>
         </If>
-      </View>
+      </SectionBlock>
 
-      <View style={card}>
+      <SectionBlock>
         <View style={{ ...row, gap: 6 }}>
           <Icon name="clock" size={14} color={colors().jade} />
-          <Text style={{ ...label, flex: 1 }}>{t('cron.cardTitle')}</Text>
+          <Text style={{ ...label, fontWeight: 600, flex: 1 }}>{t('cron.cardTitle')}</Text>
           <Action size="xs" variant="subtle" icon="plus" id="new-cron-job" text={t('cron.newJob')} on={() => addingJob.set(!addingJob())} />
         </View>
         <If when={addingJob()}>
-          <View style={{ gap: 6, padding: 10, borderRadius: 9, backgroundColor: colors().subtle }}>
+          <View style={{ gap: 6, paddingVertical: 6 }}>
             <View style={{ ...row, gap: 8 }}>
               <View style={{ flex: 1 }}>
                 <Field id="cron-name-input" title={t('cron.name')} value={jobName} placeholder="Daily Repo Check" />
@@ -641,247 +589,7 @@ export function SearchAndCronTab(props: { w: Workspace }) {
             )}
           </Each>
         </If>
-      </View>
-    </View>
-  );
-}
-
-// ═════════════════════════════════════════════════════════════════════════════
-// PAGE 13: SECRETS, ACCOUNT, ADMIN & DATA
-// ═════════════════════════════════════════════════════════════════════════════
-
-export function SecretsAndDataTab(props: { w: Workspace }) {
-  const { w } = props;
-  const secrets = signal<SecretEntry[]>([]);
-  const secName = signal('');
-  const secValue = signal('');
-  const httpProxy = signal(w.v7Settings().proxy.http_proxy);
-  const socksProxy = signal(w.v7Settings().proxy.socks5_proxy);
-
-  // Account state
-  const origin = signal(w.origin());
-  const username = signal('');
-  const password = signal('');
-
-  // Admin state
-  const users = signal<User[]>([]);
-  const selectedUser = signal<User | null>(null);
-  const quotaAmount = signal('');
-
-  const loadSecrets = () => {
-    void w
-      .requestLocal({ op: 'secrets.list' })
-      .then((r) => {
-        if (r.op === 'secrets.entries') secrets.set(r.secrets);
-      })
-      .catch(() => {});
-  };
-  const loadAdminUsers = () => {
-    if (w.account()?.role !== 'admin') return;
-    void w.hub
-      .api<User[]>('admin/users')
-      .then((list) => users.set(list))
-      .catch(() => {});
-  };
-  queueMicrotask(() => {
-    loadSecrets();
-    loadAdminUsers();
-  });
-
-  const auth = (action: 'login' | 'register') =>
-    void w.run(async () => {
-      await w.login(origin(), action, username().trim(), password());
-      password.set('');
-      loadAdminUsers();
-    });
-
-  const saveQuota = () =>
-    void w.run(async () => {
-      const id = selectedUser()!.id;
-      const quota = quotaAmount().trim() ? Number(quotaAmount()) : null;
-      if (quota !== null && (!Number.isSafeInteger(quota) || quota < 0))
-        throw Error('Quota must be a nonnegative integer');
-      const changed = await w.hub.api<User>(
-        'admin/users/' + encodeURIComponent(id) + '/quota',
-        'PATCH',
-        { daily_token_quota: quota },
-      );
-      if (id === w.account()?.id) w.account.set(changed);
-      selectedUser.set(null);
-      loadAdminUsers();
-    });
-
-  return (
-    <View testID="settings-page-secrets-data" style={{ gap: 14 }}>
-      {/* Cloud Hub Account */}
-      <View testID="settings-account-card" style={card}>
-        <If
-          when={w.account()}
-          else={
-            <View style={{ gap: 10 }}>
-              <Text style={label}>{t('account.section')}</Text>
-              <Field title={t('account.hubUrl')} id="hub-url" value={origin} />
-              <Field title={t('account.username')} id="username" value={username} />
-              <Field title={t('account.password')} id="password" value={password} secret submit={() => auth('login')} />
-              <View style={row}>
-                <Action primary id="Sign in" text={t('account.signIn')} on={() => auth('login')} />
-                <Action id="Register" text={t('account.register')} on={() => auth('register')} />
-              </View>
-              <Text style={{ fontSize: 12.5, color: colors().secondary }}>{t('account.firstAdminHint')}</Text>
-            </View>
-          }
-        >
-          {(account) => (
-            <View style={{ gap: 8 }}>
-              <Text style={{ fontWeight: 700, color: colors().ink }}>
-                {account().username + ' · ' + account().role}
-              </Text>
-              <Text style={label}>{w.origin()}</Text>
-              <Text style={label}>
-                {t('account.dailyQuota', {
-                  quota: account().daily_token_quota ?? t('common.unlimited'),
-                })}
-              </Text>
-              <View style={wrap}>
-                <Action id="Refresh Hub" text={t('account.refreshHub')} on={() => void w.run(() => w.refreshAccount())} />
-                <Action id="Sign out" text={t('account.signOut')} on={() => void w.run(() => w.logout())} />
-              </View>
-            </View>
-          )}
-        </If>
-      </View>
-
-      {/* Admin User Quotas (when admin) */}
-      <If when={w.account()?.role === 'admin'}>
-        <View testID="settings-admin-card" style={card}>
-          <Text style={label}>{t('admin.section')}</Text>
-          <Each of={users()}>
-            {(u) => (
-              <View style={row}>
-                <Action
-                  text={u().username}
-                  active={selectedUser()?.id === u().id}
-                  on={() => {
-                    selectedUser.set(u());
-                    quotaAmount.set(u().daily_token_quota?.toString() ?? '');
-                  }}
-                />
-                <Text style={label}>{String(u().daily_token_quota ?? t('common.unlimited'))}</Text>
-              </View>
-            )}
-          </Each>
-          <If when={selectedUser()}>
-            <Field id="quota" value={quotaAmount} title={t('admin.quotaField')} />
-            <Action id="Save quota" text={t('admin.saveQuota')} on={saveQuota} primary />
-          </If>
-          <Text style={label}>{t('admin.sharedHint')}</Text>
-        </View>
-      </If>
-
-      {/* Secrets Vault */}
-      <View testID="settings-secrets-vault" style={card}>
-        <View style={{ ...row, gap: 6 }}>
-          <Icon name="lock" size={14} color={colors().jade} />
-          <Text style={label}>{t('secrets.vaultCard')}</Text>
-        </View>
-        <Text style={{ fontSize: 11.5, color: colors().muted }}>{t('secrets.vaultHint')}</Text>
-        <View style={{ ...row, gap: 8 }}>
-          <View style={{ flex: 1 }}>
-            <Field id="secret-name-input" title={t('secrets.name')} value={secName} placeholder="GITHUB_TOKEN" />
-          </View>
-          <View style={{ flex: 1 }}>
-            <Field id="secret-value-input" title={t('secrets.value')} value={secValue} secret placeholder="••••••••" />
-          </View>
-          <Action
-            size="xs"
-            primary
-            id="save-secret-btn"
-            text={t('secrets.save')}
-            on={() =>
-              void w.run(async () => {
-                const nm = secName().trim().toUpperCase();
-                if (!nm || !secValue()) return;
-                const r = await w.requestLocal({
-                  op: 'secrets.set',
-                  name: nm,
-                  value: secValue(),
-                });
-                if (r.op === 'secrets.entries') secrets.set(r.secrets);
-                secName.set('');
-                secValue.set('');
-              })
-            }
-          />
-        </View>
-        <Each of={secrets()} key={(s) => s.name}>
-          {(s) => (
-            <View style={{ ...row, paddingVertical: 5, borderTopWidth: 1, borderColor: colors().line, gap: 8 }}>
-              <Text style={{ fontFamily: 'monospace', fontSize: 12, fontWeight: 600, color: colors().ink, flex: 1 }}>
-                {`\${SECRET:${s().name}}`}
-              </Text>
-              <Text style={{ fontFamily: 'monospace', fontSize: 11.5, color: colors().muted }}>••••••••</Text>
-              <Action
-                size="xs"
-                danger
-                compact
-                icon="trash"
-                text={t('common.delete')}
-                on={() =>
-                  void w
-                    .requestLocal({ op: 'secrets.delete', name: s().name })
-                    .then((r) => {
-                      if (r.op === 'secrets.entries') secrets.set(r.secrets);
-                    })
-                    .catch(() => {})
-                }
-              />
-            </View>
-          )}
-        </Each>
-      </View>
-
-      {/* Network Proxy */}
-      <View style={card}>
-        <Text style={label}>{t('secrets.proxyCard')}</Text>
-        <View style={{ ...row, gap: 8 }}>
-          <View style={{ flex: 1 }}>
-            <Field id="proxy-http" title={t('secrets.httpProxy')} value={httpProxy} placeholder="http://127.0.0.1:7890" />
-          </View>
-          <View style={{ flex: 1 }}>
-            <Field id="proxy-socks5" title={t('secrets.socks5Proxy')} value={socksProxy} placeholder="socks5://127.0.0.1:7891" />
-          </View>
-        </View>
-        <Action
-          size="xs"
-          primary
-          id="save-proxy-btn"
-          text={t('common.save')}
-          on={() =>
-            void w.patchV7Settings({
-              proxy: { http_proxy: httpProxy().trim(), socks5_proxy: socksProxy().trim() },
-            })
-          }
-        />
-      </View>
-
-      {/* Export & About */}
-      <View style={card}>
-        <Text style={label}>{t('secrets.dataCard')}</Text>
-        <View style={row}>
-          <Action
-            size="xs"
-            variant="subtle"
-            icon="download"
-            id="export-config-json"
-            text={t('secrets.exportCfg')}
-            on={() => {
-              void Clipboard.writeText(JSON.stringify(w.v7Settings(), null, 2));
-              w.pushToast({ title: t('secrets.exportCfg'), tone: 'success' });
-            }}
-          />
-        </View>
-        <Text style={{ fontSize: 11.5, color: colors().muted }}>{t('secrets.license')}</Text>
-      </View>
+      </SectionBlock>
     </View>
   );
 }

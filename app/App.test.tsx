@@ -151,7 +151,7 @@ async function signedIn(
   await app.type('username', 'operator');
   await app.type('password', 'secret');
   await app.press('Sign in');
-  await app.waitFor('operator · admin');
+  await app.waitFor(storage['negiko.locale'] === 'zh-CN' ? 'operator · 管理员' : 'operator · admin');
   expect(app.storage()['negiko.session']).toBe('session');
   return app;
 }
@@ -301,7 +301,10 @@ test('Pending reasoning opens live; Stop discards the incomplete assistant turn'
 
 test('Admin quota and pairing code preserve zeroes', async () => {
   const app = await signedIn();
-  await app.press('Secrets & Data');
+  await app.press('Account');
+  await app.waitFor('settings-admin-card');
+  await app.waitFor('150 / 1000');
+  expect(app.layout('account-quota-progress')!.width).toBeGreaterThan(0);
   await app.press('operator');
   await app.type('quota', '120');
   await app.press('Save quota');
@@ -398,6 +401,7 @@ test('Private Hub session restore validates the token, logout and 401 forget it'
     height: 820,
     network: {
       [prefix + 'auth/me']: { body: user },
+      [prefix + 'admin/users']: { body: [user] },
       [prefix + 'bots']: { body: [] },
       [prefix + 'providers']: { body: [] },
       ['POST ' + prefix + 'auth/logout']: { status: 204 },
@@ -1318,7 +1322,7 @@ test('Default zh-CN launch, 1-click provider presets & live language toggle', as
   await app.waitFor('deepseek-chat');
   expect(app.texts().join(' ')).toContain('本机私有  /  Completions 对话');
 
-  // Switch to General in 4-group sidebar -> Language controls
+  // Switch to General in settings sidebar -> Language controls
   await app.press('General');
   await app.waitFor('界面语言');
   expect(app.texts()).toContain('简体中文');
@@ -1391,6 +1395,7 @@ test('Studio P2 Project-Folder Tree in default zh-CN', async () => {
       ['POST ' + base + 'auth/login']: { body: { user, token: 'session' } },
       [base + 'bots']: { body: [] },
       [base + 'providers']: { body: [] },
+      [base + 'admin/users']: { body: [user] },
       [base + 'account/usage']: {
         body: { daily_used_tokens: 0, daily_token_quota: null, remaining_percent: null, online_nodes: 1 },
       },
@@ -1403,7 +1408,7 @@ test('Studio P2 Project-Folder Tree in default zh-CN', async () => {
   await app.type('username', 'operator');
   await app.type('password', 'secret');
   await app.press('登录');
-  await app.waitFor('operator · admin');
+  await app.waitFor('operator · 管理员');
   await app.press('关闭');
   await app.press('Studio');
 
@@ -1946,7 +1951,7 @@ test('Congminal UI polish: zero legacy terminal toolbar, collapsed clean Inspect
 
 test('VS Code Source Control (empty repo init, branch popover, commits, stash, discard) & 2-column Sidebar Settings', async () => {
   await using app = await signedIn('macos', { 'negiko.locale': 'zh-CN' }, 1280);
-  // 1. Verify 4-group 13-page Settings window switches cleanly across categories
+  // 1. Verify 5-group 17-page Settings window switches cleanly across categories
   await app.waitFor('settings-sidebar');
   await app.press('General');
   await app.waitFor('系统资源监控告警');
@@ -1955,8 +1960,8 @@ test('VS Code Source Control (empty repo init, branch popover, commits, stash, d
   await app.waitFor('已配置模型库');
   await app.press('Nodes & CLI');
   await app.waitFor('当前账号已绑定设备');
-  await app.press('Secrets & Data');
-  await app.waitFor('operator · admin');
+  await app.press('Account');
+  await app.waitFor('operator · 管理员');
   await app.press('Close');
 
   await app.press('Studio');
@@ -2178,7 +2183,7 @@ test('v6: Token Savings Ledger, ComputerUse Doctor, External CLI MCP Proxy, Lazy
   await local.press('Close');
 });
 
-test('v7 Settings Center: 4-group 13-page search, 10-theme live switch, P1 Master-Detail + Live Test & 3 Engine pages', async () => {
+test('v7 Settings Center: 5-group 17-page search, 10-theme live switch, P1 Master-Detail + Live Test & 3 Engine pages', async () => {
   await using app = await open('./tests/Scenario.tsx', {
     width: 1280,
     height: 1000,
@@ -2191,7 +2196,7 @@ test('v7 Settings Center: 4-group 13-page search, 10-theme live switch, P1 Maste
   await app.waitFor('settings-modal');
   await app.waitFor('settings-search-input');
 
-  // 1. Live search across all 13 pages -> jump to Appearance -> live switch Tokyo Night theme
+  // 1. Live search across all 17 pages -> jump to Appearance -> live switch Tokyo Night theme
   await app.type('settings-search-input', 'tokyo');
   await app.waitFor('Appearance');
   await app.press('Appearance');
@@ -2272,10 +2277,13 @@ test('v7 Settings Center: 4-group 13-page search, 10-theme live switch, P1 Maste
   await app.press('revoke-app-com.apple.Music');
   await app.waitUntil(() => !app.layout('revoke-app-com.apple.Music'));
 
-  // 7. Group 4: Prompts & Skills, Memory, Search & Cron, Secrets & Data
+  // 7. Intelligence and secrets
   await app.press('Prompts & Skills');
   await app.waitFor('settings-page-skills');
   expect(app.texts().join(' ')).toContain('rust-review');
+  await app.press('prompts');
+  await app.waitFor('new-prompt-template');
+  expect(app.layout('new-personal-skill')).toBeNull();
   await app.press('Memory');
   await app.waitFor('settings-page-memory');
   await app.type('memory-add-input', 'Prefer pure Rust SQLite FTS5');
@@ -2285,7 +2293,7 @@ test('v7 Settings Center: 4-group 13-page search, 10-theme live switch, P1 Maste
   await app.waitFor('settings-page-search-cron');
   await app.press('probe-web-search-btn');
   await app.waitUntil(() => app.texts().join(' ').includes('Negiko v7 Architecture'));
-  await app.press('Secrets & Data');
+  await app.press('Secrets');
   await app.waitFor('settings-secrets-vault');
   await app.type('secret-name-input', 'GITHUB_TOKEN');
   await app.type('secret-value-input', 'ghp_super_secret');
@@ -2376,4 +2384,127 @@ test('v7 Productivity Suite: Artifacts, Window Capture, Universal @Mention, In-f
   await app.waitUntil(() =>
     app.value('git-commit-msg') === 'feat(v7): update lib.rs with clean commit summary',
   );
+});
+
+for (const locale of ['zh-CN', 'en']) {
+  test('Settings: flat switches and five System pages in ' + locale, async () => {
+    await using app = await open('./tests/Scenario.tsx', {
+      width: 1280, height: 1000, platform: 'macos', host: { params: { localScenario: true } },
+      storage: { 'negiko.locale': locale },
+    });
+    const zh = locale === 'zh-CN';
+    await app.press('Settings');
+    const sidebar = app.layout('settings-sidebar')!;
+    const lastItem = app.layout('About')!;
+    expect(lastItem.y + lastItem.height).toBeLessThanOrEqual(sidebar.y + sidebar.height);
+    await app.press('Memory');
+    await app.waitFor('settings-page-memory');
+    expect(app.layout('memory-search-input')!.width).toBeGreaterThanOrEqual(100);
+    expect(app.layout('memory-add-input')!.width).toBeGreaterThanOrEqual(100);
+    expect(app.layout('memory-clear-all')!.width).toBeGreaterThan(0);
+    for (const id of ['memory-enable', 'memory-auto-inject']) {
+      const toggle = id + '-switch';
+      expect(app.layout(toggle)!.width).toBeGreaterThanOrEqual(36);
+      expect(app.layout(toggle)!.height).toBeGreaterThanOrEqual(20);
+      await app.press(id);
+      await app.waitUntil(() => app.accessibility(toggle)?.checked === 'false');
+      await app.press(toggle);
+      await app.waitUntil(() => app.accessibility(toggle)?.checked === 'true');
+    }
+    await app.press('Secrets');
+    await app.waitFor('settings-page-secrets');
+    await app.waitFor(zh ? '密钥保险箱' : 'Secrets');
+    expect(app.layout('settings-account-card')).toBeNull();
+    await app.press('secret-template-BRAVE_API_KEY');
+    await app.type('secret-value-input', 'not-a-real-key');
+    await app.press('save-secret-btn');
+    await app.waitFor('copy-secret-BRAVE_API_KEY');
+    await app.press('copy-secret-BRAVE_API_KEY');
+    expect(app.clipboard()).toBe('${SECRET:BRAVE_API_KEY}');
+    await app.waitFor(zh ? '✓ 已复制' : '✓ Copied');
+    await app.type('secret-search-input', 'nomatch');
+    expect(app.layout('copy-secret-BRAVE_API_KEY')).toBeNull();
+    await app.clear('secret-search-input');
+    await app.waitFor('update-secret-BRAVE_API_KEY');
+    await app.press('Network');
+    await app.waitFor('settings-page-network');
+    await app.waitFor(zh ? '网络与代理' : 'Network & Proxy');
+    expect(app.layout('settings-secrets-vault')).toBeNull();
+    await app.type('proxy-http', 'http://127.0.0.1:7890');
+    await app.press('save-proxy-btn');
+    const prefs = () => JSON.parse(app.storage()['negiko.v7.settings']);
+    await app.waitUntil(() => prefs().proxy.http_proxy === 'http://127.0.0.1:7890');
+    expect(prefs().proxy.no_proxy).toBe('127.0.0.1, localhost, ::1, *.local');
+    const flag = app.layout('proxy-scope-llm-switch')!;
+    expect(flag.width).toBeGreaterThanOrEqual(36);
+    expect(flag.height).toBeGreaterThanOrEqual(20);
+    await app.press('proxy-scope-llm');
+    await app.waitUntil(() => prefs().proxy.scope_llm === false);
+    await app.press('proxy-scope-llm-switch');
+    await app.waitUntil(() => prefs().proxy.scope_llm === true);
+    await app.press('clear-proxy-btn');
+    await app.waitUntil(() => prefs().proxy.http_proxy === '');
+    await app.press('network-ping-btn');
+    await app.waitUntil(() => app.texts().some((text) => /^\d+ ms$/.test(text)));
+    await app.press('Account');
+    await app.waitFor('settings-page-account');
+    await app.waitFor(zh ? '账户与团队' : 'Account & Team');
+    await app.waitFor('settings-account-card');
+    expect(app.viewStyle('settings-account-card')!.cornerRadii ?? null).toBeNull();
+    expect(app.viewStyle('settings-account-card')!.backgroundColor ?? null).toBeNull();
+    expect(app.layout('settings-admin-card')).toBeNull();
+    expect(app.layout('hub-url')).toBeTruthy();
+    await app.press('Data & Backup');
+    await app.waitFor('settings-page-data');
+    await app.waitFor(zh ? '数据与备份' : 'Data & Backup');
+    await app.press('export-config-json');
+    await app.waitFor(zh ? '✓ 已复制' : '✓ Copied');
+    const backup = JSON.parse(app.clipboard()!);
+    expect(backup.v7Settings.proxy.scope_llm).toBe(true);
+    expect(Array.isArray(backup.promptTemplates)).toBe(true);
+    expect(Array.isArray(backup.cronJobs)).toBe(true);
+    expect(app.clipboard()).not.toContain('not-a-real-key');
+    await app.press('About');
+    await app.waitFor('settings-page-about');
+    await app.waitFor(zh ? '关于' : 'About');
+    expect(app.layout('about-icon')!.width).toBe(64);
+    await app.waitFor('negiko-browser');
+    await app.press('copy-diagnostics-btn');
+    const info = JSON.parse(app.clipboard()!);
+    expect(info.locale).toBe(locale);
+    expect(info.policy).toBe('full_trust');
+    expect(info.version).toBe('v1.0.0 (Engine Suite v7)');
+  });
+}
+
+test('Settings: validate the whole backup before applying preferences and theme, then confirm reset', async () => {
+  await using app = await open('./tests/Scenario.tsx', {
+    width: 1280, height: 1000, platform: 'macos', host: { params: { localScenario: true } },
+    storage: { 'negiko.locale': 'en' },
+  });
+  await app.press('Settings');
+  await app.press('Data & Backup');
+  await app.waitFor('export-config-json');
+  await app.press('export-config-json');
+  await app.waitFor('✓ Copied');
+  const backup = JSON.parse(app.clipboard()!);
+  const prefs = () => JSON.parse(app.storage()['negiko.v7.settings']);
+  backup.v7Settings.memory.enabled = false;
+  backup.customTheme = { accent: 'invalid' };
+  await app.paste('import-config-input', { text: JSON.stringify(backup) });
+  await app.press('import-config-json');
+  await app.waitFor('Invalid backup format or values. Nothing was imported.');
+  expect(prefs().memory.enabled).toBe(true);
+  await app.clear('import-config-input');
+  backup.customTheme = { accent: '#abcdef' };
+  await app.paste('import-config-input', { text: JSON.stringify(backup) });
+  await app.press('import-config-json');
+  await app.waitFor('✓ Settings imported');
+  expect(prefs().memory.enabled).toBe(false);
+  expect(JSON.parse(app.storage()['negiko.theme.custom']).accent).toBe('#abcdef');
+  await app.press('reset-all-settings');
+  expect(prefs().memory.enabled).toBe(false);
+  await app.press('confirm-reset-settings');
+  await app.waitUntil(() => prefs().memory.enabled === true);
+  await app.waitUntil(() => !app.storage()['negiko.theme.custom']);
 });

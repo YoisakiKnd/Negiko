@@ -491,6 +491,7 @@ export type NegikoSettings = {
   proxy: {
     http_proxy: string;
     socks5_proxy: string;
+    no_proxy?: string;
     scope_llm: boolean;
     scope_search: boolean;
     scope_mcp: boolean;

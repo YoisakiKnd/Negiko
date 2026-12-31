@@ -120,7 +120,7 @@ export function CompactNavPrefix(props: { w: Workspace }) {
         icon="settings"
         id="Settings"
         text={t('nav.settings')}
-        on={() => w.openSettings(w.host && !w.account() ? 'Providers' : 'Secrets & Data')}
+        on={() => w.openSettings(w.host && !w.account() ? 'Providers' : 'Account')}
       />
       <View style={{ ...row, gap: 4 }}>
         <View
@@ -191,7 +191,7 @@ export function SidebarFooter(props: {
           icon="settings"
           id="Settings"
           text={t('nav.settings')}
-          on={() => w.openSettings(w.host && !w.account() ? 'Providers' : 'Secrets & Data')}
+          on={() => w.openSettings(w.host && !w.account() ? 'Providers' : 'Account')}
         />
         <View
           style={{
@@ -237,7 +237,7 @@ export function SidebarFooter(props: {
             testID="Cloud"
             accessibilityLabel={t('nav.cloud')}
             onPress={() => {
-              if (!w.account()) w.openSettings('Secrets & Data');
+              if (!w.account()) w.openSettings('Account');
               else if (w.mode() !== 'Cloud') void w.run(() => w.switchMode('Cloud'));
             }}
             style={{

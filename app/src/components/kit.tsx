@@ -328,7 +328,52 @@ export function PillSwitch(p: {
   );
 }
 
+export function SectionBlock(p: {
+  title?: string;
+  id?: string;
+  first?: boolean;
+  gap?: number;
+  children?: JSX.Element;
+}) {
+  return (
+    <View testID={p.id} style={{
+      gap: p.gap ?? 8,
+      paddingTop: p.first ? 0 : 14,
+      borderTopWidth: p.first ? 0 : 1,
+      borderColor: colors().line,
+    }}>
+      <If when={p.title}>
+        <Text style={{ ...label, fontWeight: 600 }}>{p.title}</Text>
+      </If>
+      {p.children}
+    </View>
+  );
+}
+
+export function SearchField(p: {
+  id: string;
+  placeholder: string;
+  value: Signal<string>;
+  onChange?: (query: string) => void;
+}) {
+  return (
+    <View style={{ ...row, flex: 1, minWidth: 140, height: 32, paddingHorizontal: 9,
+      borderRadius: 7, borderWidth: 1, borderColor: colors().lineStrong }}
+      focusWithinStyle={{ borderColor: colors().focusRing }}>
+      <Icon name="search" size={13} color={colors().muted} />
+      <Input testID={p.id} placeholder={p.placeholder} value={p.value()}
+        onChange={(e) => {
+          p.value.set(e.value);
+          p.onChange?.(e.value);
+        }}
+        style={{ flex: 1, minWidth: 0, height: 28, color: colors().ink, placeholderColor: colors().muted, fontSize: 12.5 }}
+      />
+    </View>
+  );
+}
+
 export function Flag(p: {
+  divider?: boolean;
   text: string;
   desc?: string;
   checked: boolean;
@@ -340,24 +385,19 @@ export function Flag(p: {
       style={{
         ...row,
         width: '100%',
-        minHeight: 38,
-        paddingHorizontal: 12,
+        minHeight: 36,
+        paddingHorizontal: 2,
         paddingVertical: 8,
-        borderRadius: 9,
-        borderCurve: 'continuous',
-        backgroundColor: colors().subtle,
-        borderWidth: 1,
+        borderTopWidth: p.divider ? 1 : 0,
         borderColor: colors().line,
         justifyContent: 'space-between',
         gap: 12,
-        cursor: 'pointer',
       }}
-      hoverStyle={{ backgroundColor: colors().hover }}
     >
       <View
         testID={p.id ?? p.text}
         onPress={() => p.set(!p.checked)}
-        style={{ flex: 1, minWidth: 0, gap: 2 }}
+        style={{ flex: 1, minWidth: 0, gap: 2, cursor: 'pointer' }}
       >
         <Text style={{ fontSize: 13, fontWeight: 500, color: colors().ink, fontSmoothing: 'antialiased' }}>
           {p.text}

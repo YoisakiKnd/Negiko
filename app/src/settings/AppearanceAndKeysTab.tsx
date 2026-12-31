@@ -21,7 +21,7 @@ import {
 } from '../theme';
 import { t } from '../i18n';
 import { DEFAULT_KEYBINDINGS, type Workspace } from '../workspace';
-import { Action, Field, Flag, Segments, card, label, row, wrap } from '../components/kit';
+import { Action, Field, Flag, Segments, SectionBlock, SearchField, label, row, wrap } from '../components/kit';
 import { Icon } from '../components/icons';
 
 const ACCENT_PRESETS = [
@@ -49,8 +49,7 @@ export function AppearanceTab(props: { w: Workspace }) {
   return (
     <View testID="settings-page-appearance" style={{ gap: 14 }}>
       {/* Color Mode */}
-      <View style={card}>
-        <Text style={label}>{t('appearance.modeSection')}</Text>
+      <SectionBlock first title={t('appearance.modeSection')}>
         <Segments
           items={['dark', 'soft-dark', 'light', 'system']}
           labels={{
@@ -62,14 +61,10 @@ export function AppearanceTab(props: { w: Workspace }) {
           value={scheme()}
           set={(v) => appearance(v as Scheme)}
         />
-      </View>
+      </SectionBlock>
 
-      {/* 10 Built-in Theme Swatch Cards */}
-      <View style={card}>
-        <View style={{ ...row, gap: 6 }}>
-          <Icon name="palette" size={14} color={colors().jade} />
-          <Text style={label}>{t('appearance.gallerySection')}</Text>
-        </View>
+      {/* Built-in theme swatches */}
+      <SectionBlock title={t('appearance.gallerySection')}>
         <View style={{ ...wrap, gap: 8 }}>
           <Each of={THEMES} key={(item) => item.id}>
             {(item) => {
@@ -128,11 +123,10 @@ export function AppearanceTab(props: { w: Workspace }) {
             }}
           </Each>
         </View>
-      </View>
+      </SectionBlock>
 
       {/* Custom Theme Editor */}
-      <View style={card}>
-        <Text style={label}>{t('appearance.customSection')}</Text>
+      <SectionBlock title={t('appearance.customSection')}>
         <Text style={{ fontSize: 12, color: colors().secondary }}>
           {t('appearance.accentColor')}
         </Text>
@@ -274,11 +268,10 @@ export function AppearanceTab(props: { w: Workspace }) {
             />
           </View>
         </If>
-      </View>
+      </SectionBlock>
 
       {/* Typography & Layout */}
-      <View style={card}>
-        <Text style={label}>{t('appearance.typographySection')}</Text>
+      <SectionBlock title={t('appearance.typographySection')}>
         <View style={{ ...row, gap: 8 }}>
           <Text style={{ fontSize: 12, color: colors().secondary, width: 110 }}>
             {t('appearance.uiFontSize')}
@@ -364,7 +357,7 @@ export function AppearanceTab(props: { w: Workspace }) {
           checked={uiPrefs().syncTerminalTheme}
           set={(syncTerminalTheme) => updateUiPrefs({ syncTerminalTheme })}
         />
-      </View>
+      </SectionBlock>
     </View>
   );
 }
@@ -389,25 +382,7 @@ export function KeybindingsTab(props: { w: Workspace }) {
   return (
     <View testID="settings-page-keybindings" style={{ gap: 12 }}>
       <View style={{ ...row, gap: 8 }}>
-        <View style={{ flex: 1 }}>
-          <Input
-            testID="keybindings-search"
-            placeholder={t('keys.searchPlaceholder')}
-            value={query()}
-            onChange={(e) => query.set(e.value)}
-            style={{
-              height: 34,
-              paddingHorizontal: 10,
-              borderRadius: 8,
-              borderWidth: 1,
-              borderColor: colors().lineStrong,
-              backgroundColor: colors().subtle,
-              color: colors().ink,
-              placeholderColor: colors().muted,
-              fontSize: 12.5,
-            }}
-          />
-        </View>
+        <SearchField id="keybindings-search" placeholder={t('keys.searchPlaceholder')} value={query} />
         <Action
           size="xs"
           variant="subtle"
@@ -417,7 +392,7 @@ export function KeybindingsTab(props: { w: Workspace }) {
         />
       </View>
 
-      <View style={card}>
+      <View>
         <Each of={filtered()} key={(item) => item.id}>
           {(item) => {
             const isRec = () => recordingId() === item().id;
