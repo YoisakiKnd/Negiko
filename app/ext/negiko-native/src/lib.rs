@@ -1,5 +1,6 @@
-//! The shared wire/terminal core builds for the browser without a Node or Tokio.
+//! Mobile and web clients share the desktop wire, crypto and terminal core without a Node.
 use negiko_protocol::{self as wire, BinaryFrame, ControlFrame, FrameKind};
+mod mobile_crypto;
 mod terminal;
 #[cfg(target_arch = "wasm32")]
 mod web;
@@ -8,17 +9,18 @@ use serde::Serialize;
 use terminal::{GpuTerminal, TerminalBuffer};
 use uuid::Uuid;
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 mod host;
 
 #[native_module("negiko-native")]
 fn native(registry: &mut Registry) {
     registry
         .module::<Protocol>()
+        .module::<mobile_crypto::MobileCrypto>()
         .class::<TurnAggregator>()
         .class::<TerminalBuffer>()
         .register::<GpuTerminal>();
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
     registry.class::<host::EmbeddedNode>();
 }
 
@@ -30,13 +32,17 @@ fn json(value: &impl Serialize) -> Result<String, String> {
 }
 
 #[module]
-/// Wire validation and dispatch helpers shared by desktop and web.
+/// Wire validation and dispatch helpers shared by all targets.
 pub struct Protocol;
 #[module]
 impl Protocol {
     /// Whether this host can embed the local Node.
     pub fn is_native_host() -> bool {
-        cfg!(not(target_arch = "wasm32"))
+        cfg!(any(
+            target_os = "macos",
+            target_os = "linux",
+            target_os = "windows"
+        ))
     }
     /// Validate the operation and serialize a routed control frame.
     pub fn encode_control(
@@ -113,5 +119,24 @@ impl TurnAggregator {
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(all(
+    test,
+    any(target_os = "macos", target_os = "linux", target_os = "windows")
+))]
 mod tests;
+
+#[test]
+fn manifest_grants_hub_api_and_mobile_websockets() {
+    use nsh_core::access::{Access, Capabilities};
+    let manifest: serde_json::Value =
+        serde_json::from_str(include_str!("../../../nsh.json")).unwrap();
+    let access = Access {
+        declared: Capabilities::from_json(&manifest["capabilities"]).unwrap(),
+        granted: None,
+    };
+    assert!(access.allows_http("POST", "http://192.168.1.42:8080/api/v1/pair"));
+    assert!(access.allows_http("GET", "https://hub.example.org/api/v1/nodes"));
+    assert!(access.allows_websocket("ws://192.168.1.42:8080/ws/mobile"));
+    assert!(access.allows_websocket("wss://hub.example.org/ws/mobile"));
+    assert!(!access.allows_websocket("wss://hub.example.org/unrelated"));
+}
