@@ -1,4 +1,5 @@
 import { signal, Storage } from 'nsh';
+import { t } from './i18n';
 import { inside, projectKey, type Project, type SavedStudio, type SessionInfo } from './sessions';
 import type { FileChip } from './resident';
 import { TerminalBuffer } from 'negiko-native';
@@ -737,12 +738,14 @@ export class Studio {
         this.refreshGit(child);
       }
       this.w.pushToast({
-        title: `Sub-agent ${report.agent} ${report.status}`,
+        title: t('toast.subagentDone', { agent: report.agent, status: report.status }),
         detail:
           report.summary_text.slice(0, 80) ||
-          (report.changed_files.length ? `${report.changed_files.length} changed files` : report.cwd),
+          (report.changed_files.length
+            ? t('toast.changedFiles', { count: report.changed_files.length })
+            : report.cwd),
         tone: report.status === 'error' ? 'warning' : 'success',
-        actionLabel: parent ? 'Inspect' : child ? 'Open' : undefined,
+        actionLabel: parent ? t('toast.inspect') : child ? t('toast.open') : undefined,
         onAction: () => {
           this.w.view.set('Studio');
           if (parent) this.focus(parent);
@@ -1067,10 +1070,10 @@ export class Studio {
         p.permissions.update((list) => [...list, e]);
         if (this.focused() !== p || this.w.view() !== 'Studio') {
           this.w.pushToast({
-            title: `${p.title()} needs approval`,
+            title: t('toast.needsApproval', { name: p.title() }),
             detail: e.title,
             tone: 'warning',
-            actionLabel: 'Review',
+            actionLabel: t('toast.review'),
             onAction: () => {
               this.w.view.set('Studio');
               this.focus(p);

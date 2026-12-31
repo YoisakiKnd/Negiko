@@ -1,6 +1,7 @@
 import { Text, View } from 'nsh';
 import { currentWindow } from 'nsh/desktop';
 import { colors } from '../theme';
+import { t, tConnectionStatus } from '../i18n';
 import type { Workspace } from '../workspace';
 import { Action, row } from './kit';
 import { Icon } from './icons';
@@ -59,39 +60,42 @@ export function ModeSwitch(props: { w: Workspace }) {
       }}
     >
       <Each of={['Bot', 'Studio'] as const}>
-        {(mode) => (
-          <View
-            role="button"
-            testID={mode()}
-            accessibilityLabel={mode()}
-            onPress={() => w.view.set(mode())}
-            hoverStyle={active(mode()) ? undefined : { backgroundColor: colors().hover }}
-            style={{
-              height: 22,
-              paddingHorizontal: 9,
-              borderRadius: 6,
-              borderCurve: 'continuous',
-              alignItems: 'center',
-              justifyContent: 'center',
-              backgroundColor: active(mode()) ? colors().activeRow : 'transparent',
-              boxShadow: active(mode()) ? colors().shadowSm : undefined,
-              cursor: 'pointer',
-              transitionProperty: 'colors',
-              transitionDuration: 120,
-            }}
-          >
-            <Text
+        {(mode) => {
+          const labelText = () => (mode() === 'Bot' ? t('nav.bot') : t('nav.studio'));
+          return (
+            <View
+              role="button"
+              testID={mode()}
+              accessibilityLabel={labelText()}
+              onPress={() => w.view.set(mode())}
+              hoverStyle={active(mode()) ? undefined : { backgroundColor: colors().hover }}
               style={{
-                fontSize: 12,
-                fontWeight: active(mode()) ? 600 : 500,
-                color: active(mode()) ? colors().ink : colors().secondary,
-                fontSmoothing: 'antialiased',
+                height: 22,
+                paddingHorizontal: 9,
+                borderRadius: 6,
+                borderCurve: 'continuous',
+                alignItems: 'center',
+                justifyContent: 'center',
+                backgroundColor: active(mode()) ? colors().activeRow : 'transparent',
+                boxShadow: active(mode()) ? colors().shadowSm : undefined,
+                cursor: 'pointer',
+                transitionProperty: 'colors',
+                transitionDuration: 120,
               }}
             >
-              {mode()}
-            </Text>
-          </View>
-        )}
+              <Text
+                style={{
+                  fontSize: 12,
+                  fontWeight: active(mode()) ? 600 : 500,
+                  color: active(mode()) ? colors().ink : colors().secondary,
+                  fontSmoothing: 'antialiased',
+                }}
+              >
+                {labelText()}
+              </Text>
+            </View>
+          );
+        }}
       </Each>
     </View>
   );
@@ -136,7 +140,8 @@ export function CompactNavPrefix(props: { w: Workspace }) {
         size="xs"
         compact
         icon="settings"
-        text="Settings"
+        id="Settings"
+        text={t('nav.settings')}
         on={() => w.settings.set(w.host && !w.account() ? 'Providers' : 'Account')}
       />
       <View style={{ ...row, gap: 4 }}>
@@ -149,13 +154,14 @@ export function CompactNavPrefix(props: { w: Workspace }) {
           }}
         />
         <Text
+          testID="connection-status"
           style={{
             fontSize: 11,
             color: w.link.status() === 'Online' ? colors().secondary : colors().muted,
             fontSmoothing: 'antialiased',
           }}
         >
-          {w.link.status()}
+          {tConnectionStatus(w.link.status())}
         </Text>
       </View>
     </View>
@@ -191,7 +197,8 @@ export function SidebarFooter(props: {
           size="xs"
           compact
           icon="settings"
-          text="Settings"
+          id="Settings"
+          text={t('nav.settings')}
           on={() => w.settings.set(w.host && !w.account() ? 'Providers' : 'Account')}
         />
         <View
@@ -210,7 +217,7 @@ export function SidebarFooter(props: {
             <View
               role="button"
               testID="Local"
-              accessibilityLabel="Local"
+              accessibilityLabel={t('nav.local')}
               onPress={() => {
                 if (w.mode() !== 'Local') void w.run(() => w.switchMode('Local'));
               }}
@@ -229,14 +236,14 @@ export function SidebarFooter(props: {
                   color: w.mode() === 'Local' ? colors().ink : colors().secondary,
                 }}
               >
-                Local
+                {t('nav.local')}
               </Text>
             </View>
           </If>
           <View
             role="button"
             testID="Cloud"
-            accessibilityLabel="Cloud"
+            accessibilityLabel={t('nav.cloud')}
             onPress={() => {
               if (!w.account()) w.settings.set('Account');
               else if (w.mode() !== 'Cloud') void w.run(() => w.switchMode('Cloud'));
@@ -256,7 +263,7 @@ export function SidebarFooter(props: {
                 color: w.mode() === 'Cloud' ? colors().ink : colors().secondary,
               }}
             >
-              Cloud
+              {t('nav.cloud')}
             </Text>
           </View>
         </View>
@@ -266,7 +273,8 @@ export function SidebarFooter(props: {
             danger
             compact
             icon="shield"
-            text="Disconnect remote"
+            id="Disconnect remote"
+            text={t('nav.disconnectRemote')}
             on={() => void w.policy('local_only').catch((e) => w.fail(e))}
           />
         </If>
@@ -311,6 +319,7 @@ export function SidebarFooter(props: {
             }}
           />
           <Text
+            testID="connection-status"
             style={{
               fontSize: 11,
               fontWeight: 500,
@@ -318,14 +327,15 @@ export function SidebarFooter(props: {
               fontSmoothing: 'antialiased',
             }}
           >
-            {w.link.status()}
+            {tConnectionStatus(w.link.status())}
           </Text>
         </View>
       </View>
       <If when={props.machineSummary && props.onMachines}>
         <View
           role="button"
-          accessibilityLabel="Machines"
+          testID="Machines"
+          accessibilityLabel={t('nav.machines')}
           onPress={() => props.onMachines?.()}
           hoverStyle={{ backgroundColor: colors().hover }}
           style={{

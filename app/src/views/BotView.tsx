@@ -2,6 +2,7 @@ import { cleanup, effect, keymap, signal, Scroll, Text, View, type ScrollRef } f
 import { Input, Command, Popover, ResizablePanel, ResizablePanelGroup } from 'nsh/base';
 import type { Workspace } from '../workspace';
 import { colors } from '../theme';
+import { t, tDecisionLabel } from '../i18n';
 import type { Resident } from '../resident';
 import { Action, Field, Sheet, card, label, row, wrap } from '../components/kit';
 import { Icon } from '../components/icons';
@@ -21,10 +22,10 @@ function DispatchSheet(props: { w: Workspace; through: number; close: () => void
     cwd = signal(w.selected()?.spec().workspace_dir ?? node()?.allowed_roots[0] ?? '');
   const error = signal('');
   return (
-    <Sheet title="Dispatch to workspace" close={close} notice={error()}>
-      <Text style={label}>ONLINE MACHINES</Text>
+    <Sheet title={t('bot.dispatchTitle')} close={close} notice={error()}>
+      <Text style={label}>{t('bot.onlineMachines')}</Text>
       <If when={!w.nodes.length}>
-        <Text style={label}>No machine online. Pair a node in Settings.</Text>
+        <Text style={label}>{t('bot.noMachineOnline')}</Text>
       </If>
       <View style={wrap}>
         <Each of={w.nodes}>
@@ -42,15 +43,15 @@ function DispatchSheet(props: { w: Workspace; through: number; close: () => void
         </Each>
       </View>
       <WorkspacePicker s={w.studio} node={id} cwd={cwd} />
-      <Text style={label}>CLI AGENT</Text>
+      <Text style={label}>{t('bot.cliAgent')}</Text>
       <View style={wrap}>
         <Each of={node()?.agents}>
           {(a) => <Action text={a()} active={a() === agent()} on={() => agent.set(a())} />}
         </Each>
       </View>
-      <Field id="dispatch-note" title="Instructions · optional" value={note} />
+      <Field id="dispatch-note" title={t('bot.dispatchNote')} value={note} />
       <Action
-        text="Send to Studio"
+        text={t('bot.sendToStudio')}
         id="dispatch-confirm"
         primary
         on={() => {
@@ -134,9 +135,9 @@ function Roster(props: { w: Workspace; create: () => void; hide: () => void }) {
               flex: 1,
             }}
           >
-            BOTS
+            {t('bot.rosterTitle')}
           </Text>
-          <Action size="xs" variant="subtle" icon="plus" text="+ New Bot" on={create} />
+          <Action size="xs" variant="subtle" icon="plus" id="+ New Bot" text={t('bot.newBot')} on={create} />
         </View>
         <View
           focusWithinStyle={{ borderColor: colors().focusRing }}
@@ -155,7 +156,7 @@ function Roster(props: { w: Workspace; create: () => void; hide: () => void }) {
           <Icon name="search" size={14} color={colors().muted} />
           <Input
             testID="search-bots"
-            placeholder="Search Bots…"
+            placeholder={t('bot.searchPlaceholder')}
             value={query()}
             onChange={(e) => query.set(e.value)}
             style={{
@@ -251,7 +252,9 @@ function Roster(props: { w: Workspace; create: () => void; hide: () => void }) {
                         }}
                       >
                         {b().spec().backend === 'api'
-                          ? 'API · ' + (b().spec().model || 'Choose model')
+                          ? b().spec().model
+                            ? 'API · ' + b().spec().model
+                            : t('bot.apiChooseModel')
                           : 'CLI · ' + b().spec().agent}
                       </Text>
                       <View style={{ ...row, gap: 3, flexShrink: 1 }}>
@@ -273,10 +276,10 @@ function Roster(props: { w: Workspace; create: () => void; hide: () => void }) {
                       }}
                     >
                       {b().approval()
-                        ? 'Needs approval'
+                        ? t('bot.needsApproval')
                         : b().running()
-                          ? 'Working…'
-                          : b().snippet().replace(/\s+/g, ' ').slice(0, 40) || 'Ready'}
+                          ? t('bot.working')
+                          : b().snippet().replace(/\s+/g, ' ').slice(0, 40) || t('bot.ready')}
                     </Text>
                   </View>
                 </View>
@@ -297,10 +300,14 @@ function Stage(props: { w: Workspace; bot: Resident; models: () => void; edit: (
     topicsOpen = signal(false),
     dispatch = signal(-1);
   let scroller: ScrollRef | undefined;
+  const normalizeTopicTitle = (raw?: string) =>
+    !raw || raw === 'New thread' || raw === 'Default topic' || raw === 'New topic'
+      ? t('bot.newThread')
+      : raw;
   const activeTopicTitle = () =>
-    bot.topics().find((t) => t.id === bot.activeTopicId())?.title ||
-    bot.thread().title ||
-    'New thread';
+    normalizeTopicTitle(
+      bot.topics().find((item) => item.id === bot.activeTopicId())?.title || bot.thread().title,
+    );
 
   return (
     <View style={{ flex: 1, minWidth: 0, backgroundColor: colors().canvas }}>
@@ -330,7 +337,7 @@ function Stage(props: { w: Workspace; bot: Resident; models: () => void; edit: (
             {bot.spec().name}
           </Text>
           <Text style={{ fontSize: 11.5, color: colors().muted, numberOfLines: 1 }}>
-            {bot.node()?.display_name ?? 'Offline'}
+            {bot.node()?.display_name ?? t('common.offline')}
           </Text>
         </View>
         <Popover
@@ -350,7 +357,7 @@ function Stage(props: { w: Workspace; bot: Resident; models: () => void; edit: (
             <View
               role="button"
               testID="topic-switcher"
-              accessibilityLabel="Switch topic"
+              accessibilityLabel={t('bot.switchTopic')}
               hoverStyle={{ backgroundColor: colors().hover }}
               style={{
                 ...row,
@@ -385,7 +392,8 @@ function Stage(props: { w: Workspace; bot: Resident; models: () => void; edit: (
               size="xs"
               primary
               icon="plus"
-              text="+ New Topic"
+              id="+ New Topic"
+              text={t('bot.newTopicBtn')}
               disabled={bot.running()}
               on={() => {
                 topicsOpen.set(false);
@@ -393,14 +401,14 @@ function Stage(props: { w: Workspace; bot: Resident; models: () => void; edit: (
               }}
             />
             <Scroll style={{ maxHeight: 240 }} contentStyle={{ gap: 2 }}>
-              <Each of={bot.topics()} key={(t) => t.id}>
+              <Each of={bot.topics()} key={(item) => item.id}>
                 {(topic) => (
                   <View style={row}>
                     <View style={{ flex: 1 }}>
                       <Action
                         size="xs"
                         active={topic().id === bot.activeTopicId()}
-                        text={topic().title || 'New topic'}
+                        text={normalizeTopicTitle(topic().title)}
                         on={() => {
                           topicsOpen.set(false);
                           void w.run(() => bot.switchTopic(topic().id));
@@ -413,7 +421,7 @@ function Stage(props: { w: Workspace; bot: Resident; models: () => void; edit: (
                         compact
                         danger
                         icon="trash"
-                        text={'Delete topic ' + topic().title}
+                        text={t('bot.deleteTopic', { title: normalizeTopicTitle(topic().title) })}
                         on={() => {
                           topicsOpen.set(false);
                           void w.run(() => bot.deleteTopic(topic().id));
@@ -431,7 +439,7 @@ function Stage(props: { w: Workspace; bot: Resident; models: () => void; edit: (
           variant="subtle"
           id="models"
           icon="chevronDown"
-          text={bot.spec().backend === 'api' ? bot.spec().model || 'Choose model' : bot.spec().agent}
+          text={bot.spec().backend === 'api' ? bot.spec().model || t('bot.chooseModel') : bot.spec().agent}
           on={models}
         />
         <Action
@@ -447,7 +455,8 @@ function Stage(props: { w: Workspace; bot: Resident; models: () => void; edit: (
           size="xs"
           compact
           icon="trash"
-          text="Clear context"
+          id="Clear context"
+          text={t('bot.clearContext')}
           disabled={bot.running()}
           on={() =>
             w.run(async () => {
@@ -456,7 +465,15 @@ function Stage(props: { w: Workspace; bot: Resident; models: () => void; edit: (
             })
           }
         />
-        <Action size="xs" compact icon="edit" text="Edit Bot" disabled={bot.running()} on={edit} />
+        <Action
+          size="xs"
+          compact
+          icon="edit"
+          id="Edit Bot"
+          text={t('bot.editBot')}
+          disabled={bot.running()}
+          on={edit}
+        />
       </View>
 
       <Scroll
@@ -496,15 +513,16 @@ function Stage(props: { w: Workspace; bot: Resident; models: () => void; edit: (
                   fontSmoothing: 'antialiased',
                 }}
               >
-                What shall we build?
+                {t('bot.heroTitle')}
               </Text>
               <Text style={{ fontSize: 12.5, color: colors().muted }}>
-                {bot.loading() ? 'Loading…' : bot.spec().workspace_dir}
+                {bot.loading() ? t('common.loading') : bot.spec().workspace_dir}
               </Text>
               <If when={bot.spec().backend === 'api' && !bot.spec().model}>
                 <Action
                   variant="subtle"
-                  text="Configure Providers"
+                  id="Configure Providers"
+                  text={t('bot.configureProviders')}
                   icon="settings"
                   on={() => w.settings.set('Providers')}
                 />
@@ -576,10 +594,11 @@ function Stage(props: { w: Workspace; bot: Resident; models: () => void; edit: (
                   {(opt) => (
                     <Action
                       size="xs"
+                      id={opt().label}
                       primary={opt().label === 'Allow once'}
                       danger={opt().label === 'Deny'}
                       variant={opt().label !== 'Allow once' && opt().label !== 'Deny' ? 'subtle' : undefined}
-                      text={opt().label}
+                      text={tDecisionLabel(opt().label)}
                       on={() => p().answer(opt().id)}
                     />
                   )}
@@ -592,7 +611,7 @@ function Stage(props: { w: Workspace; bot: Resident; models: () => void; edit: (
       </View>
 
       <If when={browse()}>
-        <Sheet title="Workspace" close={() => browse.set(false)} notice={w.notice()}>
+        <Sheet title={t('bot.workspaceTitle')} close={() => browse.set(false)} notice={w.notice()}>
           <Browser bot={bot} mention={false} close={() => browse.set(false)} />
         </Sheet>
       </If>
@@ -619,12 +638,16 @@ export function BotView(props: { w: Workspace }) {
     show.set(false);
   };
   const items = () => [
-    ...w.bots().map((b) => ({ id: 'bot:' + b.spec().id, label: b.spec().name, group: 'Bots' })),
+    ...w.bots().map((b) => ({
+      id: 'bot:' + b.spec().id,
+      label: b.spec().name,
+      group: t('bot.groupBots'),
+    })),
     ...(w.selected()?.spec().backend === 'acp'
       ? (w.selected()?.node()?.agents ?? []).map((agent) => ({
           id: 'agent:' + agent,
           label: agent,
-          group: 'Agents',
+          group: t('bot.groupAgents'),
         }))
       : w.choices.map((c, i) => ({
           id: 'model:' + i,
@@ -670,8 +693,8 @@ export function BotView(props: { w: Workspace }) {
         >
           <CompactNavPrefix w={w} />
           <View style={{ flex: 1 }} />
-          <Action size="xs" variant="subtle" icon="bot" text="Bots" on={() => show.set(true)} />
-          <Action size="xs" variant="subtle" icon="plus" text="+ New Bot" on={create} />
+          <Action size="xs" variant="subtle" icon="bot" id="Bots" text={t('bot.bots')} on={() => show.set(true)} />
+          <Action size="xs" variant="subtle" icon="plus" id="+ New Bot" text={t('bot.newBot')} on={create} />
         </View>
       </If>
       <ResizablePanelGroup
@@ -732,15 +755,16 @@ export function BotView(props: { w: Workspace }) {
                     fontSmoothing: 'antialiased',
                   }}
                 >
-                  What shall we build?
+                  {t('bot.heroTitle')}
                 </Text>
                 <Text style={{ fontSize: 13, color: colors().secondary }}>
-                  Give each Bot a workspace and a model or CLI agent.
+                  {t('bot.heroSubtitle')}
                 </Text>
                 <Action
                   primary
                   icon="plus"
-                  text={w.host || w.account() ? 'Create your first Bot' : 'Connect to Hub'}
+                  id={w.host || w.account() ? 'Create your first Bot' : 'Connect to Hub'}
+                  text={w.host || w.account() ? t('bot.createFirst') : t('bot.connectHub')}
                   on={create}
                 />
               </View>
@@ -768,10 +792,10 @@ export function BotView(props: { w: Workspace }) {
         )}
       </If>
       <If when={palette()}>
-        <Sheet title="Switch Bot or model" close={() => palette.set(false)}>
+        <Sheet title={t('bot.paletteTitle')} close={() => palette.set(false)}>
           <Command
             items={items()}
-            placeholder="Search Bots, models and agents"
+            placeholder={t('bot.palettePlaceholder')}
             autoFocus
             style={{ height: 320 }}
             onSelect={(e) => choose(e.id)}

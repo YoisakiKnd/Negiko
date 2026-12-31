@@ -1,4 +1,5 @@
 import { colors } from '../theme';
+import { t } from '../i18n';
 import {
   Clipboard,
   Scroll,
@@ -162,7 +163,13 @@ export function TerminalPane(props: { studio: Studio; pane: Pane }) {
         >
           {p.meta().size[1] + ' × ' + p.meta().size[0] + ' ' + p.meta().title}
         </Text>
-        <Action size="xs" text="+ Tab" disabled={s.launching()} on={() => s.duplicate(p)} />
+        <Action
+          size="xs"
+          id="+ Tab"
+          text={t('term.newTab')}
+          disabled={s.launching()}
+          on={() => s.duplicate(p)}
+        />
         <View style={{ flex: 1 }} />
         <Action size="xs" text="A-" on={() => zoom(-1)} />
         <Action size="xs" text={Math.round(100 * p.meta().zoom) + '%'} on={() => zoom(0)} />
@@ -170,13 +177,15 @@ export function TerminalPane(props: { studio: Studio; pane: Pane }) {
         <View style={{ width: 1, height: 12, backgroundColor: colors().line, marginHorizontal: 2 }} />
         <Action
           size="xs"
-          text="Copy selection"
+          id="Copy selection"
+          text={t('term.copySelection')}
           on={() => void copy().catch(s.fail)}
           disabled={!p.selection()}
         />
         <Action
           size="xs"
-          text="Paste"
+          id="Paste"
+          text={t('term.paste')}
           on={() =>
             void Clipboard.readText()
               .then((text) => s.type(p, text))
@@ -185,14 +194,15 @@ export function TerminalPane(props: { studio: Studio; pane: Pane }) {
         />
         <Action
           size="xs"
-          text="Clear"
+          id="Clear"
+          text={t('term.clear')}
           on={() => {
             grid.clear();
             p.selection.set(null);
             p.paint();
           }}
         />
-        <Action size="xs" text="Transcript" on={() => transcript.set(true)} />
+        <Action size="xs" id="Transcript" text={t('term.transcript')} on={() => transcript.set(true)} />
       </Scroll>
       <View
         testID="terminal-grid"
@@ -234,7 +244,7 @@ export function TerminalPane(props: { studio: Studio; pane: Pane }) {
             input = r;
           }}
           testID="terminal-input"
-          accessibilityLabel="Terminal input"
+          accessibilityLabel={t('term.inputAria')}
           value={edit()}
           autoCapitalize="none"
           autoCorrect={false}
@@ -289,14 +299,14 @@ export function TerminalPane(props: { studio: Studio; pane: Pane }) {
             <Action
               size="xs"
               id="terminal-live"
-              text={'↓ Live (' + p.meta().scrollback + ' lines)'}
+              text={t('term.liveTail', { n: p.meta().scrollback })}
               on={live}
             />
           </View>
         </If>
       </View>
       <If when={transcript()}>
-        <Sheet title="Visible terminal" close={() => transcript.set(false)}>
+        <Sheet title={t('term.visibleTitle')} close={() => transcript.set(false)}>
           <Scroll horizontal>
             <View selectable>
               <Text style={{ color: colors().ink, fontFamily: 'monospace', fontSize: 12.5 }}>
@@ -304,7 +314,12 @@ export function TerminalPane(props: { studio: Studio; pane: Pane }) {
               </Text>
             </View>
           </Scroll>
-          <Action size="xs" text="Font licenses" on={() => license.update((v) => !v)} />
+          <Action
+            size="xs"
+            id="Font licenses"
+            text={t('term.fontLicenses')}
+            on={() => license.update((v) => !v)}
+          />
           <If when={license()}>
             <Text style={label}>{grid.fontLicense()}</Text>
           </If>

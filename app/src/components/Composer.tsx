@@ -3,6 +3,7 @@ import { Input, Popover } from 'nsh/base';
 import { Action, label, row, wrap, card } from './kit';
 import { Icon, type Glyph } from './icons';
 import { colors } from '../theme';
+import { t } from '../i18n';
 import { joinPath, type Pane, type Studio } from '../studio';
 import { Tune } from './BotEditor';
 import type { Resident } from '../resident';
@@ -81,7 +82,8 @@ export function Browser(props: BrowserProps) {
           <Action
             size="xs"
             variant="subtle"
-            text="Git status"
+            id="Git status"
+            text={t('composer.gitStatus')}
             icon="gitBranch"
             on={() =>
               w.run(async () => {
@@ -114,7 +116,7 @@ export function Browser(props: BrowserProps) {
         testID="file-search"
         value={query()}
         onChange={(e) => query.set(e.value)}
-        placeholder="Filter files…"
+        placeholder={t('composer.filterFiles')}
         style={{
           height: 30,
           fontSize: 12.5,
@@ -151,8 +153,8 @@ export function Browser(props: BrowserProps) {
   );
 }
 
-function Pop(props: { bot: Resident; kind: Glyph; title: string }) {
-  const { bot, kind, title } = props;
+function Pop(props: { bot: Resident; kind: Glyph; id: string; title: string }) {
+  const { bot, kind, id, title } = props;
   const opened = signal(false);
   const pending = signal(bot.spec());
   return (
@@ -166,7 +168,7 @@ function Pop(props: { bot: Resident; kind: Glyph; title: string }) {
       trigger={
         <View
           role="button"
-          testID={title}
+          testID={id}
           accessibilityLabel={title}
           hoverStyle={{ backgroundColor: colors().hover }}
           style={{ paddingHorizontal: 5, paddingVertical: 4, borderRadius: 6, cursor: 'pointer' }}
@@ -190,7 +192,8 @@ function Pop(props: { bot: Resident; kind: Glyph; title: string }) {
               <Tune spec={pending} />
               <Action
                 primary
-                text="Apply tuning"
+                id="Apply tuning"
+                text={t('composer.applyTuning')}
                 on={() =>
                   bot.w.run(async () => {
                     await bot.w.saveBot(pending(), bot);
@@ -294,7 +297,7 @@ export function Composer(props: { bot: Resident }) {
         }}
         multiline
         submitBehavior="submit"
-        placeholder={'Message ' + bot.spec().name + '…'}
+        placeholder={t('composer.placeholder', { name: bot.spec().name })}
         value={bot.prompt()}
         onSubmit={() => bot.send()}
         onChange={(e) => bot.prompt.set(e.value)}
@@ -309,15 +312,43 @@ export function Composer(props: { bot: Resident }) {
         }}
       />
       <View style={{ ...wrap, gap: 3, alignItems: 'center' }}>
-        <Action size="xs" compact icon="paperclip" text="Attach File" on={() => attach('file')} />
-        <Action size="xs" compact icon="image" text="Attach Image" on={() => attach('image')} />
-        <Action size="xs" compact icon="copy" text="Paste Image" on={() => attach('paste')} />
+        <Action
+          size="xs"
+          compact
+          icon="paperclip"
+          id="Attach File"
+          text={t('composer.attachFile')}
+          on={() => attach('file')}
+        />
+        <Action
+          size="xs"
+          compact
+          icon="image"
+          id="Attach Image"
+          text={t('composer.attachImage')}
+          on={() => attach('image')}
+        />
+        <Action
+          size="xs"
+          compact
+          icon="copy"
+          id="Paste Image"
+          text={t('composer.pasteImage')}
+          on={() => attach('paste')}
+        />
         <If when={platform.os !== 'ios' && platform.os !== 'android'}>
-          <Action size="xs" compact icon="folderOpen" text="Attach Folder" on={() => attach('folder')} />
+          <Action
+            size="xs"
+            compact
+            icon="folderOpen"
+            id="Attach Folder"
+            text={t('composer.attachFolder')}
+            on={() => attach('folder')}
+          />
         </If>
-        <Pop bot={bot} kind="atSign" title="Mention file" />
+        <Pop bot={bot} kind="atSign" id="Mention file" title={t('composer.mentionFile')} />
         <If when={!bot.running()}>
-          <Pop bot={bot} kind="sliders" title="Generation tuning" />
+          <Pop bot={bot} kind="sliders" id="Generation tuning" title={t('composer.tuning')} />
         </If>
         <View style={{ flex: 1 }} />
         <If
@@ -327,13 +358,14 @@ export function Composer(props: { bot: Resident }) {
               size="xs"
               primary
               icon="arrowUp"
-              text="Send"
+              id="Send"
+              text={t('composer.send')}
               disabled={bot.loading()}
               on={() => bot.send()}
             />
           }
         >
-          <Action size="xs" danger icon="stop" text="Stop" on={() => bot.stop()} />
+          <Action size="xs" danger icon="stop" id="Stop" text={t('composer.stop')} on={() => bot.stop()} />
         </If>
       </View>
     </View>

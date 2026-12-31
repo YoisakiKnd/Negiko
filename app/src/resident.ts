@@ -1,4 +1,5 @@
 import { signal } from 'nsh';
+import { t } from './i18n';
 import { TurnAggregator } from 'negiko-native';
 import type { Workspace, Draft, Detail, Tool } from './workspace';
 import {
@@ -795,10 +796,10 @@ export class Resident {
   private notifyApproval(title: string) {
     if (this.w.selected() !== this || this.w.view() !== 'Bot') {
       this.w.pushToast({
-        title: `${this.spec().name} needs approval`,
+        title: t('toast.needsApproval', { name: this.spec().name }),
         detail: title,
         tone: 'warning',
-        actionLabel: 'Review',
+        actionLabel: t('toast.review'),
         onAction: () => {
           this.w.view.set('Bot');
           void this.w.select(this);

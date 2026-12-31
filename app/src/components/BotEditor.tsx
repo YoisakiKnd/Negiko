@@ -2,10 +2,12 @@ import { Text, View, signal, type Signal } from 'nsh';
 import { Input, Slider } from 'nsh/base';
 import { Action, Field, Flag, Segments, Sheet, row, wrap, label, card } from './kit';
 import { colors } from '../theme';
+import { t } from '../i18n';
 import type { Workspace } from '../workspace';
 import { newBot, type BotSpec, type Resident } from '../resident';
 import { joinPath } from '../studio';
 import type { FileEntry } from '../types';
+
 export function Tune(props: { spec: Signal<BotSpec> }) {
   const { spec } = props;
   const set = (patch: Partial<BotSpec>) => spec.update((b) => ({ ...b, ...patch }));
@@ -13,7 +15,7 @@ export function Tune(props: { spec: Signal<BotSpec> }) {
   const values = ['', 'low', 'medium', 'high'];
   return (
     <View style={{ gap: 10 }}>
-      <Text style={label}>System prompt</Text>
+      <Text style={label}>{t('editor.systemPrompt')}</Text>
       <Input
         testID="system-prompt"
         multiline
@@ -26,34 +28,50 @@ export function Tune(props: { spec: Signal<BotSpec> }) {
         }}
         value={spec().system_prompt}
         onChange={(e) => set({ system_prompt: e.value })}
-        placeholder="How should this Bot work?"
+        placeholder={t('editor.systemPromptPlaceholder')}
       />
       <If when={spec().backend === 'api'}>
-        <Flag text="Enable Workspace Tools" checked={spec().tools} set={(tools) => set({ tools })} />
         <Flag
-          text="Enable Web Search & Fetch"
+          id="Enable Workspace Tools"
+          text={t('editor.enableWorkspaceTools')}
+          checked={spec().tools}
+          set={(tools) => set({ tools })}
+        />
+        <Flag
+          id="Enable Web Search & Fetch"
+          text={t('editor.enableWebTools')}
           checked={!!spec().web_tools}
           set={(web_tools) => set({ web_tools })}
         />
         <Flag
-          text="Auto-load AGENTS.md / CLAUDE.md"
+          id="Auto-load AGENTS.md / CLAUDE.md"
+          text={t('editor.autoProjectRules')}
           checked={spec().project_rules !== false}
           set={(project_rules) => set({ project_rules })}
         />
         <Flag
-          text="Enable MCP Tools"
+          id="Enable MCP Tools"
+          text={t('editor.enableMcpTools')}
           checked={!!spec().mcp_tools}
           set={(mcp_tools) => set({ mcp_tools })}
         />
-        <Text style={label}>Reasoning effort</Text>
+        <Text style={label}>{t('editor.reasoningEffort')}</Text>
         <Segments
           items={effort}
-          value={effort[values.indexOf(spec().effort)]}
+          labels={{
+            Auto: t('editor.effort.auto'),
+            Low: t('editor.effort.low'),
+            Med: t('editor.effort.med'),
+            High: t('editor.effort.high'),
+          }}
+          value={effort[Math.max(0, values.indexOf(spec().effort))]}
           set={(v) => set({ effort: values[effort.indexOf(v)] })}
         />
-        <Text style={label}>{'Temperature · ' + spec().temperature.toFixed(2)}</Text>
+        <Text style={label}>
+          {t('editor.temperature', { v: spec().temperature.toFixed(2) })}
+        </Text>
         <Slider
-          accessibilityLabel="Temperature"
+          accessibilityLabel={t('editor.temperatureLabel')}
           min={0}
           max={2}
           step={0.05}
@@ -64,10 +82,12 @@ export function Tune(props: { spec: Signal<BotSpec> }) {
           <Each of={['budget', 'max'] as const}>
             {(key) => (
               <View style={{ gap: 5, flex: 1 }}>
-                <Text style={label}>{key() === 'budget' ? 'Thinking budget' : 'Max tokens'}</Text>
+                <Text style={label}>
+                  {key() === 'budget' ? t('editor.thinkingBudget') : t('editor.maxTokens')}
+                </Text>
                 <Input
                   testID={key()}
-                  placeholder="Auto"
+                  placeholder={t('common.auto')}
                   value={spec()[key()]}
                   onChange={(e) => set({ [key()]: e.value.replace(/[^0-9]/g, '') })}
                   style={{
@@ -81,11 +101,17 @@ export function Tune(props: { spec: Signal<BotSpec> }) {
             )}
           </Each>
         </View>
-        <Flag text="Parse <think>" checked={spec().parse} set={(parse) => set({ parse })} />
+        <Flag
+          id="Parse <think>"
+          text={t('editor.parseThink')}
+          checked={spec().parse}
+          set={(parse) => set({ parse })}
+        />
       </If>
     </View>
   );
 }
+
 export function BotEditor(props: { w: Workspace; bot?: Resident; close: () => void }) {
   const { w, bot, close } = props;
   const nodes = () => w.link.nodes().filter((n) => n.online);
@@ -126,22 +152,22 @@ export function BotEditor(props: { w: Workspace; bot?: Resident; close: () => vo
       close();
     });
   return (
-    <Sheet title={bot ? 'Edit Bot' : 'New Bot'} close={close} notice={w.notice()}>
+    <Sheet title={bot ? t('editor.editBot') : t('editor.newBot')} close={close} notice={w.notice()}>
       <View style={row}>
         <View style={{ flex: 1 }}>
-          <Field title="Name" id="bot-name" value={name} submit={save} />
+          <Field title={t('editor.name')} id="bot-name" value={name} submit={save} />
         </View>
         <View style={{ width: 94 }}>
-          <Field title="Badge" id="bot-badge" value={badge} placeholder="AB" />
+          <Field title={t('editor.badge')} id="bot-badge" value={badge} placeholder="AB" />
         </View>
       </View>
       <View style={row}>
-        <Text style={label}>Avatar</Text>
+        <Text style={label}>{t('editor.avatar')}</Text>
         <Each of={['#2563EB', '#0D9488', '#7C3AED', '#BE466E', '#C26328', '#475569']}>
           {(c) => (
             <View
               role="button"
-              accessibilityLabel={'Color ' + c()}
+              accessibilityLabel={t('editor.colorLabel', { c: c() })}
               onPress={() => patch({ color: c() })}
               style={{
                 height: 27,
@@ -156,7 +182,7 @@ export function BotEditor(props: { w: Workspace; bot?: Resident; close: () => vo
         </Each>
       </View>
       <View style={card}>
-        <Text style={label}>Target machine</Text>
+        <Text style={label}>{t('editor.targetMachine')}</Text>
         <View style={wrap}>
           <Each of={nodes()}>
             {(n) => (
@@ -175,13 +201,19 @@ export function BotEditor(props: { w: Workspace; bot?: Resident; close: () => vo
           </Each>
         </View>
         <If when={!machine()}>
-          <Text style={label}>Pair an online machine in Settings first.</Text>
+          <Text style={label}>{t('editor.pairFirst')}</Text>
         </If>
         <If when={spec().node_id === 'local'}>
-          <Flag text="Auto-create dedicated folder" checked={auto()} set={(v) => auto.set(v)} />
+          <Flag
+            id="Auto-create dedicated folder"
+            text={t('editor.autoFolder')}
+            checked={auto()}
+            set={(v) => auto.set(v)}
+          />
           <Action
             icon="folderOpen"
-            text="Browse local folder…"
+            id="Browse local folder…"
+            text={t('editor.browseLocal')}
             on={() =>
               w.run(async () => {
                 const path = await w.host!.chooseDirectory();
@@ -194,7 +226,7 @@ export function BotEditor(props: { w: Workspace; bot?: Resident; close: () => vo
           />
         </If>
         <If when={!auto()}>
-          <Field title="Dedicated workspace" value={folder} id="bot-workspace" />
+          <Field title={t('editor.dedicatedWorkspace')} value={folder} id="bot-workspace" />
           <View style={wrap}>
             <Each of={machine()?.allowed_roots}>
               {(r) => <Action icon="folder" text={r()} on={() => browse(r())} />}
@@ -208,7 +240,8 @@ export function BotEditor(props: { w: Workspace; bot?: Resident; close: () => vo
             </Each>
           </View>
           <Action
-            text="Create subfolder"
+            id="Create subfolder"
+            text={t('editor.createSubfolder')}
             icon="plus"
             on={() =>
               w.run(async () => {
@@ -218,12 +251,16 @@ export function BotEditor(props: { w: Workspace; bot?: Resident; close: () => vo
             }
           />
           <If when={spec().node_id === 'local'}>
-            <Text style={label}>Saving grants this Node access to the selected directory.</Text>
+            <Text style={label}>{t('editor.grantHint')}</Text>
           </If>
         </If>
       </View>
       <Segments
         items={['3-API Endpoint', 'ACP CLI Agent']}
+        labels={{
+          '3-API Endpoint': t('editor.backend.api'),
+          'ACP CLI Agent': t('editor.backend.acp'),
+        }}
         value={spec().backend === 'api' ? '3-API Endpoint' : 'ACP CLI Agent'}
         set={(v) => patch({ backend: v === '3-API Endpoint' ? 'api' : 'acp' })}
       />
@@ -254,7 +291,8 @@ export function BotEditor(props: { w: Workspace; bot?: Resident; close: () => vo
           </Each>
           <If when={!w.choices.length}>
             <Action
-              text="Configure Providers"
+              id="Configure Providers"
+              text={t('bot.configureProviders')}
               on={() => {
                 close();
                 w.settings.set('Providers');
@@ -271,7 +309,8 @@ export function BotEditor(props: { w: Workspace; bot?: Resident; close: () => vo
           <Action
             danger
             icon="trash"
-            text={confirm() ? 'Confirm delete' : 'Delete Bot'}
+            id={confirm() ? 'Confirm delete' : 'Delete Bot'}
+            text={confirm() ? t('editor.confirmDelete') : t('editor.deleteBot')}
             on={() => {
               if (!confirm()) confirm.set(true);
               else
@@ -283,7 +322,12 @@ export function BotEditor(props: { w: Workspace; bot?: Resident; close: () => vo
           />
         </If>
         <View style={{ flex: 1 }} />
-        <Action primary text={bot ? 'Save Bot' : 'Create Bot'} on={save} />
+        <Action
+          primary
+          id={bot ? 'Save Bot' : 'Create Bot'}
+          text={bot ? t('editor.saveBot') : t('editor.createBot')}
+          on={save}
+        />
       </View>
     </Sheet>
   );

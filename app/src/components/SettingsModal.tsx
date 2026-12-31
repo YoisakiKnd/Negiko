@@ -1,6 +1,15 @@
 import { Tabs, Tab, Checkbox } from 'nsh/base';
 import { Definitions } from './Definitions';
 import { colors, scheme, appearance, type Scheme } from '../theme';
+import {
+  appLocale,
+  setAppLocale,
+  t,
+  tPolicy,
+  tProtocol,
+  tScope,
+  type AppLocale,
+} from '../i18n';
 import { Clipboard, signal, Text, View } from 'nsh';
 import {
   policies,
@@ -14,10 +23,71 @@ import {
 } from '../types';
 import { hubOrigin } from '../Transport';
 import type { Workspace } from '../workspace';
-import { Action, Field, Sheet, Segments, card, label, row, wrap } from './kit';
+import { Action, Field, Flag, Sheet, Segments, card, label, row, wrap } from './kit';
 
 const scopePath = (scope: Scope) =>
   scope === 'shared' ? 'admin/providers/shared' : 'providers/personal';
+
+type ProviderPreset = {
+  id: string;
+  label: () => string;
+  name: string;
+  url: string;
+  protocol: Provider['protocol'];
+  bearer: boolean;
+};
+
+const providerPresets: ProviderPreset[] = [
+  {
+    id: 'openai',
+    label: () => 'OpenAI',
+    name: 'OpenAI',
+    url: 'https://api.openai.com/v1',
+    protocol: 'openai_responses',
+    bearer: false,
+  },
+  {
+    id: 'anthropic',
+    label: () => 'Anthropic',
+    name: 'Anthropic',
+    url: 'https://api.anthropic.com',
+    protocol: 'anthropic_messages',
+    bearer: false,
+  },
+  {
+    id: 'xai',
+    label: () => 'xAI Grok',
+    name: 'xAI Grok',
+    url: 'https://api.x.ai/v1',
+    protocol: 'openai_responses',
+    bearer: false,
+  },
+  {
+    id: 'deepseek',
+    label: () => 'DeepSeek',
+    name: 'DeepSeek',
+    url: 'https://api.deepseek.com/v1',
+    protocol: 'openai_completions',
+    bearer: false,
+  },
+  {
+    id: 'openrouter',
+    label: () => 'OpenRouter',
+    name: 'OpenRouter',
+    url: 'https://openrouter.ai/api/v1',
+    protocol: 'openai_completions',
+    bearer: false,
+  },
+  {
+    id: 'ollama',
+    label: () => t('providers.preset.ollama'),
+    name: 'Ollama',
+    url: 'http://127.0.0.1:11434/v1',
+    protocol: 'openai_completions',
+    bearer: false,
+  },
+];
+
 function Account(props: { w: Workspace }) {
   const { w } = props;
   const origin = signal(w.origin()),
@@ -34,16 +104,22 @@ function Account(props: { w: Workspace }) {
         when={w.account()}
         else={
           <View style={{ gap: 12 }}>
-            <Text style={label}>CLOUD HUB</Text>
-            <Field title="Hub URL" id="hub-url" value={origin} />
-            <Field title="Username" id="username" value={username} />
-            <Field title="Password" id="password" value={password} secret submit={() => auth('login')} />
+            <Text style={label}>{t('account.section')}</Text>
+            <Field title={t('account.hubUrl')} id="hub-url" value={origin} />
+            <Field title={t('account.username')} id="username" value={username} />
+            <Field
+              title={t('account.password')}
+              id="password"
+              value={password}
+              secret
+              submit={() => auth('login')}
+            />
             <View style={row}>
-              <Action primary text="Sign in" on={() => auth('login')} />
-              <Action text="Register" on={() => auth('register')} />
+              <Action primary id="Sign in" text={t('account.signIn')} on={() => auth('login')} />
+              <Action id="Register" text={t('account.register')} on={() => auth('register')} />
             </View>
             <Text style={{ fontSize: 13, color: colors().secondary }}>
-              The first account on a new Hub becomes its administrator.
+              {t('account.firstAdminHint')}
             </Text>
           </View>
         }
@@ -55,11 +131,21 @@ function Account(props: { w: Workspace }) {
             </Text>
             <Text style={label}>{w.origin()}</Text>
             <Text style={label}>
-              {'Daily token quota: ' + (account().daily_token_quota ?? 'unlimited')}
+              {t('account.dailyQuota', {
+                quota: account().daily_token_quota ?? t('common.unlimited'),
+              })}
             </Text>
             <View style={wrap}>
-              <Action text="Refresh Hub" on={() => w.run(() => w.refreshAccount())} />
-              <Action text="Sign out" on={() => w.run(() => w.logout())} />
+              <Action
+                id="Refresh Hub"
+                text={t('account.refreshHub')}
+                on={() => w.run(() => w.refreshAccount())}
+              />
+              <Action
+                id="Sign out"
+                text={t('account.signOut')}
+                on={() => w.run(() => w.logout())}
+              />
             </View>
           </View>
         )}
@@ -67,6 +153,7 @@ function Account(props: { w: Workspace }) {
     </View>
   );
 }
+
 function Providers(props: { w: Workspace }) {
   const { w } = props;
   const admin = () => w.account()?.role === 'admin';
@@ -91,6 +178,13 @@ function Providers(props: { w: Workspace }) {
     models.set('');
     found.set([]);
     bearer.set(false);
+  };
+  const applyPreset = (preset: ProviderPreset) => {
+    name.set(preset.name);
+    url.set(preset.url);
+    protocol.set(preset.protocol);
+    bearer.set(preset.bearer);
+    found.set([]);
   };
   const edit = (p: Provider) =>
     w.run(async () => {
@@ -183,13 +277,13 @@ function Providers(props: { w: Workspace }) {
   return (
     <View style={{ gap: 12 }}>
       <View style={wrap}>
-        <Text style={label}>MODEL LIBRARY</Text>
-        <Action text="Refresh" on={() => w.run(() => w.refreshProviders())} />
+        <Text style={label}>{t('providers.library')}</Text>
+        <Action text={t('common.refresh')} on={() => w.run(() => w.refreshProviders())} />
       </View>
       <Each of={w.providers}>
         {(p) => (
           <View style={card}>
-            <Text style={label}>{scopes[p().badge] + '  /  ' + protocols[p().protocol]}</Text>
+            <Text style={label}>{tScope(p().badge) + '  /  ' + tProtocol(p().protocol)}</Text>
             <Text style={{ color: colors().ink, fontWeight: 700 }}>{p().display_name}</Text>
             <Text style={{ color: colors().secondary }}>
               {p()
@@ -201,10 +295,10 @@ function Providers(props: { w: Workspace }) {
                 <Action
                   icon="edit"
                   id={'edit-' + p().provider_id}
-                  text="Edit provider"
+                  text={t('providers.editBtn')}
                   on={() => edit(p())}
                 />
-                <Action danger text="Remove provider" on={() => remove(p())} />
+                <Action danger text={t('providers.removeBtn')} on={() => remove(p())} />
               </View>
             </If>
           </View>
@@ -212,15 +306,39 @@ function Providers(props: { w: Workspace }) {
       </Each>
       <If
         when={available().length > 0}
-        else={<Text style={label}>Sign in to add a personal provider.</Text>}
+        else={<Text style={label}>{t('providers.signInHint')}</Text>}
       >
         <View style={card}>
-          <Text style={label}>{editing() ? 'EDIT PROVIDER' : 'ADD PROVIDER'}</Text>
+          <Text style={label}>
+            {editing() ? t('providers.editHeader') : t('providers.addHeader')}
+          </Text>
+          <If when={!editing()}>
+            <View style={{ gap: 6 }}>
+              <Text style={label}>{t('providers.quickPresets')}</Text>
+              <View style={{ ...wrap, gap: 5 }}>
+                <Each of={providerPresets} key={(preset) => preset.id}>
+                  {(preset) => (
+                    <Action
+                      size="xs"
+                      variant="subtle"
+                      id={'preset-' + preset().id}
+                      text={preset().label()}
+                      active={
+                        url().trim() === preset().url && protocol() === preset().protocol
+                      }
+                      on={() => applyPreset(preset())}
+                    />
+                  )}
+                </Each>
+              </View>
+            </View>
+          </If>
           <View style={wrap}>
             <Each of={editing() ? [scope()] : available()}>
               {(s) => (
                 <Action
-                  text={scopes[s()]}
+                  id={scopes[s()]}
+                  text={tScope(s())}
                   active={scope() === s()}
                   on={() => {
                     clear();
@@ -233,19 +351,26 @@ function Providers(props: { w: Workspace }) {
           <View style={wrap}>
             <Each of={Object.keys(protocols) as Provider['protocol'][]}>
               {(p) => (
-                <Action text={protocols[p()]} active={protocol() === p()} on={() => protocol.set(p())} />
+                <Action
+                  id={protocols[p()]}
+                  text={tProtocol(p())}
+                  active={protocol() === p()}
+                  on={() => protocol.set(p())}
+                />
               )}
             </Each>
           </View>
           <If when={protocol() === 'anthropic_messages'}>
-            <View style={row}>
-              <Action text="x-api-key" active={!bearer()} on={() => bearer.set(false)} />
-              <Action text="Bearer" active={bearer()} on={() => bearer.set(true)} />
-            </View>
+            <Flag
+              id="anthropic-bearer"
+              text={t('providers.useBearer')}
+              checked={bearer()}
+              set={(v) => bearer.set(v)}
+            />
           </If>
-          <Field title="Display name" id="provider-name" value={name} />
+          <Field title={t('providers.name')} id="provider-name" value={name} />
           <Field
-            title="Base URL"
+            title={t('providers.baseUrl')}
             id="provider-url"
             value={url}
             placeholder="https://api.example.org/v1"
@@ -253,16 +378,22 @@ function Providers(props: { w: Workspace }) {
           <Field
             title={
               editing()
-                ? 'API key · leave blank to keep stored secret'
+                ? t('providers.apiKeyEdit')
                 : scope() === 'local'
-                  ? 'API key · optional for local servers'
-                  : 'API key'
+                  ? t('providers.apiKeyLocal')
+                  : t('providers.apiKey')
             }
             id="provider-key"
             value={key}
             secret
           />
-          <Action text="Test & Fetch Models" icon="refresh" active on={probe} />
+          <Action
+            id="Test & Fetch Models"
+            text={t('providers.testAndFetch')}
+            icon="refresh"
+            active
+            on={probe}
+          />
           <Each of={found()}>
             {(m) => (
               <View style={row}>
@@ -294,18 +425,18 @@ function Providers(props: { w: Workspace }) {
               </View>
             )}
           </Each>
-          <Field title="Model IDs · comma separated" id="provider-models" value={models} />
+          <Field title={t('providers.models')} id="provider-models" value={models} />
           <Text style={label}>
             {scope() === 'local'
-              ? 'Saved only in local providers.toml'
+              ? t('providers.scopeHint.local')
               : scope() === 'personal'
-                ? 'Private to your Hub account'
-                : 'Shared with everyone on this Hub'}
+                ? t('providers.scopeHint.personal')
+                : t('providers.scopeHint.shared')}
           </Text>
           <View style={row}>
-            <Action text="Save provider" primary on={save} />
+            <Action id="Save provider" text={t('providers.save')} primary on={save} />
             <If when={editing()}>
-              <Action text="Cancel edit" on={clear} />
+              <Action id="Cancel edit" text={t('providers.cancelEdit')} on={clear} />
             </If>
           </View>
         </View>
@@ -313,6 +444,7 @@ function Providers(props: { w: Workspace }) {
     </View>
   );
 }
+
 function Admin(props: { w: Workspace }) {
   const { w } = props;
   const users = signal<User[]>([]),
@@ -339,7 +471,7 @@ function Admin(props: { w: Workspace }) {
     });
   return (
     <View style={card}>
-      <Text style={label}>DAILY TOKEN QUOTAS</Text>
+      <Text style={label}>{t('admin.section')}</Text>
       <Each of={users()}>
         {(u) => (
           <View style={row}>
@@ -351,18 +483,19 @@ function Admin(props: { w: Workspace }) {
                 amount.set(u().daily_token_quota?.toString() ?? '');
               }}
             />
-            <Text style={label}>{String(u().daily_token_quota ?? 'Unlimited')}</Text>
+            <Text style={label}>{String(u().daily_token_quota ?? t('common.unlimited'))}</Text>
           </View>
         )}
       </Each>
       <If when={selected()}>
-        <Field id="quota" value={amount} title="Tokens per day · blank for unlimited" />
-        <Action text="Save quota" on={save} primary />
+        <Field id="quota" value={amount} title={t('admin.quotaField')} />
+        <Action id="Save quota" text={t('admin.saveQuota')} on={save} primary />
       </If>
-      <Text style={label}>Manage the shared pool under Providers → Shared.</Text>
+      <Text style={label}>{t('admin.sharedHint')}</Text>
     </View>
   );
 }
+
 function Nodes(props: { w: Workspace }) {
   const { w } = props;
   const code = signal(''),
@@ -405,23 +538,32 @@ function Nodes(props: { w: Workspace }) {
     <View style={{ gap: 12 }}>
       <If when={w.account()}>
         <View style={card}>
-          <Text style={label}>PAIRED WITH THIS ACCOUNT</Text>
+          <Text style={label}>{t('nodes.pairedSection')}</Text>
           <Each of={w.cloud.nodes()}>
             {(node) => (
               <View style={wrap}>
                 <Text style={{ color: colors().ink }}>
                   {node().display_name +
                     ' · ' +
-                    (node().online ? 'Online' : 'Offline') +
+                    (node().online ? t('common.online') : t('common.offline')) +
                     ' · ' +
-                    policies[node().security_mode]}
+                    tPolicy(node().security_mode)}
                 </Text>
-                <Action text="Unpair" danger on={() => remove(node().node_id)} />
+                <Action
+                  id="Unpair"
+                  text={t('nodes.unpair')}
+                  danger
+                  on={() => remove(node().node_id)}
+                />
               </View>
             )}
           </Each>
           <View style={row}>
-            <Action text="Generate pairing code" on={create} />
+            <Action
+              id="Generate pairing code"
+              text={t('nodes.generateCode')}
+              on={create}
+            />
           </View>
           <If when={pairing()}>
             {(ticket) => (
@@ -433,7 +575,8 @@ function Nodes(props: { w: Workspace }) {
                   <Text style={label}>{command(ticket().code)}</Text>
                 </View>
                 <Action
-                  text="Copy command"
+                  id="Copy command"
+                  text={t('nodes.copyCommand')}
                   on={() =>
                     w.run(async () => {
                       await Clipboard.writeText(command(ticket().code));
@@ -441,9 +584,9 @@ function Nodes(props: { w: Workspace }) {
                   }
                 />
                 <Text style={label}>
-                  {'Expires ' +
-                    new Date(ticket().expires_at_ms).toLocaleTimeString() +
-                    '. Enter on your own computer only.'}
+                  {t('nodes.expiresHint', {
+                    time: new Date(ticket().expires_at_ms).toLocaleTimeString(),
+                  })}
                 </Text>
               </View>
             )}
@@ -452,46 +595,47 @@ function Nodes(props: { w: Workspace }) {
       </If>
       <If
         when={w.info()}
-        else={
-          <Text style={label}>
-            Use the native app or negikod to claim a code and configure workspaces.
-          </Text>
-        }
+        else={<Text style={label}>{t('nodes.nativeHint')}</Text>}
       >
         {(info) => (
           <View style={card}>
-            <Text style={label}>{'THIS MACHINE  /  ' + info().node.display_name}</Text>
+            <Text style={label}>
+              {t('nodes.thisMachine', { name: info().node.display_name })}
+            </Text>
             <View style={wrap}>
               <Each of={Object.keys(policies) as Policy[]}>
                 {(mode) => (
                   <Action
-                    text={policies[mode()]}
+                    id={policies[mode()]}
+                    text={tPolicy(mode())}
                     active={mode() === info().node.security_mode}
                     on={() => w.run(() => w.policy(mode()))}
                   />
                 )}
               </Each>
             </View>
-            <Text style={label}>
-              Local only disconnects remote access immediately. Full trust allows remote commands without
-              local approval.
-            </Text>
+            <Text style={label}>{t('nodes.policyHint')}</Text>
             <If
               when={info().paired_id}
               else={
                 <If
                   when={info().hub_enabled}
-                  else={<Text style={label}>Hub disabled in node.toml</Text>}
+                  else={<Text style={label}>{t('nodes.hubDisabled')}</Text>}
                 >
-                  <Field value={origin} id="pair-origin" title="Pair with Hub" />
-                  <Field value={code} id="claim-code" title="Six-digit pairing code" />
-                  <Action text="Connect this machine" on={pair} />
+                  <Field value={origin} id="pair-origin" title={t('nodes.pairOrigin')} />
+                  <Field value={code} id="claim-code" title={t('nodes.claimCode')} />
+                  <Action
+                    id="Connect this machine"
+                    text={t('nodes.connectMachine')}
+                    on={pair}
+                  />
                 </If>
               }
             >
               <Text style={label}>{info().paired_id}</Text>
               <Action
-                text="Forget local pairing"
+                id="Forget local pairing"
+                text={t('nodes.forgetPairing')}
                 danger
                 on={() =>
                   w.run(() => {
@@ -501,21 +645,23 @@ function Nodes(props: { w: Workspace }) {
                 }
               />
             </If>
-            <Text style={label}>ALLOWED WORKSPACES</Text>
+            <Text style={label}>{t('nodes.allowedSection')}</Text>
             <Each of={roots()}>
               {(path) => (
                 <View style={wrap}>
                   <Text style={{ color: colors().ink }}>{path()}</Text>
                   <Action
                     danger
-                    text="Remove root"
+                    id="Remove root"
+                    text={t('nodes.removeRoot')}
                     on={() => w.run(() => w.roots(roots().filter((r) => r !== path())))}
                   />
                 </View>
               )}
             </Each>
             <Action
-              text="Browse Folder…"
+              id="Browse Folder…"
+              text={t('nodes.browseFolder')}
               icon="folderOpen"
               on={() =>
                 w.run(async () => {
@@ -524,9 +670,10 @@ function Nodes(props: { w: Workspace }) {
                 })
               }
             />
-            <Field title="Absolute directory" id="workspace-root" value={root} />
+            <Field title={t('nodes.absDir')} id="workspace-root" value={root} />
             <Action
-              text="Allow workspace"
+              id="Allow workspace"
+              text={t('nodes.allowWorkspace')}
               on={() =>
                 w.run(() => {
                   w.roots([...new Set([...roots(), root().trim()])]);
@@ -540,18 +687,51 @@ function Nodes(props: { w: Workspace }) {
     </View>
   );
 }
+
 export function SettingsModal(props: { w: Workspace }) {
   const { w } = props;
   const tab = signal<string>(w.settings() ?? 'Account');
+  const tabLabel = (id: string) => {
+    switch (id) {
+      case 'Account':
+        return t('settings.tab.account');
+      case 'Providers':
+        return t('settings.tab.providers');
+      case 'Nodes':
+        return t('settings.tab.nodes');
+      case 'CLI & Recipes':
+        return t('settings.tab.definitions');
+      case 'Admin':
+        return t('settings.tab.admin');
+      default:
+        return id;
+    }
+  };
   return (
-    <Sheet title="Settings" close={() => w.settings.set(null)} notice={w.notice()}>
-      <View style={wrap}>
-        <Text style={label}>Appearance</Text>
-        <Segments
-          items={['Dark', 'Light', 'System']}
-          value={scheme()[0].toUpperCase() + scheme().slice(1)}
-          set={(v) => appearance(v.toLowerCase() as Scheme)}
-        />
+    <Sheet title={t('settings.title')} close={() => w.settings.set(null)} notice={w.notice()}>
+      <View style={{ ...wrap, gap: 12 }}>
+        <View style={{ ...row, gap: 6 }}>
+          <Text style={label}>{t('settings.language')}</Text>
+          <Segments
+            items={['zh-CN', 'en']}
+            labels={{ 'zh-CN': '简体中文', en: 'English' }}
+            value={appLocale()}
+            set={(v) => setAppLocale(v as AppLocale)}
+          />
+        </View>
+        <View style={{ ...row, gap: 6 }}>
+          <Text style={label}>{t('settings.appearance')}</Text>
+          <Segments
+            items={['Dark', 'Light', 'System']}
+            labels={{
+              Dark: t('theme.dark'),
+              Light: t('theme.light'),
+              System: t('theme.system'),
+            }}
+            value={scheme()[0].toUpperCase() + scheme().slice(1)}
+            set={(v) => appearance(v.toLowerCase() as Scheme)}
+          />
+        </View>
       </View>
       <Tabs style={{ borderBottomWidth: 1, borderColor: colors().line }}>
         <Each
@@ -563,36 +743,32 @@ export function SettingsModal(props: { w: Workspace }) {
             ...(w.account()?.role === 'admin' ? ['Admin'] : []),
           ]}
         >
-          {(t) => (
+          {(tabId) => (
             <Tab
-              testID={t()}
-              accessibilityLabel={t()}
-              selected={tab() === t()}
+              testID={tabId()}
+              accessibilityLabel={tabLabel(tabId())}
+              selected={tab() === tabId()}
               onPress={() => {
-                tab.set(t());
+                tab.set(tabId());
                 w.notice.set('');
               }}
               style={{
                 paddingHorizontal: 10,
                 paddingVertical: 8,
                 borderBottomWidth: 2,
-                borderColor: tab() === t() ? colors().accent : 'transparent',
+                borderColor: tab() === tabId() ? colors().accent : 'transparent',
                 cursor: 'pointer',
               }}
             >
               <Text
                 style={{
                   fontSize: 12.5,
-                  fontWeight: tab() === t() ? 600 : 500,
-                  color: tab() === t() ? colors().ink : colors().secondary,
+                  fontWeight: tab() === tabId() ? 600 : 500,
+                  color: tab() === tabId() ? colors().ink : colors().secondary,
                   fontSmoothing: 'antialiased',
                 }}
               >
-                {t() === 'Nodes'
-                  ? 'Nodes & Workspaces'
-                  : t() === 'CLI & Recipes'
-                    ? 'CLI, Recipes & MCP'
-                    : t()}
+                {tabLabel(tabId())}
               </Text>
             </Tab>
           )}

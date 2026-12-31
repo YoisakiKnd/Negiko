@@ -5,12 +5,14 @@ import { BotView } from './views/BotView';
 import { SettingsModal } from './components/SettingsModal';
 import { Action, row } from './components/kit';
 import { colors, initTheme } from './theme';
+import { initLocale, t } from './i18n';
 import type { Workspace } from './workspace';
 
 export function Shell(props: { w: Workspace }) {
   const { w } = props;
   cleanup(() => w.close());
   queueMicrotask(() => {
+    void initLocale().catch((e) => w.fail(e));
     void initTheme().catch((e) => w.fail(e));
     void w.run(() => w.init());
   });
@@ -58,7 +60,7 @@ export function Shell(props: { w: Workspace }) {
             }}
           >
             <Text style={{ flex: 1, fontSize: 12.5, color: colors().danger }}>{w.notice()}</Text>
-            <Action size="xs" text="Dismiss" on={() => w.notice.set('')} />
+            <Action size="xs" id="Dismiss" text={t('common.dismiss')} on={() => w.notice.set('')} />
           </View>
         </View>
       </If>
@@ -78,10 +80,10 @@ export function Shell(props: { w: Workspace }) {
               if (newest) w.dismissToast(newest.id);
             }}
           >
-            <Each of={w.toasts()} key={(t) => t.id}>
-              {(t) => (
+            <Each of={w.toasts()} key={(item) => item.id}>
+              {(toast) => (
                 <View
-                  testID={'toast-' + t().id}
+                  testID={'toast-' + toast().id}
                   style={{
                     padding: 11,
                     gap: 5,
@@ -89,9 +91,9 @@ export function Shell(props: { w: Workspace }) {
                     borderCurve: 'continuous',
                     borderWidth: 1,
                     borderColor:
-                      t().tone === 'warning'
+                      toast().tone === 'warning'
                         ? colors().amber
-                        : t().tone === 'success'
+                        : toast().tone === 'success'
                           ? colors().focusRing
                           : colors().lineStrong,
                     backgroundColor: colors().card,
@@ -108,29 +110,30 @@ export function Shell(props: { w: Workspace }) {
                         fontSmoothing: 'antialiased',
                       }}
                     >
-                      {t().title}
+                      {toast().title}
                     </Text>
                     <Action
                       size="xs"
                       compact
                       icon="close"
-                      text="Dismiss toast"
-                      on={() => w.dismissToast(t().id)}
+                      id="Dismiss toast"
+                      text={t('common.dismissToast')}
+                      on={() => w.dismissToast(toast().id)}
                     />
                   </View>
-                  <If when={t().detail}>
+                  <If when={toast().detail}>
                     <Text style={{ fontSize: 11.5, color: colors().secondary, numberOfLines: 2 }}>
-                      {t().detail}
+                      {toast().detail}
                     </Text>
                   </If>
-                  <If when={t().actionLabel && t().onAction}>
+                  <If when={toast().actionLabel && toast().onAction}>
                     <Action
                       size="xs"
-                      text={t().actionLabel!}
+                      text={toast().actionLabel!}
                       active
                       on={() => {
-                        t().onAction?.();
-                        w.dismissToast(t().id);
+                        toast().onAction?.();
+                        w.dismissToast(toast().id);
                       }}
                     />
                   </If>

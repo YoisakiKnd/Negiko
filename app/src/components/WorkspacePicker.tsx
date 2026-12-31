@@ -4,6 +4,7 @@ import type { Studio } from '../studio';
 import { joinPath } from '../studio';
 import { inside } from '../sessions';
 import { colors } from '../theme';
+import { t } from '../i18n';
 
 // Choosing a directory does not launch anything. The same selection drives
 // pinning, normal launches and the destination of a Bot handoff.
@@ -72,7 +73,7 @@ export function WorkspacePicker(props: { s: Studio; node: Signal<string>; cwd: S
     });
   return (
     <View testID="workspace-picker" style={{ gap: 8 }}>
-      <Text style={label}>WORKSPACE</Text>
+      <Text style={label}>{t('picker.title')}</Text>
       <View style={wrap}>
         <Each of={paths()}>
           {(path) => (
@@ -90,24 +91,30 @@ export function WorkspacePicker(props: { s: Studio; node: Signal<string>; cwd: S
           )}
         </Each>
       </View>
-      <If when={cwd()} else={<Text style={label}>Allow a root on this machine first.</Text>}>
-        <Text style={{ color: colors().ink, fontSize: 13 }}>{'Selected: ' + cwd()}</Text>
+      <If when={cwd()} else={<Text style={label}>{t('picker.allowRootFirst')}</Text>}>
+        <Text style={{ color: colors().ink, fontSize: 13 }}>
+          {t('picker.selected', { path: cwd() })}
+        </Text>
       </If>
       <View style={wrap}>
         <Action
-          text="Browse subfolders"
+          id="Browse subfolders"
+          text={t('picker.browseSubfolders')}
           icon="folderOpen"
           disabled={!cwd() || busy()}
           on={() => void guard(() => read(cwd()))}
         />
         <If when={node() === 'local' && s.w.host}>
-          <Action text="Choose local folder…" icon="folder" on={() => void choose()} />
+          <Action
+            id="Choose local folder…"
+            text={t('picker.chooseLocal')}
+            icon="folder"
+            on={() => void choose()}
+          />
         </If>
       </View>
       <If when={node() === 'local' && s.w.host}>
-        <Text style={label}>
-          Choosing a folder outside allowed roots grants access and restarts local sessions.
-        </Text>
+        <Text style={label}>{t('picker.grantHint')}</Text>
       </If>
       <If when={browsing()?.node === node() && browsing()?.path === cwd()}>
         <View style={card}>
@@ -125,14 +132,19 @@ export function WorkspacePicker(props: { s: Studio; node: Signal<string>; cwd: S
               )}
             </Each>
             <If when={!dirs().length}>
-              <Text style={label}>No subfolders</Text>
+              <Text style={label}>{t('picker.noSubfolders')}</Text>
             </If>
           </Scroll>
           <View style={row}>
             <View style={{ flex: 1 }}>
-              <Field id="folder-name" title="New folder" value={folder} submit={mkdir} />
+              <Field id="folder-name" title={t('picker.newFolder')} value={folder} submit={mkdir} />
             </View>
-            <Action icon="plus" text="Create subfolder" on={() => void mkdir()} />
+            <Action
+              icon="plus"
+              id="Create subfolder"
+              text={t('picker.createSubfolder')}
+              on={() => void mkdir()}
+            />
           </View>
         </View>
       </If>

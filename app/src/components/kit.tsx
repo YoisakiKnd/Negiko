@@ -1,6 +1,7 @@
 import { Overlay, Scroll, Text, View, type JSX, type Signal } from 'nsh';
 import { Input, Tooltip, Switch, ToggleGroup, Toggle } from 'nsh/base';
 import { colors } from '../theme';
+import { t } from '../i18n';
 import { Icon, type Glyph } from './icons';
 
 export const row = { flexDirection: 'row', alignItems: 'center', gap: 8 } as const;
@@ -248,7 +249,7 @@ export function Sheet(p: {
           >
             {p.title}
           </Text>
-          <Action size="xs" icon="close" text="Close" on={p.close} />
+          <Action size="xs" icon="close" id="Close" text={t('common.close')} on={p.close} />
         </View>
         <If when={p.notice}>
           <View
@@ -276,7 +277,7 @@ export function Sheet(p: {
   );
 }
 
-export function Flag(p: { text: string; checked: boolean; set: (v: boolean) => void }) {
+export function Flag(p: { text: string; checked: boolean; set: (v: boolean) => void; id?: string }) {
   return (
     <View style={row}>
       <Switch
@@ -285,7 +286,7 @@ export function Flag(p: { text: string; checked: boolean; set: (v: boolean) => v
         onChange={(e) => p.set(e.checked)}
         checkedStyle={{ backgroundColor: colors().accent }}
       />
-      <View testID={p.text} onPress={() => p.set(!p.checked)} style={{ cursor: 'pointer' }}>
+      <View testID={p.id ?? p.text} onPress={() => p.set(!p.checked)} style={{ cursor: 'pointer' }}>
         <Text style={{ fontSize: 13, color: colors().ink, fontSmoothing: 'antialiased' }}>
           {p.text}
         </Text>
@@ -296,6 +297,7 @@ export function Flag(p: { text: string; checked: boolean; set: (v: boolean) => v
 
 export function Segments(p: {
   items: string[];
+  labels?: Record<string, string>;
   value: string;
   set: (v: string) => void;
   size?: 'xs' | 'sm';
@@ -317,9 +319,10 @@ export function Segments(p: {
       <Each of={p.items}>
         {(item) => {
           const active = () => item() === p.value;
+          const display = () => p.labels?.[item()] ?? item();
           return (
             <Toggle
-              accessibilityLabel={item()}
+              accessibilityLabel={display()}
               testID={item()}
               pressed={active()}
               onChange={() => p.set(item())}
@@ -341,7 +344,7 @@ export function Segments(p: {
                   fontSmoothing: 'antialiased',
                 }}
               >
-                {item()}
+                {display()}
               </Text>
             </Toggle>
           );

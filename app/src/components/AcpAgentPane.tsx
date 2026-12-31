@@ -1,5 +1,6 @@
 import { leaf } from '../sessions';
 import { colors } from '../theme';
+import { t, tDecision } from '../i18n';
 import { Picker, signal, Image, Scroll, Text, View, type ScrollRef } from 'nsh';
 import { Input, Popover, Progress } from 'nsh/base';
 import type { Pane, Studio } from '../studio';
@@ -189,7 +190,7 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
       .then((r) => {
         if (r.op === 'local.worktree_merged') {
           s.w.pushToast({
-            title: 'Worktree merged',
+            title: t('acp.worktreeMerged'),
             detail: `${report.branch ?? leaf(report.worktree_path!)} → ${r.commit_hash}`,
             tone: 'success',
           });
@@ -228,12 +229,10 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
               <Action
                 size="xs"
                 icon={planOpen() ? 'chevronDown' : 'chevronRight'}
-                text={
-                  'Plan · ' +
-                  p.plan().filter((e) => e.status === 'completed').length +
-                  '/' +
-                  p.plan().length
-                }
+                text={t('acp.plan', {
+                  done: p.plan().filter((e) => e.status === 'completed').length,
+                  total: p.plan().length,
+                })}
                 on={() => planOpen.set(!planOpen())}
               />
             </View>
@@ -285,7 +284,7 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
           onLayout={() => scroller?.scrollToEnd({ animated: false })}
         >
           <If when={p.loadingTranscript()}>
-            <Text style={label}>Loading saved transcript…</Text>
+            <Text style={label}>{t('acp.loadingTranscript')}</Text>
           </If>
           <Each of={p.turns()}>
             {(turn) => (
@@ -348,7 +347,7 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
                           text={
                             location().line
                               ? leaf(location().path) + ':' + location().line
-                              : 'Open ' + leaf(location().path)
+                              : t('acp.openFile', { name: leaf(location().path) })
                           }
                           on={() => s.openApp(p, editor().toLowerCase().replace(' ', ''), location())}
                         />
@@ -409,17 +408,19 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
               >
                 <View style={row}>
                   <Text style={{ fontWeight: 600, color: colors().jade, fontSize: 13, flex: 1 }}>
-                    {'Sub-agent Report · ' + report().agent + ' (' + report().status + ')'}
+                    {t('acp.subagentReport', { agent: report().agent, status: report().status })}
                   </Text>
                   <Text style={{ ...label, fontVariant: ['tabular-nums'] }}>
                     {(report().duration_ms / 1000).toFixed(1) + 's'}
                   </Text>
                 </View>
                 <If when={report().branch}>
-                  <Text style={label}>{'Branch: ' + report().branch}</Text>
+                  <Text style={label}>{t('acp.branch', { branch: report().branch! })}</Text>
                 </If>
                 <If when={report().changed_files.length > 0}>
-                  <Text style={label}>{'Changed: ' + report().changed_files.join(', ')}</Text>
+                  <Text style={label}>
+                    {t('acp.changed', { files: report().changed_files.join(', ') })}
+                  </Text>
                 </If>
                 <If when={report().summary_text}>
                   <View selectable>
@@ -432,7 +433,8 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
                   <If when={!p.closed() && report().child_session_id !== p.sessionId}>
                     <Action
                       size="xs"
-                      text="Send report to parent agent"
+                      id="Send report to parent agent"
+                      text={t('acp.forwardReport')}
                       active
                       on={() => forwardReport(report())}
                     />
@@ -441,8 +443,11 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
                     <Action
                       size="xs"
                       variant="subtle"
+                      id="Merge worktree"
                       text={
-                        merging() === report().child_session_id ? 'Merging…' : 'Merge worktree'
+                        merging() === report().child_session_id
+                          ? t('acp.merging')
+                          : t('acp.mergeWorktree')
                       }
                       disabled={merging() === report().child_session_id}
                       on={() => mergeReportWorktree(report())}
@@ -490,15 +495,18 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
                     {(opt) => (
                       <Action
                         size="xs"
+                        id={
+                          {
+                            allow_once: 'Allow once',
+                            allow_session: 'Allow for session',
+                            deny: 'Deny',
+                          }[opt().kind]
+                        }
                         primary={opt().kind === 'allow_once'}
                         danger={opt().kind === 'deny'}
                         variant={opt().kind === 'allow_session' ? 'subtle' : undefined}
                         disabled={q().sending}
-                        text={
-                          { allow_once: 'Allow once', allow_session: 'Allow for session', deny: 'Deny' }[
-                            opt().kind
-                          ]
-                        }
+                        text={tDecision(opt().kind)}
                         on={() => s.decide(p, q(), opt().id)}
                       />
                     )}
@@ -607,10 +615,10 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
               value={p.input()}
               placeholder={
                 canResume()
-                  ? 'Message to resume session…'
+                  ? t('acp.placeholderResume')
                   : p.running() && isPi()
-                    ? 'Steer or queue follow-up…'
-                    : 'Message agent…'
+                    ? t('acp.placeholderSteer')
+                    : t('acp.placeholderDefault')
               }
               onChange={(e) => p.input.set(e.value)}
               onSubmit={() => submit(p.running() && isPi() ? 'steer' : 'immediate')}
@@ -638,14 +646,16 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
                   size="xs"
                   compact
                   icon="image"
-                  text="Attach Image"
+                  id="Attach Image"
+                  text={t('composer.attachImage')}
                   on={() => void attach(true)}
                 />
                 <Action
                   size="xs"
                   compact
                   icon="paperclip"
-                  text="Attach File"
+                  id="Attach File"
+                  text={t('composer.attachFile')}
                   on={() => void attach(false)}
                 />
                 <If when={(state()?.slash_commands.length ?? 0) > 0}>
@@ -672,7 +682,7 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
                     <View
                       role="button"
                       testID="Mention file"
-                      accessibilityLabel="Mention file"
+                      accessibilityLabel={t('composer.mentionFile')}
                       hoverStyle={{ backgroundColor: colors().hover }}
                       style={{
                         paddingHorizontal: 5,
@@ -715,8 +725,8 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
                   <If when={(state()?.available_models.length ?? 0) > 0}>
                     <ChoiceMenu
                       id="cli-model-picker"
-                      title="Model"
-                      current={state()?.current_model || state()?.available_models[0]?.id || 'Auto'}
+                      title={t('acp.model')}
+                      current={state()?.current_model || state()?.available_models[0]?.id || t('common.auto')}
                       items={(state()?.available_models ?? []).map((m) => ({
                         id: m.id,
                         label: m.name || m.id,
@@ -729,7 +739,7 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
                   <If when={(state()?.available_thinking_levels.length ?? 0) > 0}>
                     <ChoiceMenu
                       id="cli-thinking-picker"
-                      title="Thinking"
+                      title={t('acp.thinking')}
                       showTitle
                       current={state()?.thinking_level || 'default'}
                       items={(state()?.available_thinking_levels ?? []).map((lvl) => ({
@@ -746,7 +756,7 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
                         {(cfg) => (
                           <ChoiceMenu
                             id="cli-mode-picker"
-                            title="Mode"
+                            title={t('acp.mode')}
                             showTitle
                             current={cfg().current_value}
                             items={cfg().options.map((o) => ({
@@ -762,7 +772,7 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
                   >
                     <ChoiceMenu
                       id="cli-mode-picker"
-                      title="Mode"
+                      title={t('acp.mode')}
                       showTitle
                       current={state()?.current_mode || state()?.available_modes[0]?.id || 'default'}
                       items={(state()?.available_modes ?? []).map((m) => ({
@@ -792,7 +802,8 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
                   <If when={canCompact()}>
                     <Action
                       size="xs"
-                      text="Compact"
+                      id="Compact"
+                      text={t('acp.compact')}
                       disabled={p.running()}
                       on={() => s.compact(p)}
                     />
@@ -810,7 +821,7 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
                     <View style={{ ...row, gap: 5 }}>
                       <Progress
                         value={Math.round(state()?.context_percent ?? 0)}
-                        accessibilityLabel="Context window usage"
+                        accessibilityLabel={t('acp.ctxAria')}
                         style={{ width: 38, height: 5 }}
                         trackStyle={{
                           height: 5,
@@ -833,7 +844,7 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
                           color: colors().secondary,
                         }}
                       >
-                        {'Ctx ' + Math.round(state()?.context_percent ?? 0) + '%'}
+                        {t('acp.ctxUsage', { n: Math.round(state()?.context_percent ?? 0) })}
                       </Text>
                     </View>
                   </If>
@@ -861,22 +872,36 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
                       <Action
                         size="xs"
                         icon="arrowUp"
-                        text="Prompt"
+                        id="Prompt"
+                        text={t('acp.prompt')}
                         primary
                         on={() => submit('immediate')}
                       />
                     }
                   >
                     <If when={isPi()}>
-                      <Action size="xs" text="Steer" active on={() => submit('steer')} />
+                      <Action
+                        size="xs"
+                        id="Steer"
+                        text={t('acp.steer')}
+                        active
+                        on={() => submit('steer')}
+                      />
                       <Action
                         size="xs"
                         variant="subtle"
-                        text="Queue"
+                        id="Queue"
+                        text={t('acp.queue')}
                         on={() => submit('follow_up')}
                       />
                     </If>
-                    <Action size="xs" text="Cancel" danger on={() => s.cancel(p)} />
+                    <Action
+                      size="xs"
+                      id="Cancel"
+                      text={t('acp.cancel')}
+                      danger
+                      on={() => s.cancel(p)}
+                    />
                   </If>
                 }
               >
@@ -884,7 +909,7 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
                   size="xs"
                   id="acp-resume-submit"
                   icon="arrowUp"
-                  text={s.launching() ? 'Resuming…' : 'Resume'}
+                  text={s.launching() ? t('acp.resuming') : t('studio.resume')}
                   primary
                   disabled={s.launching()}
                   on={() => {

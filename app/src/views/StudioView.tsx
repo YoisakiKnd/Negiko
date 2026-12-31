@@ -9,6 +9,7 @@ import { CompactNavPrefix, useTitleBar } from '../components/Chrome';
 import { Icon, SessionIcon } from '../components/icons';
 import { Action, Field, Flag, Sheet, label, row, wrap } from '../components/kit';
 import { colors } from '../theme';
+import { t, tPaneStatus } from '../i18n';
 import type { Workspace } from '../workspace';
 import type { Studio, Pane } from '../studio';
 import { inside, leaf } from '../sessions';
@@ -84,25 +85,39 @@ function Launch(props: { s: Studio; target: Target; close: () => void }) {
   return (
     <Sheet
       title={
-        kind() === 'pin' ? 'Register workspace' : kind() === 'acp' ? 'Start ACP agent' : 'Start terminal'
+        kind() === 'pin'
+          ? t('studio.launchPin')
+          : kind() === 'acp'
+            ? t('studio.launchAcp')
+            : t('studio.launchPty')
       }
       close={close}
       notice={w.notice()}
     >
       <If when={parent}>
-        <Text style={label}>{'派生子会话 · ' + parent?.title()}</Text>
+        <Text style={label}>{t('studio.subsessionOf', { title: parent?.title() ?? '' })}</Text>
         <View style={row}>
-          <Action text="ACP Agent" active={kind() === 'acp'} on={() => kind.set('acp')} />
-          <Action text="Terminal" active={kind() === 'pty'} on={() => kind.set('pty')} />
+          <Action
+            id="ACP Agent"
+            text={t('studio.kindAcp')}
+            active={kind() === 'acp'}
+            on={() => kind.set('acp')}
+          />
+          <Action
+            id="Terminal"
+            text={t('studio.kindPty')}
+            active={kind() === 'pty'}
+            on={() => kind.set('pty')}
+          />
         </View>
       </If>
-      <Text style={label}>ONLINE MACHINES</Text>
+      <Text style={label}>{t('bot.onlineMachines')}</Text>
       <View style={wrap}>
         <Each of={w.nodes}>
           {(n, i) => (
             <Action
               id={'node-' + i()}
-              text={n().display_name + (n().node_id === 'local' ? ' · Local' : '')}
+              text={n().display_name + (n().node_id === 'local' ? ' · ' + t('studio.localTag') : '')}
               active={id() === n().node_id}
               disabled={!!parent && parent.node !== n().node_id}
               on={() => {
@@ -118,24 +133,25 @@ function Launch(props: { s: Studio; target: Target; close: () => void }) {
       <WorkspacePicker s={s} node={id} cwd={cwd} />
       <If when={kind() !== 'pin'}>
         <Flag
-          text="Isolate in new Git Worktree"
+          id="Isolate in new Git Worktree"
+          text={t('studio.isolateWorktree')}
           checked={isolateWorktree()}
           set={(v) => isolateWorktree.set(v)}
         />
         <If when={isolateWorktree()}>
           <Field
             id="launch-worktree-name"
-            title="Worktree name · optional"
-            placeholder="feature-slug"
+            title={t('studio.worktreeName')}
+            placeholder={t('studio.worktreePlaceholder')}
             value={worktreeName}
           />
         </If>
       </If>
       <If when={kind() === 'pty'}>
-        <Field id="shell" value={shell} title="Shell path · blank for default" />
+        <Field id="shell" value={shell} title={t('studio.shellPath')} />
       </If>
       <If when={kind() === 'acp'}>
-        <Text style={label}>CLI AGENT</Text>
+        <Text style={label}>{t('bot.cliAgent')}</Text>
         <View style={wrap}>
           <Each of={node()?.agents}>
             {(a) => <Action text={a()} active={agent() === a()} on={() => agent.set(a())} />}
@@ -144,24 +160,33 @@ function Launch(props: { s: Studio; target: Target; close: () => void }) {
         <If when={parent}>
           <Field
             id="subagent-prompt"
-            title="Task prompt (auto-run & report to parent)"
-            placeholder="Optional — leave blank for interactive child session"
+            title={t('studio.subagentPrompt')}
+            placeholder={t('studio.subagentPlaceholder')}
             value={taskPrompt}
           />
         </If>
       </If>
       <Action
         primary
+        id={
+          kind() === 'acp'
+            ? parent && taskPrompt().trim()
+              ? 'Dispatch sub-agent'
+              : 'Start agent'
+            : kind() === 'pin'
+              ? 'Pin project'
+              : 'Open terminal'
+        }
         text={
           s.launching()
-            ? 'Starting…'
+            ? t('studio.starting')
             : kind() === 'acp'
               ? parent && taskPrompt().trim()
-                ? 'Dispatch sub-agent'
-                : 'Start agent'
+                ? t('studio.dispatchSubagent')
+                : t('studio.startAgent')
               : kind() === 'pin'
-                ? 'Pin project'
-                : 'Open terminal'
+                ? t('studio.pinProject')
+                : t('studio.openTerminal')
         }
         disabled={s.launching() || !cwd() || !node() || (kind() === 'acp' && !agent())}
         on={() => void start()}
@@ -224,7 +249,7 @@ function Tile(props: Panels & { pane: Pane }) {
             <View
               role="button"
               testID="Rename session"
-              accessibilityLabel="Rename session"
+              accessibilityLabel={t('studio.renameSession')}
               onPress={() => {
                 s.focus(p);
                 title.set(p.title());
@@ -270,22 +295,36 @@ function Tile(props: Panels & { pane: Pane }) {
                   fontSmoothing: 'antialiased',
                 }}
               >
-                {p.closed() || (!online() ? 'Offline' : p.status)}
+                {tPaneStatus(p.closed() || (!online() ? 'Offline' : p.status))}
               </Text>
             </View>
             <View style={{ ...row, gap: 2 }}>
-              <Action size="xs" text="+ Sub-session" disabled={!online()} on={() => child(p)} />
+              <Action
+                size="xs"
+                id="+ Sub-session"
+                text={t('studio.subsession')}
+                disabled={!online()}
+                on={() => child(p)}
+              />
               <If when={p.closed()}>
                 <Action
                   size="xs"
-                  text={p.kind === 'acp' && p.externalSessionId() ? 'Resume' : 'Reopen'}
+                  id={p.kind === 'acp' && p.externalSessionId() ? 'Resume' : 'Reopen'}
+                  text={p.kind === 'acp' && p.externalSessionId() ? t('studio.resume') : t('studio.reopen')}
                   disabled={!online()}
                   on={() => s.reopen(p)}
                 />
               </If>
               <Action
                 size="xs"
-                text={p.closed() ? 'Remove' : p.kind === 'pty' ? 'Close PTY' : 'Close ACP'}
+                id={p.closed() ? 'Remove' : p.kind === 'pty' ? 'Close PTY' : 'Close ACP'}
+                text={
+                  p.closed()
+                    ? t('common.remove')
+                    : p.kind === 'pty'
+                      ? t('studio.closePty')
+                      : t('studio.closeAcp')
+                }
                 disabled={p.closing()}
                 on={() => s.end(p)}
               />
@@ -321,8 +360,15 @@ function Tile(props: Panels & { pane: Pane }) {
               borderColor: colors().lineStrong,
             }}
           />
-          <Action size="xs" compact text="Save title" icon="check" on={save} />
-          <Action size="xs" compact text="Cancel rename" icon="close" on={() => editing.set(false)} />
+          <Action size="xs" compact id="Save title" text={t('studio.saveTitle')} icon="check" on={save} />
+          <Action
+            size="xs"
+            compact
+            id="Cancel rename"
+            text={t('studio.cancelRename')}
+            icon="close"
+            on={() => editing.set(false)}
+          />
         </View>
       </If>
       <If
@@ -344,9 +390,7 @@ function Tile(props: Panels & { pane: Pane }) {
           <SessionIcon name={p.name} kind={p.kind} size={24} />
           <Text style={{ color: colors().ink, fontSize: 16, fontWeight: 600 }}>{p.title()}</Text>
           <Text style={label}>{p.cwd}</Text>
-          <Text style={{ fontSize: 12, color: colors().muted }}>
-            Archived · Reopen starts a new session
-          </Text>
+          <Text style={{ fontSize: 12, color: colors().muted }}>{t('studio.archivedHint')}</Text>
         </View>
       </If>
     </View>
@@ -452,7 +496,13 @@ export function StudioView(props: { w: Workspace }) {
                 >
                   <If when={compact()}>
                     <CompactNavPrefix w={props.w} />
-                    <Action size="xs" variant="subtle" text="Sessions" on={() => drawer.set(true)} />
+                    <Action
+                      size="xs"
+                      variant="subtle"
+                      id="Sessions"
+                      text={t('studio.sessions')}
+                      on={() => drawer.set(true)}
+                    />
                   </If>
                   <If when={!compact()}>
                     <Text
@@ -463,7 +513,7 @@ export function StudioView(props: { w: Workspace }) {
                         fontSmoothing: 'antialiased',
                       }}
                     >
-                      Studio
+                      {t('studio.title')}
                     </Text>
                     <If when={s.focused()}>
                       {(f) => (
@@ -513,7 +563,13 @@ export function StudioView(props: { w: Workspace }) {
                           <Action
                             size="xs"
                             id={'layout-' + n()}
-                            text={({ 1: 'Single', 2: 'Split', 4: 'Grid' } as const)[n()]}
+                            text={
+                              n() === 1
+                                ? t('studio.layout.1')
+                                : n() === 2
+                                  ? t('studio.layout.2')
+                                  : t('studio.layout.4')
+                            }
                             active={s.layout() === n()}
                             on={() => s.arrange(n())}
                           />
@@ -523,7 +579,7 @@ export function StudioView(props: { w: Workspace }) {
                   </If>
                   <Action
                     size="xs"
-                    text="Inspector"
+                    text={t('studio.inspector')}
                     id="toggle-inspector"
                     icon="panelRight"
                     active={inspector()}
@@ -567,10 +623,10 @@ export function StudioView(props: { w: Workspace }) {
                           fontSmoothing: 'antialiased',
                         }}
                       >
-                        {s.launching() ? 'Starting session…' : 'Open a workspace'}
+                        {s.launching() ? t('studio.startingSession') : t('studio.openWorkspace')}
                       </Text>
                       <Text style={{ fontSize: 13, color: colors().secondary }}>
-                        Start an agent or terminal, or dispatch a reply from Bot.
+                        {t('studio.emptyHint')}
                       </Text>
                     </View>
                   }

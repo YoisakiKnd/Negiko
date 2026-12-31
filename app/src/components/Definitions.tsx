@@ -1,5 +1,6 @@
 import { View, Text, signal } from 'nsh';
 import { Field, Action, Flag, Segments, card, row, wrap, label } from './kit';
+import { t } from '../i18n';
 import type {
   AgentDefinition,
   AgentDriver,
@@ -182,20 +183,22 @@ export function Definitions(props: { w: Workspace }) {
             />
           )}
         </Each>
-        <Action icon="refresh" text="Load config" on={load} />
+        <Action icon="refresh" id="Load config" text={t('defs.loadConfig')} on={load} />
       </View>
       <Segments
         items={['Agents', 'Recipes', 'MCP Servers']}
+        labels={{
+          Agents: t('defs.tab.agents'),
+          Recipes: t('defs.tab.recipes'),
+          'MCP Servers': t('defs.tab.mcp'),
+        }}
         value={kind()}
         set={(v) => {
           kind.set(v as 'Agents' | 'Recipes' | 'MCP Servers');
           reset();
         }}
       />
-      <If
-        when={state()}
-        else={<Text style={label}>Choose an online machine to load its configuration.</Text>}
-      >
+      <If when={state()} else={<Text style={label}>{t('defs.chooseOnline')}</Text>}>
         <If when={!isMcp()}>
           <Each
             of={
@@ -212,11 +215,17 @@ export function Definitions(props: { w: Workspace }) {
                     d().id +
                     ('driver' in d() && (d() as AgentDefinition).driver === 'pi_rpc' ? ' (Pi RPC)' : '')}
                 </Text>
-                <Action icon="edit" text={'Edit ' + d().id} on={() => editAgentOrRecipe(d())} />
+                <Action
+                  icon="edit"
+                  id={'Edit ' + d().id}
+                  text={t('defs.editItem', { id: d().id })}
+                  on={() => editAgentOrRecipe(d())}
+                />
                 <Action
                   icon="trash"
                   danger
-                  text={'Remove ' + d().id}
+                  id={'Remove ' + d().id}
+                  text={t('defs.removeItem', { id: d().id })}
                   on={() =>
                     request(
                       isAgent()
@@ -241,27 +250,39 @@ export function Definitions(props: { w: Workspace }) {
                       m().id +
                       ' (' +
                       m().transport.type +
-                      (m().enabled ? '' : ', disabled') +
+                      (m().enabled ? '' : ', ' + t('defs.disabledTag')) +
                       ')'}
                   </Text>
                   <Action
                     icon="refresh"
-                    text={'Probe Tools ' + m().id}
+                    id={'Probe Tools ' + m().id}
+                    text={t('defs.probeTools', { id: m().id })}
                     on={() => void probeMcp(m().id)}
                   />
-                  <Action icon="edit" text={'Edit ' + m().id} on={() => editMcp(m())} />
+                  <Action
+                    icon="edit"
+                    id={'Edit ' + m().id}
+                    text={t('defs.editItem', { id: m().id })}
+                    on={() => editMcp(m())}
+                  />
                   <Action
                     icon="trash"
                     danger
-                    text={'Remove ' + m().id}
+                    id={'Remove ' + m().id}
+                    text={t('defs.removeItem', { id: m().id })}
                     on={() => request({ op: 'local.mcp_remove', server_id: m().id })}
                   />
                 </View>
                 <If when={probed()[m().id]}>
                   {(tools) => (
                     <Text style={{ ...label, paddingLeft: 8 }}>
-                      {'Tools: ' +
-                        (tools().length ? tools().map((t) => t.name).join(', ') : '(none)')}
+                      {t('defs.toolsList', {
+                        tools: tools().length
+                          ? tools()
+                              .map((x) => x.name)
+                              .join(', ')
+                          : t('defs.toolsNone'),
+                      })}
                     </Text>
                   )}
                 </If>
@@ -272,37 +293,59 @@ export function Definitions(props: { w: Workspace }) {
 
         <View style={card}>
           <Text style={label}>
-            {(editing() ? 'EDIT ' : 'ADD ') +
-              (isAgent() ? 'CLI AGENT' : isRecipe() ? 'RECIPE' : 'MCP SERVER')}
+            {editing()
+              ? isAgent()
+                ? t('defs.editAgent')
+                : isRecipe()
+                  ? t('defs.editRecipe')
+                  : t('defs.editMcp')
+              : isAgent()
+                ? t('defs.addAgent')
+                : isRecipe()
+                  ? t('defs.addRecipe')
+                  : t('defs.addMcp')}
           </Text>
           <If when={!editing()} else={<Text style={label}>{id()}</Text>}>
-            <Field id="config-id" title="ID" value={id} />
+            <Field id="config-id" title={t('defs.id')} value={id} />
           </If>
-          <Field id="config-label" title="Label" value={name} />
+          <Field id="config-label" title={t('defs.label')} value={name} />
 
           <If when={isAgent()}>
-            <Text style={label}>DRIVER</Text>
+            <Text style={label}>{t('defs.driver')}</Text>
             <Segments
               items={['ACP', 'Pi RPC']}
+              labels={{
+                ACP: t('defs.driver.acp'),
+                'Pi RPC': t('defs.driver.pi_rpc'),
+              }}
               value={driver() === 'pi_rpc' ? 'Pi RPC' : 'ACP'}
               set={(v) => driver.set(v === 'Pi RPC' ? 'pi_rpc' : 'acp')}
             />
           </If>
 
           <If when={isMcp()}>
-            <Flag text="Enabled" checked={mcpEnabled()} set={(v) => mcpEnabled.set(v)} />
+            <Flag
+              id="Enabled"
+              text={t('defs.mcpEnabled')}
+              checked={mcpEnabled()}
+              set={(v) => mcpEnabled.set(v)}
+            />
             <Segments
               items={['Stdio', 'HTTP']}
+              labels={{
+                Stdio: t('defs.transport.stdio'),
+                HTTP: t('defs.transport.http'),
+              }}
               value={mcpTransport() === 'http' ? 'HTTP' : 'Stdio'}
               set={(v) => mcpTransport.set(v === 'HTTP' ? 'http' : 'stdio')}
             />
           </If>
 
           <If when={!isMcp() || mcpTransport() === 'stdio'}>
-            <Field id="config-command" title="Command" value={command} />
+            <Field id="config-command" title={t('defs.command')} value={command} />
             <Field
               id="config-args"
-              title="Arguments · JSON array"
+              title={t('defs.args')}
               value={args}
               placeholder={driver() === 'pi_rpc' ? '["--mode","rpc"]' : '["--acp"]'}
             />
@@ -311,26 +354,31 @@ export function Definitions(props: { w: Workspace }) {
           <If when={isAgent() || (isMcp() && mcpTransport() === 'stdio')}>
             <Field
               id="config-env"
-              title="Environment · JSON key-values"
+              title={t('defs.env')}
               value={env}
               placeholder='{"MODE":"dev"}'
             />
           </If>
 
           <If when={isRecipe()}>
-            <Flag text="Run in PTY" checked={pty()} set={(v) => pty.set(v)} />
+            <Flag
+              id="Run in PTY"
+              text={t('defs.runInPty')}
+              checked={pty()}
+              set={(v) => pty.set(v)}
+            />
           </If>
 
           <If when={isMcp() && mcpTransport() === 'http'}>
             <Field
               id="mcp-url"
-              title="MCP HTTP Endpoint URL"
+              title={t('defs.mcpUrl')}
               value={mcpUrl}
               placeholder="https://mcp.example.org/mcp"
             />
             <Field
               id="mcp-headers"
-              title="Headers · JSON key-values"
+              title={t('defs.mcpHeaders')}
               value={mcpHeaders}
               placeholder='{"Authorization":"Bearer ..."}'
             />
@@ -339,11 +387,18 @@ export function Definitions(props: { w: Workspace }) {
           <View style={row}>
             <Action
               primary
-              text={isAgent() ? 'Save agent' : isRecipe() ? 'Save recipe' : 'Save MCP server'}
+              id={isAgent() ? 'Save agent' : isRecipe() ? 'Save recipe' : 'Save MCP server'}
+              text={
+                isAgent()
+                  ? t('defs.saveAgent')
+                  : isRecipe()
+                    ? t('defs.saveRecipe')
+                    : t('defs.saveMcp')
+              }
               on={save}
             />
             <If when={editing()}>
-              <Action text="Cancel edit" on={reset} />
+              <Action id="Cancel edit" text={t('providers.cancelEdit')} on={reset} />
             </If>
           </View>
         </View>

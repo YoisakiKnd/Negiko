@@ -1,6 +1,7 @@
 import { signal, Text, View, effect, Clipboard, Image } from 'nsh';
 import { source } from './Composer';
 import { colors } from '../theme';
+import { t } from '../i18n';
 import type { Tool } from '../workspace';
 import { DiffView, TextView } from 'nsh/base';
 import type { Message } from '../types';
@@ -159,7 +160,7 @@ export function StreamMessage(p: {
                   fontSmoothing: 'antialiased',
                 }}
               >
-                {p.draft?.model || p.message?.model_tag || 'Assistant'}
+                {p.draft?.model || p.message?.model_tag || t('msg.assistant')}
               </Text>
             </View>
             <If when={reason()}>
@@ -175,11 +176,11 @@ export function StreamMessage(p: {
                   <Action
                     size="xs"
                     id="reasoning"
-                    text={(open() ? '▾ ' : '▸ ') + (thinking() ? 'Thinking' : 'Reasoning')}
+                    text={(open() ? '▾ ' : '▸ ') + (thinking() ? t('msg.thinking') : t('msg.reasoning'))}
                     on={() => expanded.set(!open())}
                   />
                   <Text style={{ fontSize: 11, color: colors().muted, fontVariant: ['tabular-nums'] }}>
-                    {elapsed() === null ? '' : (elapsed()! / 1000).toFixed(1) + ' s'}
+                    {elapsed() === null ? '' : t('msg.seconds', { sec: (elapsed()! / 1000).toFixed(1) })}
                   </Text>
                 </View>
                 <If when={open()}>
@@ -205,14 +206,14 @@ export function StreamMessage(p: {
               when={answer()}
               else={
                 <If when={p.draft && !p.completed && !reason()}>
-                  <Text style={{ fontSize: 13, color: colors().muted }}>Waiting for a reply…</Text>
+                  <Text style={{ fontSize: 13, color: colors().muted }}>{t('msg.waiting')}</Text>
                 </If>
               }
             >
               <TextView
                 selectable
                 markdown={answer()}
-                codeBlockActions={[{ id: 'copy', label: 'Copy code' }]}
+                codeBlockActions={[{ id: 'copy', label: t('msg.copyCode') }]}
               />
             </If>
           </View>
@@ -279,22 +280,35 @@ export function StreamMessage(p: {
           </If>
           <Action
             size="xs"
-            text="Copy"
+            id="Copy"
+            text={t('common.copy')}
             icon="copy"
             compact
             on={() => void Clipboard.writeText(answer())}
           />
           <If when={p.edit}>
-            <Action size="xs" icon="edit" text="Edit & Resend" on={() => p.edit?.()} />
+            <Action
+              size="xs"
+              icon="edit"
+              id="Edit & Resend"
+              text={t('msg.editResend')}
+              on={() => p.edit?.()}
+            />
           </If>
           <If when={p.regenerate}>
-            <Action size="xs" icon="refresh" text="Regenerate" on={() => p.regenerate?.()} />
+            <Action
+              size="xs"
+              icon="refresh"
+              id="Regenerate"
+              text={t('msg.regenerate')}
+              on={() => p.regenerate?.()}
+            />
           </If>
           <If when={p.dispatch}>
             <Action
               size="xs"
               id={'dispatch-' + p.message?.id}
-              text="Send to Studio"
+              text={t('msg.sendToStudio')}
               icon="studio"
               on={() => p.dispatch?.()}
             />
@@ -308,16 +322,14 @@ export function StreamMessage(p: {
                 marginLeft: 4,
               }}
             >
-              {(detail()?.usage
-                ? detail()!.usage!.input_tokens +
-                  ' input / ' +
-                  detail()!.usage!.output_tokens +
-                  ' output / ' +
-                  detail()!.usage!.reasoning_tokens +
-                  ' reasoning tokens · '
-                : '') +
-                ((detail()?.duration ?? 0) / 1000).toFixed(1) +
-                ' s'}
+              {detail()?.usage
+                ? t('msg.usageStats', {
+                    in: detail()!.usage!.input_tokens,
+                    out: detail()!.usage!.output_tokens,
+                    think: detail()!.usage!.reasoning_tokens,
+                    sec: ((detail()?.duration ?? 0) / 1000).toFixed(1),
+                  })
+                : t('msg.durationOnly', { sec: ((detail()?.duration ?? 0) / 1000).toFixed(1) })}
             </Text>
           </If>
         </View>

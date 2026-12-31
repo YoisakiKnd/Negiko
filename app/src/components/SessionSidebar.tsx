@@ -1,12 +1,21 @@
 import { cleanup, computed, signal, Scroll, View, Text } from 'nsh';
-import { ContextMenu, Tooltip } from 'nsh/base';
+import { ContextMenu, Popover, Tooltip } from 'nsh/base';
 import { colors } from '../theme';
-import { Action, card, label, row, wrap } from './kit';
+import { appLocale, t, tPolicy } from '../i18n';
+import { Action, Segments, card, label, row } from './kit';
 import { Icon, SessionIcon } from './icons';
 import { SidebarHeader, SidebarFooter } from './Chrome';
-import { leaf, projectKey, sessionGroups, timestamp, type TreeRow } from '../sessions';
+import {
+  compactAge,
+  leaf,
+  projectGroups,
+  projectKey,
+  sessionGroups,
+  timestamp,
+  type ProjectGroup,
+  type TreeRow,
+} from '../sessions';
 import type { Pane, Studio } from '../studio';
-import { policies } from '../types';
 
 type SidebarProps = {
   s: Studio;
@@ -16,58 +25,6 @@ type SidebarProps = {
   compact: boolean;
 };
 
-function Pill(p: { title: string; active: boolean; on: () => void; id?: string; detail?: string }) {
-  return (
-    <View
-      tooltip={
-        p.detail ? (
-          <Tooltip
-            style={{
-              backgroundColor: colors().card,
-              borderWidth: 1,
-              borderColor: colors().lineStrong,
-              paddingHorizontal: 8,
-              paddingVertical: 5,
-              borderRadius: 7,
-              boxShadow: colors().shadowSm,
-            }}
-          >
-            <Text style={{ fontSize: 11.5, color: colors().ink }}>{p.detail}</Text>
-          </Tooltip>
-        ) : undefined
-      }
-      testID={p.id}
-      role="button"
-      accessibilityLabel={p.title}
-      onPress={p.on}
-      hoverStyle={{ backgroundColor: p.active ? colors().activeRow : colors().hover }}
-      style={{
-        maxWidth: '100%',
-        borderRadius: 7,
-        borderCurve: 'continuous',
-        paddingHorizontal: 9,
-        paddingVertical: 4,
-        backgroundColor: p.active ? colors().activeRow : 'transparent',
-        cursor: 'pointer',
-        transitionProperty: 'colors',
-        transitionDuration: 120,
-      }}
-    >
-      <Text
-        style={{
-          color: p.active ? colors().ink : colors().secondary,
-          fontSize: 12,
-          fontWeight: p.active ? 600 : 500,
-          numberOfLines: 1,
-          fontSmoothing: 'antialiased',
-        }}
-      >
-        {p.title}
-      </Text>
-    </View>
-  );
-}
-
 function BranchRow(props: {
   s: Studio;
   item: TreeRow;
@@ -75,11 +32,15 @@ function BranchRow(props: {
   jump: (p: Pane) => void;
   child?: (p: Pane) => void;
   toggle: (id: string) => void;
+  p2?: boolean;
 }) {
   const pane = () => props.item.pane;
   const focused = () => props.s.focused() === pane();
   const menuOpen = signal(false);
   const depthCount = () => Math.min(props.item.lines.length, 6);
+  const completedLabel = () =>
+    (props.item.expanded ? '▾ ' : '▸ ') +
+    t('sidebar.completedCount', { count: props.item.completed ?? 0 });
 
   return (
     <View style={{ ...row, alignItems: 'stretch', gap: 0 }}>
@@ -142,7 +103,7 @@ function BranchRow(props: {
             style={{
               flex: 1,
               minWidth: 0,
-              borderRadius: 8,
+              borderRadius: props.p2 ? 7 : 8,
               borderCurve: 'continuous',
               backgroundColor: focused() ? colors().activeRow : 'transparent',
             }}
@@ -184,31 +145,46 @@ function BranchRow(props: {
                   hoverStyle={{ backgroundColor: focused() ? colors().activeRow : colors().hover }}
                   style={{
                     ...row,
-                    height: 32,
+                    height: props.p2 ? 30 : 32,
                     paddingHorizontal: 8,
-                    paddingVertical: 6,
-                    gap: 7,
-                    borderRadius: 8,
+                    paddingVertical: 4,
+                    gap: 6,
+                    borderRadius: props.p2 ? 7 : 8,
                     borderCurve: 'continuous',
                     cursor: 'pointer',
                     transitionProperty: 'colors',
                     transitionDuration: 120,
                   }}
                 >
-                  <SessionIcon kind={pane().kind} name={pane().name} size={15} />
+                  <If
+                    when={props.p2}
+                    else={<SessionIcon kind={pane().kind} name={pane().name} size={15} />}
+                  >
+                    <If when={pane().pending.length > 0 || pane().running()}>
+                      <View
+                        style={{
+                          width: 5,
+                          height: 5,
+                          borderRadius: 2.5,
+                          backgroundColor: pane().pending.length ? colors().amber : colors().jade,
+                        }}
+                      />
+                    </If>
+                  </If>
                   <Text
                     style={{
                       fontSize: 13,
                       flex: 1,
                       numberOfLines: 1,
-                      fontWeight: focused() ? 600 : 500,
-                      color: focused() ? colors().ink : colors().ink,
+                      fontWeight: focused() ? 600 : props.p2 ? 400 : 500,
+                      color: colors().ink,
+                      opacity: props.p2 ? (focused() ? 1 : 0.88) : 1,
                       fontSmoothing: 'antialiased',
                     }}
                   >
                     {pane().title()}
                   </Text>
-                  <If when={pane().git()?.branch}>
+                  <If when={!props.p2 && pane().git()?.branch}>
                     {(branch) => (
                       <Text
                         style={{
@@ -228,19 +204,22 @@ function BranchRow(props: {
                   </If>
                   <Text
                     style={{
-                      fontSize: 11,
+                      fontSize: props.p2 ? 11.5 : 11,
                       fontVariant: ['tabular-nums'],
                       color: pane().running() ? colors().jade : colors().muted,
                     }}
                   >
-                    {timestamp(pane().updatedAt(), props.now, !pane().closed())}
+                    {props.p2
+                      ? compactAge(pane().updatedAt(), props.now, !pane().closed(), appLocale())
+                      : timestamp(pane().updatedAt(), props.now, !pane().closed(), appLocale())}
                   </Text>
                 </View>
               }
             >
               <Action
                 size="xs"
-                text="+ Sub-session"
+                id="+ Sub-session"
+                text={t('studio.subsession')}
                 on={() => {
                   menuOpen.set(false);
                   props.child?.(pane());
@@ -249,7 +228,8 @@ function BranchRow(props: {
               <If when={pane().closed()}>
                 <Action
                   size="xs"
-                  text={pane().externalSessionId() ? 'Resume' : 'Reopen'}
+                  id={pane().externalSessionId() ? 'Resume' : 'Reopen'}
+                  text={pane().externalSessionId() ? t('studio.resume') : t('studio.reopen')}
                   on={() => {
                     menuOpen.set(false);
                     props.s.reopen(pane());
@@ -259,7 +239,8 @@ function BranchRow(props: {
               <Action
                 size="xs"
                 danger
-                text={pane().closed() ? 'Remove' : 'Close'}
+                id={pane().closed() ? 'Remove' : 'Close'}
+                text={pane().closed() ? t('common.remove') : t('common.close')}
                 on={() => {
                   menuOpen.set(false);
                   props.s.end(pane());
@@ -284,7 +265,8 @@ function BranchRow(props: {
                     {(once) => (
                       <Action
                         size="xs"
-                        text="Quick approve"
+                        id="Quick approve"
+                        text={t('sidebar.quickApprove')}
                         active
                         disabled={q().sending}
                         on={() => {
@@ -306,9 +288,7 @@ function BranchRow(props: {
         <View style={{ flex: 1, alignItems: 'flex-start', paddingVertical: 1 }}>
           <View
             role="button"
-            accessibilityLabel={
-              (props.item.expanded ? '▾ ' : '▸ ') + props.item.completed + ' 个已完成'
-            }
+            accessibilityLabel={completedLabel()}
             onPress={() => props.toggle(pane().id)}
             hoverStyle={{ backgroundColor: colors().hover }}
             style={{
@@ -319,9 +299,212 @@ function BranchRow(props: {
             }}
           >
             <Text style={{ fontSize: 11, color: colors().muted, fontWeight: 500 }}>
-              {(props.item.expanded ? '▾ ' : '▸ ') + props.item.completed + ' 个已完成'}
+              {completedLabel()}
             </Text>
           </View>
+        </View>
+      </If>
+    </View>
+  );
+}
+
+function ProjectFolderSection(props: {
+  s: Studio;
+  group: ProjectGroup;
+  collapsed: boolean;
+  onToggleCollapse: () => void;
+  now: number;
+  open: (kind: 'pin' | 'acp' | 'pty') => void;
+  jump: (p: Pane) => void;
+  child?: (p: Pane) => void;
+  toggleSub: (id: string) => void;
+}) {
+  const { s } = props;
+  const project = () => props.group.project;
+  const menuOpen = signal(false);
+  const isSelected = () => !!s.filter() && projectKey(s.filter()!) === props.group.key;
+  const folderName = () => leaf(project().path);
+
+  return (
+    <View style={{ gap: 1, marginBottom: 4 }}>
+      <ContextMenu
+        open={menuOpen()}
+        onOpenChange={(e) => menuOpen.set(e.open)}
+        popupStyle={{
+          ...card,
+          padding: 5,
+          gap: 2,
+          width: 176,
+          borderColor: colors().lineStrong,
+          boxShadow: colors().shadowMd,
+        }}
+        trigger={
+          <View
+            hoverStyle={{ backgroundColor: colors().hover }}
+            style={{
+              ...row,
+              height: 30,
+              paddingHorizontal: 6,
+              gap: 4,
+              borderRadius: 7,
+              borderCurve: 'continuous',
+              backgroundColor: isSelected() ? colors().subtle : 'transparent',
+              transitionProperty: 'colors',
+              transitionDuration: 120,
+            }}
+          >
+            <View
+              role="button"
+              testID={'toggle-project-' + project().node + '-' + project().path}
+              accessibilityLabel={folderName()}
+              onPress={props.onToggleCollapse}
+              style={{
+                width: 14,
+                height: 20,
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+              }}
+            >
+              <Icon
+                name={props.collapsed ? 'chevronRight' : 'chevronDown'}
+                size={11}
+                color={colors().muted}
+              />
+            </View>
+            <View
+              role="button"
+              testID={'project-' + project().node + '-' + project().path}
+              accessibilityLabel={folderName()}
+              tooltip={
+                <Tooltip
+                  style={{
+                    backgroundColor: colors().card,
+                    borderWidth: 1,
+                    borderColor: colors().lineStrong,
+                    paddingHorizontal: 8,
+                    paddingVertical: 5,
+                    borderRadius: 7,
+                    boxShadow: colors().shadowSm,
+                  }}
+                >
+                  <Text style={{ fontSize: 11.5, color: colors().ink }}>
+                    {s.machine(project().node) + ' · ' + project().path}
+                  </Text>
+                </Tooltip>
+              }
+              onPress={() => {
+                if (isSelected()) {
+                  props.onToggleCollapse();
+                } else {
+                  s.select(project());
+                  if (props.collapsed) props.onToggleCollapse();
+                }
+              }}
+              style={{
+                ...row,
+                flex: 1,
+                minWidth: 0,
+                height: 28,
+                gap: 6,
+                cursor: 'pointer',
+              }}
+            >
+              <Icon
+                name={props.collapsed ? 'folder' : 'folderOpen'}
+                size={14}
+                color={isSelected() ? colors().jade : colors().secondary}
+              />
+              <Text
+                style={{
+                  fontSize: 13,
+                  fontWeight: 500,
+                  color: isSelected() ? colors().ink : colors().secondary,
+                  numberOfLines: 1,
+                  flex: 1,
+                  fontSmoothing: 'antialiased',
+                }}
+              >
+                {folderName()}
+              </Text>
+            </View>
+            <Action
+              size="xs"
+              compact
+              icon="plus"
+              id={'launch-in-' + project().node + '-' + project().path}
+              text={t('sidebar.launchInProject', { name: folderName() })}
+              on={() => {
+                s.select(project());
+                props.open('acp');
+              }}
+            />
+            <If when={props.group.pinned}>
+              <Action
+                size="xs"
+                compact
+                icon="close"
+                id={
+                  isSelected()
+                    ? 'Unpin workspace'
+                    : 'unpin-' + project().node + '-' + project().path
+                }
+                text={t('sidebar.unpinWorkspace')}
+                on={() => s.unpin(project())}
+              />
+            </If>
+          </View>
+        }
+      >
+        <Action
+          size="xs"
+          icon="bot"
+          text={t('sidebar.addAcp')}
+          on={() => {
+            menuOpen.set(false);
+            s.select(project());
+            props.open('acp');
+          }}
+        />
+        <Action
+          size="xs"
+          icon="terminal"
+          text={t('sidebar.addPty')}
+          on={() => {
+            menuOpen.set(false);
+            s.select(project());
+            props.open('pty');
+          }}
+        />
+        <If when={props.group.pinned}>
+          <Action
+            size="xs"
+            danger
+            icon="close"
+            text={t('sidebar.unpinWorkspace')}
+            on={() => {
+              menuOpen.set(false);
+              s.unpin(project());
+            }}
+          />
+        </If>
+      </ContextMenu>
+
+      <If when={!props.collapsed && props.group.rows.length > 0}>
+        <View style={{ paddingLeft: 20, gap: 1 }}>
+          <Each of={props.group.rows} key={(item) => item.pane.id + (item.completed ? ':done' : '')}>
+            {(item) => (
+              <BranchRow
+                s={s}
+                item={item()}
+                now={props.now}
+                jump={props.jump}
+                child={props.child}
+                toggle={props.toggleSub}
+                p2
+              />
+            )}
+          </Each>
         </View>
       </If>
     </View>
@@ -331,28 +514,48 @@ function BranchRow(props: {
 export function SessionSidebar(props: SidebarProps) {
   const { s, open, hide } = props;
   const expanded = signal(new Set<string>()),
-    all = signal(false),
+    collapsedProjects = signal(new Set<string>()),
+    groupMode = signal<'project' | 'time'>('project'),
+    activeOnly = signal(false),
+    optionsOpen = signal(false),
     now = signal(Date.now()),
     machines = signal(false);
   const timer = setInterval(() => now.set(Date.now()), 30000);
   cleanup(() => clearInterval(timer));
-  const projects = computed(() => s.projects);
-  const groups = computed(() => sessionGroups(s.panes(), s.filter(), expanded(), now()));
-  const toggle = (id: string) =>
+
+  const rootProjects = computed(() =>
+    s.w.nodes.flatMap((n) => n.allowed_roots.map((path) => ({ node: n.node_id, path }))),
+  );
+  const pGroups = computed(() =>
+    projectGroups(s.panes(), rootProjects(), s.pins(), expanded(), activeOnly()),
+  );
+  const tGroups = computed(() =>
+    sessionGroups(s.panes(), s.filter(), expanded(), now(), appLocale(), activeOnly()),
+  );
+
+  const toggleSub = (id: string) =>
     expanded.update((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
     });
+
+  const toggleCollapse = (key: string) =>
+    collapsedProjects.update((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+
   const jump = (p: Pane) => {
     s.focus(p);
     hide();
   };
   const node = () => s.w.nodes.find((n) => n.node_id === s.selectedNode()) ?? s.w.nodes[0];
   const summary = () =>
-    s.w.nodes.length +
-    ' 在线' +
+    t('nav.machinesOnline', { count: s.w.nodes.length }) +
     (node() && s.latency()[node()!.node_id] != null ? ' · ' + s.latency()[node()!.node_id] + 'ms' : '');
 
   return (
@@ -371,7 +574,7 @@ export function SessionSidebar(props: SidebarProps) {
               size="sm"
               variant="subtle"
               icon="bot"
-              text="+ CLI"
+              text={t('sidebar.addAcp')}
               id="+ ACP Agent"
               on={() => open('acp')}
             />
@@ -381,101 +584,196 @@ export function SessionSidebar(props: SidebarProps) {
               size="sm"
               variant="subtle"
               icon="terminal"
-              text="+ 终端"
+              text={t('sidebar.addPty')}
               id="+ Terminal"
               on={() => open('pty')}
             />
           </View>
         </View>
 
-        <View style={{ ...row, paddingHorizontal: 2, gap: 4 }}>
+        <View style={{ ...row, paddingHorizontal: 4, gap: 4 }}>
           <Text
             style={{
               color: colors().muted,
               fontWeight: 600,
-              fontSize: 11,
+              fontSize: 12,
               flex: 1,
-              letterSpacing: 0.4,
+              fontSmoothing: 'antialiased',
             }}
           >
-            工作区
+            {t('sidebar.projects')}
           </Text>
           <If when={props.compact}>
-            <Action size="xs" text="Back to panes" on={hide} />
+            <Action size="xs" id="Back to panes" text={t('sidebar.backToPanes')} on={hide} />
           </If>
-          <If when={s.filter() && s.pins().some((pin) => projectKey(pin) === projectKey(s.filter()!))}>
-            <Action
-              size="xs"
-              compact
-              icon="close"
-              text="Unpin workspace"
-              on={() => s.unpin(s.filter()!)}
-            />
-          </If>
-          <Action size="xs" compact icon="plus" text="Pin workspace" on={() => open('pin')} />
+          <Popover
+            open={optionsOpen()}
+            onOpenChange={(e) => optionsOpen.set(e.open)}
+            placement="bottom"
+            popupStyle={{
+              ...card,
+              width: 230,
+              padding: 10,
+              gap: 10,
+              borderColor: colors().lineStrong,
+              boxShadow: colors().shadowMd,
+            }}
+            trigger={
+              <View
+                role="button"
+                testID="studio-view-options"
+                accessibilityLabel={t('sidebar.viewOptions')}
+                hoverStyle={{ backgroundColor: colors().hover }}
+                style={{
+                  paddingHorizontal: 5,
+                  paddingVertical: 4,
+                  borderRadius: 6,
+                  backgroundColor:
+                    optionsOpen() || groupMode() === 'time' || activeOnly()
+                      ? colors().activeRow
+                      : 'transparent',
+                  cursor: 'pointer',
+                }}
+              >
+                <Icon name="sliders" size={13} color={colors().secondary} />
+              </View>
+            }
+          >
+            <View style={{ gap: 8 }}>
+              <View style={{ gap: 4 }}>
+                <Text style={label}>{t('sidebar.groupBy')}</Text>
+                <Segments
+                  size="xs"
+                  items={['project', 'time']}
+                  labels={{
+                    project: t('sidebar.groupProject'),
+                    time: t('sidebar.groupTime'),
+                  }}
+                  value={groupMode()}
+                  set={(v) => {
+                    groupMode.set(v as 'project' | 'time');
+                    optionsOpen.set(false);
+                  }}
+                />
+              </View>
+              <View style={{ gap: 4 }}>
+                <Text style={label}>{t('sidebar.statusFilter')}</Text>
+                <Segments
+                  size="xs"
+                  items={['all', 'active']}
+                  labels={{
+                    all: t('sidebar.filterAll'),
+                    active: t('sidebar.filterActive'),
+                  }}
+                  value={activeOnly() ? 'active' : 'all'}
+                  set={(v) => {
+                    activeOnly.set(v === 'active');
+                    optionsOpen.set(false);
+                  }}
+                />
+              </View>
+            </View>
+          </Popover>
+          <Action
+            size="xs"
+            compact
+            icon="plus"
+            id="Pin workspace"
+            text={t('sidebar.pinWorkspace')}
+            on={() => open('pin')}
+          />
         </View>
 
-        <Scroll style={{ maxHeight: '24%', flexShrink: 0 }}>
-          <View style={{ ...wrap, gap: 3 }}>
-            <Pill title="全部" active={!s.filter()} on={() => s.select(null)} />
-            <Each of={all() ? projects() : projects().slice(0, 8)} key={projectKey}>
-              {(p) => (
-                <Pill
-                  id={'project-' + p().node + '-' + p().path}
-                  detail={s.machine(p().node) + ' · ' + p().path}
-                  title={leaf(p().path)}
-                  active={!!s.filter() && projectKey(s.filter()!) === projectKey(p())}
-                  on={() => s.select(p())}
-                />
-              )}
-            </Each>
-            <If when={projects().length > 8}>
-              <Pill
-                title={all() ? '收起 ▴' : '+' + (projects().length - 8) + ' ▾'}
-                active={false}
-                on={() => all.set(!all())}
+        <If when={groupMode() === 'time' ? s.filter() : null}>
+          {(filtered) => (
+            <View style={{ ...row, paddingHorizontal: 4, gap: 4 }}>
+              <Action
+                size="xs"
+                variant="subtle"
+                icon="close"
+                id="clear-project-filter"
+                text={leaf(filtered().path)}
+                on={() => s.select(null)}
               />
-            </If>
-          </View>
-        </Scroll>
+            </View>
+          )}
+        </If>
 
         <Scroll style={{ flex: 1, minHeight: 0 }} contentStyle={{ paddingBottom: 10 }}>
-          <If when={!groups().length}>
-            <View style={{ alignItems: 'center', paddingVertical: 24, gap: 6 }}>
-              <Icon name="studio" size={18} color={colors().muted} />
-              <Text style={{ fontSize: 12, color: colors().muted }}>No sessions here</Text>
-            </View>
-          </If>
-          <Each of={groups()} key={(g) => g.label}>
-            {(group) => (
-              <View style={{ gap: 2 }}>
-                <Text
-                  style={{
-                    fontSize: 11,
-                    fontWeight: 600,
-                    color: colors().muted,
-                    paddingHorizontal: 8,
-                    paddingTop: 12,
-                    paddingBottom: 4,
-                  }}
-                >
-                  {group().label}
-                </Text>
-                <Each of={group().rows} key={(item) => item.pane.id + (item.completed ? ':done' : '')}>
-                  {(item) => (
-                    <BranchRow
-                      s={s}
-                      item={item()}
-                      now={now()}
-                      jump={jump}
-                      child={props.child}
-                      toggle={toggle}
-                    />
+          <If
+            when={groupMode() === 'project'}
+            else={
+              <View>
+                <If when={!tGroups().length}>
+                  <View style={{ alignItems: 'center', paddingVertical: 24, gap: 6 }}>
+                    <Icon name="studio" size={18} color={colors().muted} />
+                    <Text style={{ fontSize: 12, color: colors().muted }}>
+                      {t('sidebar.noSessions')}
+                    </Text>
+                  </View>
+                </If>
+                <Each of={tGroups()} key={(g) => g.label}>
+                  {(group) => (
+                    <View style={{ gap: 2 }}>
+                      <Text
+                        style={{
+                          fontSize: 11,
+                          fontWeight: 600,
+                          color: colors().muted,
+                          paddingHorizontal: 8,
+                          paddingTop: 12,
+                          paddingBottom: 4,
+                        }}
+                      >
+                        {group().label}
+                      </Text>
+                      <Each
+                        of={group().rows}
+                        key={(item) => item.pane.id + (item.completed ? ':done' : '')}
+                      >
+                        {(item) => (
+                          <BranchRow
+                            s={s}
+                            item={item()}
+                            now={now()}
+                            jump={jump}
+                            child={props.child}
+                            toggle={toggleSub}
+                          />
+                        )}
+                      </Each>
+                    </View>
                   )}
                 </Each>
               </View>
-            )}
-          </Each>
+            }
+          >
+            <View>
+              <If when={!pGroups().length}>
+                <View style={{ alignItems: 'center', paddingVertical: 24, gap: 6 }}>
+                  <Icon name="studio" size={18} color={colors().muted} />
+                  <Text style={{ fontSize: 12, color: colors().muted }}>
+                    {t('sidebar.noSessions')}
+                  </Text>
+                </View>
+              </If>
+              <Each of={pGroups()} key={(g) => g.key}>
+                {(group) => (
+                  <ProjectFolderSection
+                    s={s}
+                    group={group()}
+                    collapsed={collapsedProjects().has(group().key)}
+                    onToggleCollapse={() => toggleCollapse(group().key)}
+                    now={now()}
+                    open={open}
+                    jump={jump}
+                    child={props.child}
+                    toggleSub={toggleSub}
+                  />
+                )}
+              </Each>
+            </View>
+          </If>
         </Scroll>
 
         <If when={machines()}>
@@ -494,7 +792,9 @@ export function SessionSidebar(props: SidebarProps) {
                   <Action
                     size="xs"
                     text={
-                      n().display_name + ' · ' + (n().online ? policies[n().security_mode] : 'Offline')
+                      n().display_name +
+                      ' · ' +
+                      (n().online ? tPolicy(n().security_mode) : t('common.offline'))
                     }
                     active={node()?.node_id === n().node_id}
                     disabled={!n().online}

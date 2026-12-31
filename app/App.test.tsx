@@ -56,7 +56,7 @@ async function signedIn(
     width,
     height: 1000,
     platform,
-    storage,
+    storage: { 'negiko.locale': 'en', ...storage },
     network: {
       ['POST ' + base + 'auth/login']: { body: { user, token: 'session' } },
       [base + 'bots']: {
@@ -155,6 +155,7 @@ async function signedIn(
 test('Production App mounts, connects the embedded Node and runs a local PTY', async () => {
   const app = await open('./App.tsx', {
     network: 'live',
+    storage: { 'negiko.locale': 'en' },
     host: { params: { temporaryNode: true } },
     width: 1120,
     height: 900,
@@ -185,7 +186,12 @@ test('Production App mounts, connects the embedded Node and runs a local PTY', a
 });
 
 test('Bot landing and Studio navigation', async () => {
-  const app = await open('./tests/Scenario.tsx', { width: 1100, height: 820 });
+  const app = await open('./tests/Scenario.tsx', {
+    width: 1100,
+    height: 820,
+    storage: { 'negiko.locale': 'en' },
+  });
+  await app.waitFor('What shall we build?');
   expect(app.texts()).toContain('What shall we build?');
   await app.press('Studio');
   expect(app.texts()).toContain('Open a workspace');
@@ -368,7 +374,7 @@ test('Focused workspace Git, editor, files and recipe', async () => {
 test('Private Hub session restore validates the token, logout and 401 forget it', async () => {
   const origin = 'http://192.168.1.20:8787',
     prefix = origin + '/api/v1/';
-  const storage = { 'negiko.hub': origin, 'negiko.session': 'session' };
+  const storage = { 'negiko.locale': 'en', 'negiko.hub': origin, 'negiko.session': 'session' };
   const app = await open('./tests/Scenario.tsx', {
     storage,
     width: 1100,
@@ -393,7 +399,11 @@ test('Private Hub session restore validates the token, logout and 401 forget it'
   await invalid.waitUntil(() => !invalid.storage()['negiko.session']);
 });
 test('Public cleartext Hub is rejected before login', async () => {
-  const app = await open('./tests/Scenario.tsx', { width: 1100, height: 820 });
+  const app = await open('./tests/Scenario.tsx', {
+    width: 1100,
+    height: 820,
+    storage: { 'negiko.locale': 'en' },
+  });
   await app.press('Settings');
   await app.clear('hub-url');
   await app.type('hub-url', 'http://100.128.0.1:8787');
@@ -433,6 +443,7 @@ test('Production App seeds a sandboxed Bot and switches Obsidian, Light and Syst
   const app = await open('./App.tsx', {
     width: 1120,
     height: 900,
+    storage: { 'negiko.locale': 'en' },
     network: 'live',
     host: { params: { temporaryNode: true } },
   });
@@ -634,6 +645,7 @@ test('Production App provisions distinct local Bot folders and keeps secrets out
     width: 1180,
     height: 940,
     platform: 'macos',
+    storage: { 'negiko.locale': 'en' },
     network: 'live',
     host: { params: { temporaryNode: true } },
   });
@@ -677,8 +689,8 @@ const historyOf = (app: Awaited<ReturnType<typeof signedIn>>) =>
 
 test('Studio v2 pins nested projects, creates subfolders, filters and prefills new launches', async () => {
   const app = await terminal();
-  await app.waitFor('工作区');
-  await app.waitFor('全部');
+  await app.waitFor('Projects');
+  await app.waitFor('work');
   await app.waitFor('Tab 1');
   await app.press('Pin workspace');
   await app.press('Browse subfolders');
@@ -691,7 +703,9 @@ test('Studio v2 pins nested projects, creates subfolders, filters and prefills n
   await app.waitFor('Selected: /work/projects/app-a');
   await app.press('Pin project');
   await app.waitUntil(() => historyOf(app).pins[0]?.path === '/work/projects/app-a');
-  expect(app.texts()).not.toContain('Tab 1');
+  // In P2 Project-Folder Tree mode, both pinned project and other project sessions stay visible!
+  await app.waitFor('app-a');
+  expect(app.texts()).toContain('Tab 1');
   await app.press('+ Terminal');
   await app.waitFor('Selected: /work/projects/app-a');
   await app.press('Browse subfolders');
@@ -701,12 +715,13 @@ test('Studio v2 pins nested projects, creates subfolders, filters and prefills n
   await app.press('Open terminal');
   await app.waitFor('Tab 2');
   expect(historyOf(app).sessions.some((s) => s.cwd === '/work/projects/app-a/child')).toBe(true);
-  await app.press('全部');
-  await app.waitFor('Tab 1');
-  await app.press('project-n1-/work/projects/app-a');
-  expect(app.texts()).not.toContain('Tab 1');
-  expect(app.texts()).toContain('Tab 2');
-  await app.press('+ ACP Agent');
+  // Collapsing app-a hides Tab 2 while keeping Tab 1 visible under work
+  await app.press('toggle-project-n1-/work/projects/app-a');
+  await app.waitUntil(() => !app.texts().includes('Tab 2'));
+  expect(app.texts()).toContain('Tab 1');
+  await app.press('toggle-project-n1-/work/projects/app-a');
+  await app.waitFor('Tab 2');
+  await app.press('launch-in-n1-/work/projects/app-a');
   await app.waitFor('Selected: /work/projects/app-a');
 });
 test('Studio v2 DispatchSheet targets a nested Bot subproject and uses the handoff title', async () => {
@@ -751,21 +766,25 @@ test('Studio v2 restores scoped calendar groups, overflow and historical session
   await app.press('Close');
   await app.press('Studio');
   await app.waitFor('Old tab 11');
+  // P2 default shows project folders and compact relative ages (1d, 4d, 11d)
+  expect(app.texts()).toContain('Projects');
+  expect(app.texts()).toContain('project-8');
+  expect(app.texts()).toContain('11d');
+  expect(app.texts()).not.toContain('Other user');
+  // Switch to By time via studio-view-options popover to verify calendar groups
+  await app.press('studio-view-options');
+  await app.press('By time');
+  await app.waitFor('Today');
   const shown = app.texts();
-  for (const title of ['今天', '昨天', '过去 7 天', '更早']) expect(shown).toContain(title);
-  expect(shown).not.toContain('Other user');
-  expect(shown).not.toContain('进行中');
-  expect(shown).not.toContain('project-8');
-  await app.press('+2 ▾');
-  await app.waitFor('project-8');
-  await app.press('收起 ▴');
+  for (const title of ['Today', 'Yesterday', 'Last 7 days', 'Older']) expect(shown).toContain(title);
+  expect(shown).not.toContain('Active');
   await app.press('Old tab 1');
   await app.waitFor('History');
   expect(app.texts()).not.toContain('Transcript');
   await app.press('Reopen');
   await app.waitFor('terminal-grid');
-  await app.waitFor('进行中');
-  expect(app.texts().indexOf('进行中') < app.texts().indexOf('今天')).toBe(true);
+  await app.waitFor('Active');
+  expect(app.texts().indexOf('Active') < app.texts().indexOf('Today')).toBe(true);
   await app.press('Close PTY');
   await app.waitFor('Exit 0');
   await app.press('Remove');
@@ -773,7 +792,7 @@ test('Studio v2 restores scoped calendar groups, overflow and historical session
 });
 test('Studio v2 parent, child and recipe PTY survive layout changes and collapse on completion', async () => {
   const app = await terminal();
-  await app.waitFor('进行中');
+  await app.waitFor('work');
   const root = historyOf(app).sessions[0];
   await app.press('+ Sub-session');
   await app.waitFor('Selected: /work');
@@ -783,11 +802,11 @@ test('Studio v2 parent, child and recipe PTY survive layout changes and collapse
     historyOf(app).sessions.some((x) => x.title === 'Tab 2' && x.parentId === root.id),
   );
   await app.press('Close PTY');
-  await app.waitFor('▸ 1 个已完成');
+  await app.waitFor('▸ 1 completed');
   expect(app.texts()).not.toContain('Tab 2');
-  await app.press('▸ 1 个已完成');
+  await app.press('▸ 1 completed');
   await app.waitFor('Tab 2');
-  await app.press('▾ 1 个已完成');
+  await app.press('▾ 1 completed');
   await app.press('session-' + root.id);
   await app.press('Recipes');
   await app.press('Run watch');
@@ -798,12 +817,13 @@ test('Studio v2 parent, child and recipe PTY survive layout changes and collapse
   await app.press('session-' + root.id);
   await app.press('Close PTY');
   await app.waitFor('Exit 0');
-  expect(app.texts()).toContain('进行中');
   await app.press('watch');
   await app.press('Close PTY');
-  await app.waitFor('▸ 2 个已完成');
-  await app.waitFor('今天');
-  expect(app.texts()).not.toContain('进行中');
+  await app.waitFor('▸ 2 completed');
+  await app.press('studio-view-options');
+  await app.press('By time');
+  await app.waitFor('Today');
+  expect(app.texts()).not.toContain('Active');
 });
 
 test('Studio v2 ACP sends image, text file and searchable workspace mention, reviews diff and closes', async () => {
@@ -900,6 +920,7 @@ test('Production first-run API Bot saves its identity before any provider exists
   const app = await open('./App.tsx', {
     width: 1100,
     height: 900,
+    storage: { 'negiko.locale': 'en' },
     network: 'live',
     host: { params: { temporaryNode: true } },
   });
@@ -1234,4 +1255,149 @@ test('Stage 3 BotView multi-topic, 1/N branching, Web/Rules/MCP tools, Definitio
   await app.waitFor('Demo MCP · demo (http)');
   await app.press('Probe Tools demo');
   await app.waitFor('Tools: ping');
+});
+
+test('Default zh-CN launch, 1-click provider presets & live language toggle', async () => {
+  const app = await open('./App.tsx', {
+    width: 1160,
+    height: 920,
+    network: 'live',
+    host: { params: { temporaryNode: true } },
+  });
+  await app.waitFor('在线');
+  const initialTexts = app.texts();
+  expect(initialTexts).toContain('工作台');
+  expect(initialTexts).toContain('+ 新建 Bot');
+  expect(initialTexts).toContain('今天想做点什么？');
+  expect(initialTexts).toContain('助手列表');
+  expect(initialTexts).toContain('本机');
+
+  await app.press('Settings');
+  await app.waitFor('界面语言');
+  expect(app.texts()).toContain('简体中文');
+  expect(app.texts()).toContain('English');
+  expect(app.texts()).toContain('外观主题');
+  expect(app.texts()).toContain('一键预设模板');
+  expect(app.texts()).toContain('新建供应商');
+
+  // 1-click DeepSeek preset pre-fills name, Base URL, and Completions protocol
+  await app.press('preset-deepseek');
+  await app.type('provider-models', 'deepseek-chat');
+  await app.press('保存供应商');
+  await app.waitFor('deepseek-chat');
+  expect(app.texts().join(' ')).toContain('本机私有  /  Completions 对话');
+
+  // Live toggle to English
+  await app.press('English');
+  await app.waitFor('Language');
+  expect(app.texts()).toContain('Appearance');
+  expect(app.texts()).toContain('Save provider');
+  expect(app.texts()).toContain('Quick Presets');
+  await app.waitUntil(() => app.storage()['negiko.locale'] === 'en');
+
+  // Live toggle back to Simplified Chinese
+  await app.press('简体中文');
+  await app.waitFor('界面语言');
+  expect(app.texts()).toContain('外观主题');
+  expect(app.texts()).toContain('保存供应商');
+  await app.waitUntil(() => app.storage()['negiko.locale'] === 'zh-CN');
+});
+
+test('Studio P2 Project-Folder Tree in default zh-CN', async () => {
+  const now = Date.now();
+  const dayMs = 86_400_000;
+  const sessions = [
+    {
+      id: 'p2-work-root',
+      node: 'n1',
+      cwd: '/work',
+      kind: 'pty',
+      name: 'Terminal',
+      title: '主仓库构建',
+      updatedAt: now - 7 * dayMs - 3600_000,
+      createdAt: now - 7 * dayMs - 3600_000,
+    },
+    {
+      id: 'p2-work-child',
+      node: 'n1',
+      cwd: '/work',
+      kind: 'pty',
+      name: 'Terminal',
+      title: '已完成子任务',
+      parentId: 'p2-work-root',
+      updatedAt: now - 7 * dayMs - 1800_000,
+      createdAt: now - 7 * dayMs - 1800_000,
+    },
+    {
+      id: 'p2-appa-old',
+      node: 'n1',
+      cwd: '/work/projects/app-a',
+      kind: 'acp',
+      name: 'codex',
+      title: '旧版接口重构',
+      updatedAt: now - 35 * dayMs,
+      createdAt: now - 35 * dayMs,
+    },
+  ];
+  const pins = [{ node: 'n1', path: '/work/projects/app-a' }];
+  const app = await open('./tests/Scenario.tsx', {
+    width: 1180,
+    height: 920,
+    platform: 'macos',
+    storage: {
+      [studioKey]: JSON.stringify({ sessions, pins }),
+    },
+    network: {
+      ['POST ' + base + 'auth/login']: { body: { user, token: 'session' } },
+      [base + 'bots']: { body: [] },
+      [base + 'providers']: { body: [] },
+      [base + 'account/usage']: {
+        body: { daily_used_tokens: 0, daily_token_quota: null, remaining_percent: null, online_nodes: 1 },
+      },
+      [base + 'studio/sessions']: { body: [] },
+      ['POST ' + base + 'studio/sessions']: (req: StubRequest) => ({ body: JSON.parse(req.body!) }),
+    },
+  });
+  await app.waitFor('今天想做点什么？');
+  await app.press('Settings');
+  await app.type('username', 'operator');
+  await app.type('password', 'secret');
+  await app.press('登录');
+  await app.waitFor('operator · admin');
+  await app.press('关闭');
+  await app.press('Studio');
+
+  // Verify P2 Project-Folder Tree in Simplified Chinese
+  await app.waitFor('项目');
+  await app.waitFor('主仓库构建');
+  await app.waitFor('旧版接口重构');
+  const texts = app.texts();
+  expect(texts).toContain('work');
+  expect(texts).toContain('app-a');
+  expect(texts).toContain('7d');
+  expect(texts).toContain('1mo');
+  expect(texts).toContain('▸ 1 个已完成');
+  expect(texts).not.toContain('已完成子任务');
+
+  // Expand completed sub-session inside the project folder
+  await app.press('▸ 1 个已完成');
+  await app.waitFor('已完成子任务');
+  await app.press('▾ 1 个已完成');
+  await app.waitUntil(() => !app.texts().includes('已完成子任务'));
+
+  // Collapse and expand a project folder
+  await app.press('toggle-project-n1-/work/projects/app-a');
+  await app.waitUntil(() => !app.texts().includes('旧版接口重构'));
+  expect(app.texts()).toContain('主仓库构建');
+  await app.press('toggle-project-n1-/work/projects/app-a');
+  await app.waitFor('旧版接口重构');
+
+  // Launch pre-targeted to app-a via launch-in-...
+  await app.press('launch-in-n1-/work/projects/app-a');
+  await app.waitFor('启动 CLI 智能体');
+  await app.waitFor('当前已选：/work/projects/app-a');
+  await app.press('codex');
+  await app.press('启动智能体');
+  await app.waitFor('acp-input');
+  expect(app.texts()).toContain('刚刚');
 });

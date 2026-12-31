@@ -1,6 +1,7 @@
 import { effect, signal, Scroll, Text, View } from 'nsh';
 import { Editor, Input } from 'nsh/base';
 import { colors } from '../theme';
+import { t } from '../i18n';
 import { joinPath, type Pane, type Studio } from '../studio';
 import { leaf } from '../sessions';
 import { useTitleBar } from './Chrome';
@@ -91,7 +92,7 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
         if (r.op === 'local.fs_saved') {
           expectedSha.set(r.sha256);
           dirty.set(false);
-          statusMsg.set('Saved');
+          statusMsg.set(t('inspector.saved'));
           s.refreshGit(p);
         }
       })
@@ -195,8 +196,8 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
       })
       .then((r) => {
         if (r.op === 'local.git_diff_preview') {
-          diffPath.set(path || baseRef || 'Workspace diff');
-          diffPatch.set(r.unified_diff || '(No diff)');
+          diffPath.set(path || baseRef || t('inspector.workspaceDiff'));
+          diffPatch.set(r.unified_diff || t('inspector.noDiff'));
           diffTruncated.set(r.truncated);
         }
       })
@@ -227,7 +228,7 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
           diffPatch.set('');
           diffPath.set('');
           s.w.pushToast({
-            title: 'Committed ' + r.commit_hash,
+            title: t('inspector.committed', { hash: r.commit_hash }),
             detail: r.summary,
             tone: 'success',
           });
@@ -265,7 +266,7 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
           wtName.set('');
           refreshBranches();
           s.w.pushToast({
-            title: 'Worktree created',
+            title: t('inspector.worktreeCreated'),
             detail: r.worktree.branch ?? leaf(r.worktree.path),
             tone: 'success',
           });
@@ -288,7 +289,7 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
       .then((r) => {
         if (r.op === 'local.worktree_merged') {
           s.w.pushToast({
-            title: 'Merged worktree',
+            title: t('inspector.worktreeMerged'),
             detail: `${wt.branch ?? leaf(wt.path)} → ${r.commit_hash}`,
             tone: 'success',
           });
@@ -328,15 +329,14 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
     git()?.changes.filter((c) => c.index_status === '?' || c.worktree_status === '?').length ?? 0;
   const gitSummary = () =>
     git()
-      ? (git()!.branch || 'Detached') +
-        ' · ' +
-        (git()!.changes.length - untrackedCount()) +
-        ' changed · ' +
-        untrackedCount() +
-        ' untracked'
+      ? t('inspector.gitSummary', {
+          branch: git()!.branch || t('inspector.detached'),
+          changed: git()!.changes.length - untrackedCount(),
+          untracked: untrackedCount(),
+        })
       : p.gitError()
-        ? 'Git unavailable'
-        : 'Git status';
+        ? t('inspector.gitUnavailable')
+        : t('inspector.gitStatus');
   const stagedChanges = () =>
     (p.git()?.changes ?? []).filter((c) => c.index_status !== ' ' && c.index_status !== '?');
   const unstagedChanges = () =>
@@ -390,9 +390,16 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
             fontSmoothing: 'antialiased',
           }}
         >
-          {'Workspace · ' + leaf(p.cwd)}
+          {t('inspector.title', { name: leaf(p.cwd) })}
         </Text>
-        <Action size="xs" compact icon="close" text="Close inspector" on={close} />
+        <Action
+          size="xs"
+          compact
+          icon="close"
+          id="Close inspector"
+          text={t('inspector.close')}
+          on={close}
+        />
       </View>
 
       <View style={{ flex: 1, minHeight: 0, padding: 10, gap: 8 }}>
@@ -432,6 +439,11 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
         <Segments
           size="xs"
           items={['Files', 'Git & Worktrees', 'Recipes']}
+          labels={{
+            Files: t('inspector.tab.files'),
+            'Git & Worktrees': t('inspector.tab.git'),
+            Recipes: t('inspector.tab.recipes'),
+          }}
           value={tab()}
           set={(v) => tab.set(v as 'Files' | 'Git & Worktrees' | 'Recipes')}
         />
@@ -443,26 +455,33 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
                 {dir()}
               </Text>
               <If when={dir() !== p.cwd}>
-                <Action size="xs" text="Up" on={() => loadDir(parentDir())} />
+                <Action size="xs" id="Up" text={t('inspector.up')} on={() => loadDir(parentDir())} />
               </If>
               <Action
                 size="xs"
                 compact
                 icon="refresh"
-                text="Refresh files"
+                id="Refresh files"
+                text={t('inspector.refreshFiles')}
                 on={() => loadDir(dir())}
               />
             </View>
             <View style={{ ...row, gap: 4 }}>
               <Input
                 testID="inspector-new-name"
-                placeholder="New file or folder…"
+                placeholder={t('inspector.newNamePlaceholder')}
                 value={newName()}
                 onChange={(e) => newName.set(e.value)}
                 style={compactInputStyle()}
               />
-              <Action size="xs" variant="subtle" text="+ File" on={createFile} />
-              <Action size="xs" variant="subtle" text="+ Folder" on={createFolder} />
+              <Action size="xs" variant="subtle" id="+ File" text={t('inspector.addFile')} on={createFile} />
+              <Action
+                size="xs"
+                variant="subtle"
+                id="+ Folder"
+                text={t('inspector.addFolder')}
+                on={createFolder}
+              />
             </View>
             <Scroll
               style={{ maxHeight: selectedPath() ? 150 : undefined, flex: selectedPath() ? 0 : 1 }}
@@ -489,7 +508,8 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
                         compact
                         danger
                         icon="trash"
-                        text={'Delete ' + entry().name}
+                        id={'Delete ' + entry().name}
+                        text={t('inspector.deleteEntry', { name: entry().name })}
                         on={() => doDelete(joinPath(dir(), entry().name))}
                       />
                     </View>
@@ -508,14 +528,16 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
                   <Action
                     size="xs"
                     primary
-                    text={saving() ? 'Saving…' : 'Save file'}
+                    id="Save file"
+                    text={saving() ? t('inspector.saving') : t('inspector.saveFile')}
                     disabled={saving()}
                     on={saveFile}
                   />
                   <Action
                     size="xs"
                     variant="subtle"
-                    text="Rename file"
+                    id="Rename file"
+                    text={t('inspector.renameFile')}
                     on={() => {
                       renameTo.set(leaf(selectedPath()));
                       renaming.set(!renaming());
@@ -531,7 +553,13 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
                       onSubmit={doRename}
                       style={compactInputStyle()}
                     />
-                    <Action size="xs" primary text="Apply rename" on={doRename} />
+                    <Action
+                      size="xs"
+                      primary
+                      id="Apply rename"
+                      text={t('inspector.applyRename')}
+                      on={doRename}
+                    />
                   </View>
                 </If>
                 <Editor
@@ -565,13 +593,16 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
             <View style={{ ...card, padding: 10, gap: 7 }}>
               <View style={row}>
                 <Text style={{ fontSize: 11, fontWeight: 600, color: colors().muted, flex: 1 }}>
-                  {'BRANCH · ' + (currentBranch() || p.git()?.branch || 'Detached')}
+                  {t('inspector.branchHeader', {
+                    branch: currentBranch() || p.git()?.branch || t('inspector.detached'),
+                  })}
                 </Text>
                 <Action
                   size="xs"
                   compact
                   icon="refresh"
-                  text="Refresh Git"
+                  id="Refresh Git"
+                  text={t('inspector.refreshGit')}
                   on={refreshBranches}
                 />
               </View>
@@ -591,7 +622,7 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
               <View style={{ ...row, gap: 4 }}>
                 <Input
                   testID="git-new-branch"
-                  placeholder="New branch name…"
+                  placeholder={t('inspector.newBranchPlaceholder')}
                   value={newBranch()}
                   onChange={(e) => newBranch.set(e.value)}
                   onSubmit={() => checkout(newBranch(), true)}
@@ -600,7 +631,8 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
                 <Action
                   size="xs"
                   variant="subtle"
-                  text="+ Branch"
+                  id="+ Branch"
+                  text={t('inspector.addBranch')}
                   on={() => checkout(newBranch(), true)}
                 />
               </View>
@@ -609,12 +641,13 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
             <View style={{ ...card, padding: 10, gap: 6 }}>
               <View style={row}>
                 <Text style={{ fontSize: 11, fontWeight: 600, color: colors().muted, flex: 1 }}>
-                  {'STAGED (' + stagedChanges().length + ')'}
+                  {t('inspector.stagedHeader', { n: stagedChanges().length })}
                 </Text>
                 <If when={unstagedChanges().length > 0}>
                   <Action
                     size="xs"
-                    text="Stage All"
+                    id="Stage All"
+                    text={t('inspector.stageAll')}
                     on={() => stageFiles(unstagedChanges().map((c) => c.path), true)}
                   />
                 </If>
@@ -629,12 +662,17 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
                         on={() => inspectDiff(c().path, true)}
                       />
                     </View>
-                    <Action size="xs" text="Unstage" on={() => stageFiles([c().path], false)} />
+                    <Action
+                      size="xs"
+                      id="Unstage"
+                      text={t('inspector.unstage')}
+                      on={() => stageFiles([c().path], false)}
+                    />
                   </View>
                 )}
               </Each>
               <Text style={{ fontSize: 11, fontWeight: 600, color: colors().muted, paddingTop: 2 }}>
-                {'UNSTAGED / UNTRACKED (' + unstagedChanges().length + ')'}
+                {t('inspector.unstagedHeader', { n: unstagedChanges().length })}
               </Text>
               <Each of={unstagedChanges()} key={(c) => 'u:' + c.path}>
                 {(c) => (
@@ -648,14 +686,19 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
                         on={() => inspectDiff(c().path, false)}
                       />
                     </View>
-                    <Action size="xs" text="Stage" on={() => stageFiles([c().path], true)} />
+                    <Action
+                      size="xs"
+                      id="Stage"
+                      text={t('inspector.stage')}
+                      on={() => stageFiles([c().path], true)}
+                    />
                   </View>
                 )}
               </Each>
               <View style={{ ...row, gap: 4, paddingTop: 2 }}>
                 <Input
                   testID="git-commit-msg"
-                  placeholder="Commit message…"
+                  placeholder={t('inspector.commitPlaceholder')}
                   value={commitMsg()}
                   onChange={(e) => commitMsg.set(e.value)}
                   onSubmit={commit}
@@ -664,7 +707,8 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
                 <Action
                   size="xs"
                   primary
-                  text="Commit"
+                  id="Commit"
+                  text={t('inspector.commit')}
                   disabled={busy() || !commitMsg().trim()}
                   on={commit}
                 />
@@ -674,7 +718,10 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
             <If when={diffPatch()}>
               <View style={{ ...card, padding: 10, gap: 6 }}>
                 <Text style={{ fontSize: 11, fontWeight: 600, color: colors().muted }}>
-                  {'DIFF · ' + diffPath() + (diffTruncated() ? ' (truncated)' : '')}
+                  {t('inspector.diffHeader', {
+                    path: diffPath(),
+                    trunc: diffTruncated() ? t('inspector.truncated') : '',
+                  })}
                 </Text>
                 <Patch patch={diffPatch()} path={diffPath()} />
               </View>
@@ -682,18 +729,24 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
 
             <View style={{ ...card, padding: 10, gap: 6 }}>
               <Text style={{ fontSize: 11, fontWeight: 600, color: colors().muted }}>
-                {'WORKTREES (' + worktrees().length + ')'}
+                {t('inspector.worktreesHeader', { n: worktrees().length })}
               </Text>
               <View style={{ ...row, gap: 4 }}>
                 <Input
                   testID="worktree-name"
-                  placeholder="New worktree name…"
+                  placeholder={t('inspector.worktreePlaceholder')}
                   value={wtName()}
                   onChange={(e) => wtName.set(e.value)}
                   onSubmit={addWorktree}
                   style={compactInputStyle()}
                 />
-                <Action size="xs" variant="subtle" text="+ Worktree" on={addWorktree} />
+                <Action
+                  size="xs"
+                  variant="subtle"
+                  id="+ Worktree"
+                  text={t('inspector.addWorktree')}
+                  on={addWorktree}
+                />
               </View>
               <Each of={worktrees()} key={(w) => w.path}>
                 {(wt) => (
@@ -706,7 +759,8 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
                     }}
                   >
                     <Text style={{ fontSize: 12, fontWeight: 600, color: colors().ink }}>
-                      {(wt().branch || 'detached') + (wt().is_main ? ' (main)' : '')}
+                      {(wt().branch || t('inspector.detached')) +
+                        (wt().is_main ? t('inspector.mainTag') : '')}
                     </Text>
                     <Text style={{ fontSize: 11, color: colors().muted, numberOfLines: 1 }}>
                       {wt().path}
@@ -716,7 +770,8 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
                         <Action
                           size="xs"
                           variant="subtle"
-                          text="Diff vs Base"
+                          id="Diff vs Base"
+                          text={t('inspector.diffVsBase')}
                           on={() =>
                             inspectDiff(
                               null,
@@ -729,14 +784,16 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
                         <Action
                           size="xs"
                           active
-                          text="Merge & Remove"
+                          id="Merge & Remove"
+                          text={t('inspector.mergeRemove')}
                           disabled={busy()}
                           on={() => mergeWorktree(wt())}
                         />
                         <Action
                           size="xs"
                           danger
-                          text="Remove worktree"
+                          id="Remove worktree"
+                          text={t('inspector.removeWorktree')}
                           disabled={busy()}
                           on={() => removeWorktree(wt())}
                         />
@@ -752,7 +809,7 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
         <If when={tab() === 'Recipes'}>
           <Scroll style={{ flex: 1 }} contentStyle={{ gap: 8 }}>
             <Text style={{ fontSize: 11, fontWeight: 600, color: colors().muted }}>
-              WORKSPACE RECIPES
+              {t('inspector.recipesHeader')}
             </Text>
             <View style={{ ...wrap, gap: 4 }}>
               <Each of={machine()?.recipes}>
@@ -761,7 +818,8 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
                     size="xs"
                     variant="subtle"
                     icon="play"
-                    text={'Run ' + recipe()}
+                    id={'Run ' + recipe()}
+                    text={t('inspector.runRecipe', { name: recipe() })}
                     on={() => s.recipe(p, recipe())}
                   />
                 )}
