@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 //! Native streaming adapters for a shared canonical conversation.
 
+mod assist;
 mod completions;
 mod messages;
 mod responses;

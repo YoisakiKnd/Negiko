@@ -26,6 +26,15 @@ CREATE TABLE IF NOT EXISTS providers (
     CHECK ((scope='personal' AND owner_user_id IS NOT NULL) OR
            (scope='shared' AND owner_user_id IS NULL))
 );
+-- Keep existing provider databases readable without destructive migrations.
+CREATE TABLE IF NOT EXISTS provider_options (
+    provider_id TEXT PRIMARY KEY NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
+    disabled INTEGER NOT NULL,
+    pinned INTEGER NOT NULL,
+    timeout_secs INTEGER CHECK (timeout_secs BETWEEN 1 AND 600),
+    public_routes TEXT NOT NULL,
+    encrypted_routes BLOB NOT NULL
+);
 CREATE TABLE IF NOT EXISTS paired_nodes (
     node_id TEXT PRIMARY KEY NOT NULL,
     owner_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,

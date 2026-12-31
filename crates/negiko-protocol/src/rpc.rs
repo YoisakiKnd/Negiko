@@ -431,11 +431,46 @@ pub enum ControlOp {
     #[serde(rename = "node.pong")]
     NodePong { timestamp_ms: i64 },
 
+    #[serde(rename = "rooms.list")]
+    RoomsList,
+    #[serde(rename = "rooms.upsert")]
+    RoomsUpsert { room: crate::BotRoomRecord },
+    #[serde(rename = "rooms.delete")]
+    RoomsDelete { id: String },
+    #[serde(rename = "rooms.entries")]
+    RoomsEntries { rooms: Vec<crate::BotRoomRecord> },
+    #[serde(rename = "ai.assist")]
+    AiAssist {
+        kind: String,
+        provider_id: String,
+        model: String,
+        #[serde(default)]
+        cwd: Option<String>,
+        #[serde(default)]
+        input: String,
+        #[serde(default)]
+        condition: Option<String>,
+    },
+    #[serde(rename = "ai.assist_result")]
+    AiAssistResult {
+        text: String,
+        #[serde(default)]
+        achieved: Option<bool>,
+        #[serde(default)]
+        next_nudge: Option<String>,
+        #[serde(default)]
+        ttft_ms: Option<u64>,
+        #[serde(default)]
+        duration_ms: Option<u64>,
+        #[serde(default)]
+        usage: Option<crate::TokenUsage>,
+    },
     #[serde(rename = "bot.turn_start")]
     BotTurnStart {
         thread_id: Uuid,
         provider_id: String,
-        model: String,
+        #[serde(flatten)]
+        model: crate::TurnModel,
         messages: Vec<CanonicalMessage>,
         max_output_tokens: Option<u32>,
         #[serde(default)]

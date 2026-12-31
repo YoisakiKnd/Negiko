@@ -310,6 +310,10 @@ impl Relay {
             | BrowserScreenshot { .. }
             | BrowserClose { .. }
             | BotBrowserToolCall { .. }
+            | RoomsList
+            | RoomsUpsert { .. }
+            | RoomsDelete { .. }
+            | AiAssist { .. }
             | TokenSavingsQuery
             | SessionTokenSavingsQuery { .. }
             | AcpSpawn { .. }
@@ -496,6 +500,8 @@ impl Relay {
             | Error { .. }
             | NodePong { .. }
             | TokenSavingsState { .. }
+            | RoomsEntries { .. }
+            | AiAssistResult { .. }
             | PtyForegroundState { .. }
             | SshHostEntries { .. }
             | SshAuthPrompt { .. }

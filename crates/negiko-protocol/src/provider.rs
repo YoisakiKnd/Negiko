@@ -43,6 +43,87 @@ pub struct ModelDescriptor {
     pub context_window: Option<u64>,
 }
 
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderKeyRoute {
+    pub id: String,
+    pub pattern: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublicKeyRoute {
+    pub id: String,
+    pub pattern: String,
+}
+
+impl From<&ProviderKeyRoute> for PublicKeyRoute {
+    fn from(route: &ProviderKeyRoute) -> Self {
+        Self {
+            id: route.id.clone(),
+            pattern: route.pattern.clone(),
+        }
+    }
+}
+
+impl fmt::Debug for ProviderKeyRoute {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        PublicKeyRoute::from(self).fmt(f)
+    }
+}
+
+pub fn missing_key(key: &str) -> bool {
+    matches!(key.trim(), "" | "••••••••")
+}
+
+pub fn merge_route_keys(routes: &mut [ProviderKeyRoute], stored: &[ProviderKeyRoute]) {
+    for route in routes {
+        if route.api_key.as_deref().is_none_or(missing_key) {
+            route.api_key = stored
+                .iter()
+                .find(|old| old.id == route.id)
+                .and_then(|old| old.api_key.clone());
+        }
+    }
+}
+
+fn matches_glob(pattern: &str, model: &str) -> bool {
+    let Some((prefix, rest)) = pattern.split_once('*') else {
+        return pattern == model;
+    };
+    let Some(mut model) = model.strip_prefix(prefix) else {
+        return false;
+    };
+    let mut parts = rest.split('*');
+    let suffix = parts.next_back().unwrap_or_default();
+    for part in parts {
+        let Some((_, tail)) = model.split_once(part) else {
+            return false;
+        };
+        model = tail;
+    }
+    model.ends_with(suffix)
+}
+
+pub fn resolve_api_key_for_model<'a>(
+    default_key: &'a str,
+    routes: &'a [ProviderKeyRoute],
+    model: &str,
+) -> &'a str {
+    routes
+        .iter()
+        .find_map(|route| {
+            let key = route.api_key.as_deref().filter(|k| !missing_key(k))?;
+            route
+                .pattern
+                .split(',')
+                .map(str::trim)
+                .any(|p| !p.is_empty() && matches_glob(p, model))
+                .then_some(key)
+        })
+        .unwrap_or(default_key)
+}
+
 /// Private configuration. Serialization includes credentials for persistence.
 /// Only send [`PublicProviderInfo`] to clients.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,6 +146,14 @@ pub struct ProviderProfile {
     pub models: Vec<ModelDescriptor>,
     pub daily_requests_per_user: Option<u64>,
     pub daily_tokens_per_user: Option<u64>,
+    #[serde(default)]
+    pub disabled: bool,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub timeout_secs: Option<u32>,
+    #[serde(default)]
+    pub key_routes: Vec<ProviderKeyRoute>,
 }
 
 impl fmt::Debug for ProviderProfile {
@@ -110,6 +199,10 @@ impl ProviderProbe {
                 models: vec![],
                 daily_requests_per_user: None,
                 daily_tokens_per_user: None,
+                disabled: false,
+                pinned: false,
+                timeout_secs: None,
+                key_routes: vec![],
             },
         };
         if let Some(url) = self.base_url {
@@ -124,7 +217,7 @@ impl ProviderProbe {
         if let Some(headers) = self.extra_headers {
             p.extra_headers = headers;
         }
-        if let Some(key) = self.api_key.filter(|k| !k.trim().is_empty()) {
+        if let Some(key) = self.api_key.filter(|k| !missing_key(k)) {
             p.api_key = Some(key);
         }
         (!p.base_url.trim().is_empty()).then_some(p)
@@ -138,6 +231,14 @@ pub struct PublicProviderInfo {
     pub protocol: WireProtocol,
     pub models: Vec<ModelDescriptor>,
     pub badge: ProviderScope,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disabled: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_secs: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub key_routes: Vec<PublicKeyRoute>,
 }
 
 impl From<&ProviderProfile> for PublicProviderInfo {
@@ -148,6 +249,40 @@ impl From<&ProviderProfile> for PublicProviderInfo {
             protocol: profile.protocol,
             models: profile.models.clone(),
             badge: profile.scope,
+            disabled: profile.disabled,
+            pinned: profile.pinned,
+            timeout_secs: profile.timeout_secs,
+            key_routes: profile.key_routes.iter().map(Into::into).collect(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn routes_are_ordered_anchored_and_redacted() {
+        let mut p: ProviderProfile = serde_json::from_value(serde_json::json!({"id":"p","name":"n","scope":"local","protocol":"openai_responses","base_url":"http://localhost","key_routes":[{"id":"a","pattern":"gpt-4o*, o3-* ,a*b*c","api_key":"secret"},{"id":"b","pattern":"*mini","api_key":"other"}]})).unwrap();
+        for (model, key) in [
+            ("gpt-4o-mini", "secret"),
+            ("o3-", "secret"),
+            ("aβbc", "secret"),
+            ("mini", "other"),
+            ("xaβbc", "base"),
+            ("o3", "base"),
+        ] {
+            assert_eq!(resolve_api_key_for_model("base", &p.key_routes, model), key);
+        }
+        let stored = p.key_routes.clone();
+        p.key_routes[0].api_key = None;
+        p.key_routes[1].api_key = Some("••••••••".into());
+        merge_route_keys(&mut p.key_routes, &stored);
+        assert_eq!(stored, p.key_routes);
+        assert!(!format!("{p:?}").contains("secret"));
+        assert!(
+            !serde_json::to_string(&PublicProviderInfo::from(&p))
+                .unwrap()
+                .contains("api_key")
+        );
     }
 }

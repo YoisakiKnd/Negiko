@@ -239,7 +239,8 @@ impl Decoder for Responses {
                     response_id: response["id"]
                         .as_str()
                         .map(str::to_owned)
-                        .or_else(|| self.response_id.take()),
+                        .or_else(|| self.response_id.take())
+                        .map(Into::into),
                     usage: openai_usage(&response["usage"]),
                     stop_reason: stop.into(),
                 });

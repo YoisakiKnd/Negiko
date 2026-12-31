@@ -2,6 +2,7 @@ use crate::{completions, messages, responses};
 use async_trait::async_trait;
 use eventsource_stream::{Event, EventStreamError, Eventsource};
 use futures_util::{StreamExt, stream::BoxStream};
+pub use negiko_protocol::resolve_api_key_for_model;
 use negiko_protocol::{
     AnthropicAuthStyle, CanonicalThread, ContentBlock, ModelDescriptor, ProviderProfile, Role,
     TokenUsage, UnifiedEvent, WireProtocol,
@@ -11,7 +12,7 @@ use reqwest::{
     header::{self, HeaderMap, HeaderName, HeaderValue},
 };
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -118,6 +119,22 @@ pub enum LlmError {
 
 pub type TurnStream = BoxStream<'static, Result<UnifiedEvent, LlmError>>;
 
+#[derive(Clone, Copy)]
+pub struct TurnTarget<'a> {
+    pub provider: &'a ProviderProfile,
+    pub model: &'a str,
+    /// Optional per-provider quota ceiling, in addition to the requested limit.
+    pub cap: Option<u32>,
+}
+
+fn request_timeout(provider: &ProviderProfile) -> Result<Option<Duration>, LlmError> {
+    match provider.timeout_secs {
+        Some(secs @ 1..=600) => Ok(Some(Duration::from_secs(u64::from(secs)))),
+        None => Ok(None),
+        _ => Err(LlmError::InvalidRequest("timeout must be 1..=600 seconds")),
+    }
+}
+
 #[async_trait]
 pub trait LlmDriver: Send + Sync {
     async fn stream_turn(
@@ -181,7 +198,7 @@ impl LlmClient {
             .http
             .get(url)
             .headers(auth)
-            .timeout(Duration::from_secs(30))
+            .timeout(request_timeout(provider)?.unwrap_or(Duration::from_secs(30)))
             .send()
             .await
             .map_err(reqwest::Error::without_url)?;
@@ -261,6 +278,74 @@ impl LlmClient {
         api_key: &str,
         req: &LlmRequest<'_>,
     ) -> Result<TurnStream, LlmError> {
+        self.open(provider, api_key, req, Instant::now()).await
+    }
+
+    /// The selected target accompanies both success and failure so the gateway
+    /// can bill the correct account and redact the right provider's errors.
+    pub async fn stream_turn_with_fallbacks<'a>(
+        &self,
+        req: &LlmRequest<'_>,
+        primary: TurnTarget<'a>,
+        fallbacks: &[TurnTarget<'a>],
+    ) -> (TurnTarget<'a>, Result<TurnStream, LlmError>) {
+        let started = Instant::now();
+        let mut target = primary;
+        let mut remaining = fallbacks.iter();
+        let mut request = req.clone();
+        loop {
+            request.model = target.model;
+            request.max_output_tokens = match (req.max_output_tokens, target.cap) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            let p = target.provider;
+            let result = self
+                .open(
+                    p,
+                    p.api_key.as_deref().unwrap_or_default(),
+                    &request,
+                    started,
+                )
+                .await;
+            let Some(next) = remaining.next() else {
+                return (target, result);
+            };
+            // Buffer only the synthetic start. Once any content or tool event
+            // is seen we irrevocably hand off this stream, including later errors.
+            if let Ok(mut stream) = result {
+                let mut prefix = Vec::with_capacity(2);
+                while let Some(Ok(event)) = stream.next().await {
+                    if matches!(event, UnifiedEvent::Error { .. }) {
+                        break;
+                    }
+                    let start = matches!(event, UnifiedEvent::TurnStarted { .. });
+                    prefix.push(Ok(event));
+                    if !start {
+                        return (
+                            target,
+                            Ok(Box::pin(futures_util::stream::iter(prefix).chain(stream))),
+                        );
+                    }
+                }
+            }
+            target = *next;
+            // Response IDs are scoped to the primary endpoint.
+            request.previous_response_id = None;
+        }
+    }
+
+    async fn open(
+        &self,
+        provider: &ProviderProfile,
+        api_key: &str,
+        req: &LlmRequest<'_>,
+        started: Instant,
+    ) -> Result<TurnStream, LlmError> {
+        if provider.disabled {
+            return Err(LlmError::InvalidRequest("provider disabled"));
+        }
+        let api_key = resolve_api_key_for_model(api_key, &provider.key_routes, req.model);
         validate(req)?;
         let (path, mut body, decoder): (&str, Value, Box<dyn Decoder>) = match provider.protocol {
             WireProtocol::OpenAiResponses => (
@@ -291,11 +376,14 @@ impl LlmClient {
         if let Some(tools) = body.get_mut("tools") {
             tools.sort_all_objects();
         }
-        let request = self
+        let mut request = self
             .http
             .post(url)
             .headers(headers(provider, api_key)?)
             .json(&body);
+        if let Some(timeout) = request_timeout(provider)? {
+            request = request.timeout(timeout);
+        }
         // Only retry *status responses*. Transport ambiguity, SSE failures
         // and any error after handing off the body are never replayed.
         let mut attempt = 0;
@@ -317,7 +405,13 @@ impl LlmClient {
         if !res.status().is_success() {
             return Err(status_error(res).await);
         }
-        Ok(stream(res, provider.provider_id.clone(), decoder))
+        Ok(stream(
+            res,
+            provider.provider_id.clone(),
+            decoder,
+            started,
+            format!("{}:{}", provider.provider_id, req.model),
+        ))
     }
 }
 
@@ -546,7 +640,13 @@ fn decode_frame(
     decoder.decode(kind, &value, out)
 }
 
-fn stream(res: reqwest::Response, provider: String, mut decoder: Box<dyn Decoder>) -> TurnStream {
+fn stream(
+    res: reqwest::Response,
+    provider: String,
+    mut decoder: Box<dyn Decoder>,
+    started: Instant,
+    resolved_model: String,
+) -> TurnStream {
     let mut limit = FrameLimit::default();
     let mut sse = res
         .bytes_stream()
@@ -562,6 +662,8 @@ fn stream(res: reqwest::Response, provider: String, mut decoder: Box<dyn Decoder
             provider_or_agent: provider,
         });
         let mut events = Vec::new();
+        let mut first = None;
+        let mut resolved_model = Some(resolved_model);
         while let Some(frame) = sse.next().await {
             let frame = frame.map_err(|err| match err {
                 EventStreamError::Transport(inner) => inner,
@@ -569,8 +671,23 @@ fn stream(res: reqwest::Response, provider: String, mut decoder: Box<dyn Decoder
             })?;
             if frame.data.trim().is_empty() || frame.event == "ping" { continue; }
             decode_frame(frame, decoder.as_mut(), &mut events)?;
+            // Timestamp the decoded frame before yielding TurnStarted: a slow
+            // consumer must not delay TTFT for a delta already in this frame.
+            let elapsed = started.elapsed().as_millis() as u64;
             if let Some(event) = start.take() { yield event; }
-            for event in events.drain(..) {
+            for mut event in events.drain(..) {
+                match &mut event {
+                    UnifiedEvent::ThinkingDelta {..} | UnifiedEvent::TextDelta {..} | UnifiedEvent::ToolCallStarted {..} => {
+                        first.get_or_insert(elapsed);
+                    }
+                    UnifiedEvent::TurnCompleted {response_id,..} => {
+                        let meta = response_id.get_or_insert_default();
+                        meta.ttft_ms = first;
+                        meta.duration_ms = Some(elapsed);
+                        meta.resolved_model = resolved_model.take();
+                    }
+                    _ => {}
+                }
                 let terminal = matches!(event, UnifiedEvent::TurnCompleted { .. } | UnifiedEvent::Error { .. });
                 yield event;
                 if terminal { return; }

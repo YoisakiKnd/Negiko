@@ -266,6 +266,7 @@ async fn dispatch(app: &App, peer: &Peer, nid: Option<&str>, msg: Message) -> Re
             peer.send(frame(&f.id, ControlOp::NodePresence { nodes }));
         }
         ControlOp::BotTurnStart { .. } => llm_gateway::start(app, peer, f),
+        ControlOp::AiAssist { .. } => llm_gateway::assist(app, peer, f),
         ControlOp::BotTurnCancel { thread_id } => llm_gateway::cancel(app, peer, &f.id, thread_id),
         _ => app.relay.lock().await.route_web(&app.db, peer, &f).await?,
     }

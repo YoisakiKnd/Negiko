@@ -15,46 +15,9 @@ pub const FONT_LICENSE: &str = concat!(
     "\n",
     include_str!("../assets/OFL-1.1.txt")
 );
-type Rgb = [u8; 3];
-pub const FG: Rgb = [0xDC, 0xE3, 0xED];
-pub const BG: Rgb = [0x17, 0x1B, 0x22];
-pub const CURSOR_COLOR: Rgb = [0xB7, 0xD8, 0xFF];
-pub const SELECTION_BG: Rgb = [0x30, 0x4B, 0x67];
-pub const SELECTION_FG: Rgb = [0xF7, 0xF9, 0xFC];
-const SEARCH_MATCH_BG: Rgb = [120, 82, 18];
-const SEARCH_CURRENT_BG: Rgb = [45, 212, 191];
-pub const ANSI: [Rgb; 16] = [
-    [0x10, 0x13, 0x18],
-    [0xF4, 0x77, 0x83],
-    [0x79, 0xCE, 0x9A],
-    [0xE5, 0xBD, 0x74],
-    [0x82, 0xAE, 0xFA],
-    [0xCB, 0x9D, 0xEA],
-    [0x66, 0xC9, 0xCD],
-    [0xDC, 0xE3, 0xED],
-    [0x81, 0x8D, 0x9E],
-    [0xFF, 0xA4, 0xA8],
-    [0x9A, 0xE5, 0xB5],
-    [0xF5, 0xD6, 0x9B],
-    [0xA3, 0xC6, 0xFF],
-    [0xDF, 0xBA, 0xFF],
-    [0x93, 0xE4, 0xE6],
-    [0xF7, 0xF9, 0xFC],
-];
-fn rgb(color: Color, default: Rgb) -> Rgb {
-    match color {
-        Color::Default => default,
-        Color::Rgb(r, g, b) => [r, g, b],
-        Color::Idx(i) => match i {
-            0..=15 => ANSI[i as usize],
-            16..=231 => {
-                let n = i - 16;
-                [n / 36, n / 6 % 6, n % 6].map(|v| [0, 95, 135, 175, 215, 255][v as usize])
-            }
-            _ => [8 + (i - 232) * 10; 3],
-        },
-    }
-}
+pub use crate::palette::{ANSI, BG, CURSOR_COLOR, FG, SELECTION_BG, SELECTION_FG};
+const SEARCH_MATCH_BG: [u8; 4] = [120, 82, 18, 255];
+const SEARCH_CURRENT_BG: [u8; 4] = [45, 212, 191, 255];
 
 pub type Position = (u16, u16);
 pub type Selection = (Position, Position);
@@ -141,9 +104,10 @@ impl Line {
     ) {
         self.background.clear();
         self.ink.clear();
-        let make = |x: f32, y: f32, w: f32, h: f32, color: Rgb, glyph: [u32; 2]| Quad {
+        let palette = screen.palette();
+        let make = |x: f32, y: f32, w: f32, h: f32, color: [u8; 4], glyph: [u32; 2]| Quad {
             rect: ndc_rect(x, y, w, h, view),
-            color: [color[0], color[1], color[2], 255],
+            color,
             glyph,
         };
         let cols = screen.size().1;
@@ -169,17 +133,19 @@ impl Line {
                 Color::Idx(i) if cell.bold() && i < 8 => Color::Idx(i + 8),
                 other => other,
             };
-            let mut fg = rgb(fg_color, FG);
-            let mut bg = rgb(cell.bgcolor(), BG);
+            let mut fg = palette.resolve(fg_color, palette.fg);
+            let mut bg = palette.resolve(cell.bgcolor(), palette.bg);
             if cell.dim() {
-                fg = fg.map(|n| (u16::from(n) * 2 / 3) as u8);
+                for n in &mut fg[..3] {
+                    *n = (u16::from(*n) * 2 / 3) as u8;
+                }
             }
             if cell.inverse() {
                 std::mem::swap(&mut fg, &mut bg);
             }
             if selected {
-                bg = SELECTION_BG;
-                fg = SELECTION_FG;
+                bg = palette.selection;
+                fg = palette.fg;
             }
             match search_hit {
                 SearchMatchKind::None => {}
@@ -188,15 +154,15 @@ impl Line {
                 }
                 SearchMatchKind::CurrentMatch => {
                     bg = SEARCH_CURRENT_BG;
-                    fg = BG;
+                    fg = palette.bg;
                 }
                 SearchMatchKind::Match => {}
             }
             if cursor_here && cursor_shape == CursorShape::Block {
-                bg = CURSOR_COLOR;
-                fg = BG;
+                bg = palette.cursor;
+                fg = palette.bg;
             }
-            if bg != BG {
+            if bg != palette.bg {
                 self.background
                     .push(make(x, y, width, CELL_HEIGHT, bg, [0, 0]));
             }
@@ -221,13 +187,13 @@ impl Line {
                             y + CELL_HEIGHT - 2.,
                             width,
                             2.,
-                            CURSOR_COLOR,
+                            palette.cursor,
                             [0, 0],
                         ));
                     }
                     CursorShape::Bar => {
                         self.ink
-                            .push(make(x, y, 2., CELL_HEIGHT, CURSOR_COLOR, [0, 0]));
+                            .push(make(x, y, 2., CELL_HEIGHT, palette.cursor, [0, 0]));
                     }
                 }
             }
@@ -254,6 +220,7 @@ pub struct Renderer {
     quads: Vec<Quad>,
     backgrounds: u32,
     last: Option<Viewport>,
+    background: [u8; 4],
     pub format: TextureFormat,
 }
 
@@ -382,6 +349,7 @@ impl Renderer {
             quads: vec![],
             backgrounds: 0,
             last: None,
+            background: crate::TerminalPalette::default().bg,
             format,
         }
     }
@@ -398,6 +366,7 @@ impl Renderer {
     pub fn update(&mut self, screen: &mut ScreenState, mut view: Viewport) {
         // Glyphon rasterizes from these same physical quad dimensions.
         view.scale *= screen.zoom();
+        self.background = screen.palette().bg;
         let reset = self.glyphs.needs_reset();
         if reset {
             self.glyphs.reset_interner();
@@ -547,10 +516,10 @@ impl Renderer {
                 resolve_target: None,
                 ops: Operations {
                     load: LoadOp::Clear(wgpu::Color {
-                        r: f64::from(BG[0]) / 255.,
-                        g: f64::from(BG[1]) / 255.,
-                        b: f64::from(BG[2]) / 255.,
-                        a: 1.,
+                        r: f64::from(self.background[0]) / 255.,
+                        g: f64::from(self.background[1]) / 255.,
+                        b: f64::from(self.background[2]) / 255.,
+                        a: f64::from(self.background[3]) / 255.,
                     }),
                     store: StoreOp::Store,
                 },

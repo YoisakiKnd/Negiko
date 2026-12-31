@@ -121,6 +121,25 @@ pub async fn exchange(
     }
     assert_eq!(wire.body["stream"], true);
     assert_eq!(wire.body["model"], req.model);
+    // Check dynamic fields independently of the deterministic decoder fixtures.
+    let events = events.map(|mut events| {
+        let content = events.iter().any(|e| {
+            matches!(
+                e,
+                UnifiedEvent::TextDelta { .. }
+                    | UnifiedEvent::ThinkingDelta { .. }
+                    | UnifiedEvent::ToolCallStarted { .. }
+            )
+        });
+        if let Some(UnifiedEvent::TurnCompleted { response_id, .. }) = events.last_mut() {
+            let meta = response_id.take().expect("missing telemetry");
+            assert_eq!(meta.resolved_model.unwrap(), format!("lab:{}", req.model));
+            assert_eq!(meta.ttft_ms.is_some(), content);
+            assert!(meta.duration_ms.unwrap() >= meta.ttft_ms.unwrap_or_default());
+            *response_id = meta.response_id.map(Into::into);
+        }
+        events
+    });
     (wire, events)
 }
 
