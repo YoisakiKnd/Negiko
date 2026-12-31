@@ -2473,7 +2473,7 @@ for (const locale of ['zh-CN', 'en']) {
     const info = JSON.parse(app.clipboard()!);
     expect(info.locale).toBe(locale);
     expect(info.policy).toBe('full_trust');
-    expect(info.version).toBe('v1.0.0 (Engine Suite v7)');
+    expect(info.version).toBe('v0.2.0');
   });
 }
 
@@ -2507,4 +2507,142 @@ test('Settings: validate the whole backup before applying preferences and theme,
   await app.press('confirm-reset-settings');
   await app.waitUntil(() => prefs().memory.enabled === true);
   await app.waitUntil(() => !app.storage()['negiko.theme.custom']);
+});
+
+test('v0.2.0 Desktop: Mobile QR pairing center, LAN gateway, device trust/revoke & About v0.2.0', async () => {
+  await using app = await open('./tests/Scenario.tsx', {
+    width: 1280,
+    height: 1000,
+    platform: 'macos',
+    host: { params: { localScenario: true } },
+    storage: { 'negiko.locale': 'zh-CN' },
+  });
+  await app.press('Settings');
+  await app.press('Account');
+  await app.waitFor('settings-mobile-pairing');
+  await app.waitFor('mobile-device-ios-iphone-16');
+
+  // Enable LAN mobile direct gateway & verify active LAN URL
+  await app.press('mobile-lan-gateway-switch');
+  await app.waitFor('mobile-lan-urls');
+  expect(app.texts().join(' ')).toContain('http://192.168.1.42:18420');
+
+  // Generate QR pairing ticket, verify PIN + QR + URI clipboard copy
+  await app.press('mobile-generate-qr-btn');
+  await app.waitFor('mobile-qr-code');
+  await app.waitFor('mobile-pair-pin');
+  expect(app.texts().join(' ')).toContain('482910');
+  await app.press('mobile-copy-uri-btn');
+  expect(app.clipboard()).toContain('negiko://pair?');
+  expect(app.clipboard()).toContain('pin=482910');
+
+  // Toggle paired device high-risk approval trust, then revoke it
+  await app.press('mobile-trust-ios-iphone-16');
+  await app.waitUntil(() => app.accessibility('mobile-trust-ios-iphone-16')?.checked === 'true');
+  await app.press('mobile-revoke-ios-iphone-16');
+  await app.waitUntil(() => app.layout('mobile-device-ios-iphone-16') === null);
+
+  // Verify v0.2.0 version string in About page & diagnostics JSON
+  await app.press('About');
+  await app.waitFor('settings-page-about');
+  expect(app.texts()).toContain('v0.2.0');
+  await app.press('copy-diagnostics-btn');
+  expect(JSON.parse(app.clipboard()!).version).toBe('v0.2.0');
+});
+
+test('v0.2.0 iOS Mobile: 4-tab shell, PIN pairing, Pocket Approval, Congminal keybar & Remote Peek', async () => {
+  await using app = await open('./tests/Scenario.tsx', {
+    width: 390,
+    height: 844,
+    platform: 'ios',
+    host: { params: { localScenario: true } },
+    storage: { 'negiko.locale': 'zh-CN' },
+  });
+  await app.waitFor('mobile-shell');
+  await app.waitFor('mobile-tab-bar');
+  expect(app.layout('mobile-tab-inbox')).toBeTruthy();
+  expect(app.layout('mobile-tab-bots')).toBeTruthy();
+  expect(app.layout('mobile-tab-studio')).toBeTruthy();
+  expect(app.layout('mobile-tab-nodes')).toBeTruthy();
+
+  // 1. Pair iPhone via 6-digit PIN in Nodes tab
+  await app.press('mobile-tab-nodes');
+  await app.waitFor('mobile-page-nodes');
+  await app.waitFor('mobile-mac-telemetry');
+  await app.press('mobile-open-pair-btn');
+  await app.waitFor('mobile-pairing-sheet');
+  await app.type('mobile-pair-pin-input', '482910');
+  await app.press('mobile-pair-submit-btn');
+  await app.waitFor('mobile-paired-mac-info');
+  expect(app.texts().join(' ')).toContain('Local Mac Studio');
+  expect(JSON.parse(app.storage()['negiko.mobile.paired']).session_token).toContain('mob_tok_');
+
+  // 2. Approve pending desktop high-risk request from Inbox tab (mobile.decide)
+  await app.press('mobile-tab-inbox');
+  await app.waitFor('mobile-approval-card-req-mobile-deploy-1');
+  expect(app.texts().join(' ')).toContain('Run production migration');
+  await app.press('mobile-approve-once-req-mobile-deploy-1');
+  await app.waitUntil(() => app.layout('mobile-approval-card-req-mobile-deploy-1') === null);
+
+  // 3. Open Studio PTY, operate Congminal Mobile keybar (Ctrl+C + Send to AI)
+  await app.press('mobile-tab-studio');
+  await app.waitFor('mobile-page-studio');
+  await app.press('mobile-new-session-btn');
+  await app.waitFor('mobile-new-session-sheet');
+  await app.press('mobile-launch-session-confirm');
+  await app.waitFor('terminal-grid');
+  await app.waitFor('mobile-terminal-keybar');
+  await app.press('mobile-key-ctrl-c');
+  await app.press('mobile-term-send-ai');
+  await app.waitFor('mobile-bot-chat');
+  expect(app.texts().join(' ')).toContain('@terminal');
+
+  // 4. Remote Peek: capture Mac window and attach screenshot to AI composer
+  await app.press('mobile-tab-studio');
+  await app.press('mobile-remote-peek-btn');
+  await app.waitFor('mobile-peek-sheet');
+  await app.waitFor('mobile-peek-port-5173');
+  await app.press('mobile-peek-win-7001');
+  await app.waitFor('mobile-peek-image');
+  await app.press('mobile-peek-attach-ai');
+  await app.waitFor('mobile-bot-chat');
+  expect(app.texts().join(' ')).toContain('🪟 Notes');
+});
+
+test('v0.2.0 Android Mobile: responsive layout, Bot master-detail chat & Remote Studio Agent', async () => {
+  await using app = await open('./tests/Scenario.tsx', {
+    width: 412,
+    height: 915,
+    platform: 'android',
+    host: { params: { localScenario: true } },
+    storage: { 'negiko.locale': 'en' },
+  });
+  await app.waitFor('mobile-shell');
+  await app.waitFor('mobile-tab-bar');
+
+  // 1. Bots master-detail navigation + voice dictation + chat + back
+  await app.press('mobile-tab-bots');
+  await app.waitFor('mobile-page-bots');
+  await app.press('Negiko');
+  await app.waitFor('mobile-bot-chat');
+  await app.waitFor('mobile-chat-back');
+  await app.press('mobile-chat-voice-btn');
+  await app.press('mobile-chat-voice-btn');
+  await app.press('mobile-chat-send');
+  await app.waitUntil(() => app.texts().join(' ').includes('Alpha saw 1 messages'));
+  await app.press('mobile-chat-back');
+  await app.waitUntil(() => app.layout('mobile-bot-chat') === null);
+
+  // 2. Remote Studio Agent (ACP) launch & prompt interaction
+  await app.press('mobile-tab-studio');
+  await app.waitFor('mobile-page-studio');
+  await app.press('mobile-new-session-btn');
+  await app.waitFor('mobile-new-session-sheet');
+  await app.press('mobile-launch-kind-acp');
+  await app.press('mobile-agent-pi');
+  await app.press('mobile-launch-session-confirm');
+  await app.waitFor('acp-input');
+  await app.type('acp-input', 'Check Android mobile flow');
+  await app.press('Prompt');
+  await app.waitUntil(() => app.texts().join(' ').includes('pi-reply:Check Android mobile flow'));
 });

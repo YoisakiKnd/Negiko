@@ -7,12 +7,15 @@ import { Hub, Transport, hubOrigin, type Dial } from './Transport';
 import {
   type AccountUsage,
   type ActivePortInfo,
+  type Block,
   type BotRoom,
   type Frame,
   type Choice,
   type LocalInfo,
+  type MobileState,
   type Mode,
   type NegikoSettings,
+  type PendingApprovalSummary,
   type Policy,
   type Provider,
   type Session,
@@ -21,6 +24,11 @@ import {
   type User,
   type WorkspaceNotice,
 } from './types';
+import {
+  loadPairedCredential,
+  savePairedCredential,
+  type PairedMacCredential,
+} from './mobile/mobileCrypto';
 
 export type InspectorTab = 'Files' | 'Git & Worktrees' | 'Artifacts' | 'Monitor' | 'Recipes';
 export type SettingsCategory =
@@ -185,6 +193,13 @@ export class Workspace {
   readonly activePorts = signal<ActivePortInfo[]>([]);
   readonly activeArtifactId = signal<string | null>(null);
   readonly botArtifactsOpen = signal(false);
+  readonly mobilePreview = signal(false);
+  readonly mobileTab = signal<'inbox' | 'bots' | 'studio' | 'nodes'>('inbox');
+  readonly mobileBotOpen = signal(false);
+  readonly mobileStudioPaneId = signal<string | null>(null);
+  readonly mobileState = signal<MobileState | null>(null);
+  readonly mobileApprovals = signal<PendingApprovalSummary[]>([]);
+  readonly pairedMobileCred = signal<PairedMacCredential | null>(null);
   readonly commandAction = signal<{
     kind:
       | 'new-acp'
@@ -270,6 +285,55 @@ export class Workspace {
   async requestLocal(payload: object) {
     if (!this.local.nodes().some((n) => n.online)) throw Error('Local node required');
     return this.studio.request('local', payload);
+  }
+  async requestMobileNode(payload: object) {
+    if (this.local.nodes().some((n) => n.online)) {
+      return this.studio.request('local', payload);
+    }
+    return this.requestNode(payload);
+  }
+  async refreshMobileState() {
+    if (this.closed) return;
+    try {
+      const r = await this.requestMobileNode({ op: 'mobile.status' });
+      if (!this.closed && r.op === 'mobile.state') {
+        this.mobileState.set(r);
+      }
+    } catch {
+      /* Optional in older nodes */
+    }
+  }
+  async refreshPendingApprovals() {
+    if (this.closed) return;
+    try {
+      const r = await this.requestMobileNode({ op: 'mobile.pending_approvals' });
+      if (!this.closed && r.op === 'mobile.approvals_state') {
+        this.mobileApprovals.set(r.items);
+      }
+    } catch {
+      /* Optional in older nodes */
+    }
+  }
+  async savePairedMobileCred(cred: PairedMacCredential | null) {
+    this.pairedMobileCred.set(cred);
+    try {
+      await savePairedCredential(cred);
+    } catch {
+      /* ignore storage errors */
+    }
+  }
+  openMobileComposerWithAttachment(name: string, block: Block, promptPrefix?: string) {
+    const bot = this.selected() ?? this.bots()[0] ?? null;
+    if (bot) {
+      this.selected.set(bot);
+      bot.attachments.update((list) => [...list, { name, block }]);
+      if (promptPrefix && !bot.prompt().trim()) {
+        bot.prompt.set(promptPrefix);
+      }
+    }
+    this.activeRoom.set(null);
+    this.mobileTab.set('bots');
+    this.mobileBotOpen.set(true);
   }
   async assist(kind: 'room_turn' | 'goal_verdict' | 'provider_probe', input: string,
     target?: { provider_id: string; model: string }, condition?: string) {
@@ -503,14 +567,16 @@ export class Workspace {
     if (this.closed) return;
     if (this.startupError) this.fail(this.startupError);
     try {
-      const [kbRaw, pinsRaw, settingsRaw] = await Promise.all([
+      const [kbRaw, pinsRaw, settingsRaw, pairedCred] = await Promise.all([
         Storage.getItem('negiko.keybindings'),
         Storage.getItem('negiko.pinned.bots'),
         Storage.getItem('negiko.v7.settings'),
+        loadPairedCredential(),
       ]);
       if (kbRaw) this.keybindings.set(JSON.parse(kbRaw));
       if (pinsRaw) this.pinnedBotIds.set(JSON.parse(pinsRaw));
       if (settingsRaw) this.mergeV7Settings(JSON.parse(settingsRaw));
+      if (pairedCred) this.pairedMobileCred.set(pairedCred);
     } catch {
       /* ignore storage restore errors */
     }
@@ -898,6 +964,8 @@ export class Workspace {
       if (p.nodes.some((n) => n.online)) {
         void this.refreshTokenSavings();
         void this.loadV7Settings();
+        void this.refreshPendingApprovals();
+        void this.refreshMobileState();
         if (mode === this.mode()) void this.refreshBotRooms();
       }
     }

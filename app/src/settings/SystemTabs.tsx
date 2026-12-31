@@ -1,13 +1,14 @@
 import { Clipboard, Image, platform, signal, Text, View } from 'nsh';
 import { Input } from 'nsh/base';
 import appIcon from '../../assets/icon-256.png';
-import { Action, Field, Flag, SearchField, SectionBlock, label, row, wrap } from '../components/kit';
+import { Action, Field, Flag, PillSwitch, SearchField, SectionBlock, label, row, wrap } from '../components/kit';
+import { QrCodeView } from '../mobile/QrCodeView';
 import { appLocale, setAppLocale, t } from '../i18n';
 import {
   applyThemePreset, appearance, colors, customTheme, DEFAULT_UI_PREFS,
   resetCustomTheme, updateCustomTheme, updateUiPrefs,
 } from '../theme';
-import type { CronJob, PromptTemplate, SecretEntry, User } from '../types';
+import type { CronJob, MobilePairTicket, PromptTemplate, SecretEntry, User } from '../types';
 import { DEFAULT_V7_SETTINGS, type Workspace } from '../workspace';
 import { parseBackup, snapshotSettings } from './backup';
 
@@ -181,6 +182,249 @@ export function NetworkTab(props: { w: Workspace }) {
   );
 }
 
+function relativeTime(ms: number): string {
+  const sec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+  if (sec < 60) return t('mobile.justNow');
+  const min = Math.floor(sec / 60);
+  if (min < 60) return t('mobile.minsAgo', { n: min });
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return t('mobile.hoursAgo', { n: hr });
+  return t('mobile.daysAgo', { n: Math.floor(hr / 24) });
+}
+
+function MobilePairingSection(props: { w: Workspace }) {
+  const { w } = props;
+  const ticket = signal<MobilePairTicket | null>(null);
+  const busy = signal(false);
+  const state = () => w.mobileState();
+
+  const loadStatus = async () => {
+    await w.refreshMobileState();
+  };
+  queueMicrotask(() => void loadStatus());
+
+  const toggleLan = (lan_enabled: boolean) =>
+    void w.run(async () => {
+      busy.set(true);
+      try {
+        const r = await w.requestMobileNode({
+          op: 'mobile.config_set',
+          lan_enabled,
+          bind_port: state()?.config.bind_port ?? 18420,
+        });
+        if (r.op === 'mobile.state') {
+          w.mobileState.set(r);
+        }
+      } finally {
+        busy.set(false);
+      }
+    });
+
+  const generateQr = () =>
+    void w.run(async () => {
+      busy.set(true);
+      try {
+        const r = await w.requestMobileNode({ op: 'mobile.pair_create' });
+        if (r.op === 'mobile.pair_ticket') {
+          ticket.set(r);
+        }
+      } finally {
+        busy.set(false);
+      }
+    });
+
+  const toggleTrust = (device_id: string, can_approve_high_risk: boolean) =>
+    void w.run(async () => {
+      const r = await w.requestMobileNode({
+        op: 'mobile.device_update',
+        device_id,
+        can_approve_high_risk,
+      });
+      if (r.op === 'mobile.state') {
+        w.mobileState.set(r);
+      }
+    });
+
+  const revokeDevice = (device_id: string) =>
+    void w.run(async () => {
+      const r = await w.requestMobileNode({
+        op: 'mobile.device_revoke',
+        device_id,
+      });
+      if (r.op === 'mobile.state') {
+        w.mobileState.set(r);
+      }
+    });
+
+  const lanEnabled = () => state()?.config.lan_enabled ?? false;
+  const lanUrls = () => state()?.lan_urls ?? [];
+  const devices = () => state()?.devices ?? [];
+  const expiryMinutes = () => {
+    const tk = ticket();
+    if (!tk) return 5;
+    return Math.max(1, Math.ceil((tk.expires_at_ms - Date.now()) / 60000));
+  };
+
+  return (
+    <SectionBlock id="settings-mobile-pairing" title={t('mobile.desktopSection')}>
+      <Flag
+        id="mobile-lan-gateway"
+        text={t('mobile.lanGateway')}
+        desc={t('mobile.lanGatewayDesc')}
+        checked={lanEnabled()}
+        set={toggleLan}
+      />
+      <If when={lanEnabled() && lanUrls().length > 0}>
+        <View testID="mobile-lan-urls" style={{ ...wrap, gap: 6, paddingBottom: 4 }}>
+          <Text style={label}>{t('mobile.activeLanUrl')}</Text>
+          <Each of={lanUrls()}>
+            {(url) => (
+              <Text
+                style={{
+                  fontFamily: 'monospace',
+                  fontSize: 12,
+                  color: colors().jade,
+                  backgroundColor: colors().soft,
+                  paddingHorizontal: 7,
+                  paddingVertical: 2,
+                  borderRadius: 5,
+                }}
+              >
+                {url()}
+              </Text>
+            )}
+          </Each>
+        </View>
+      </If>
+      <View style={wrap}>
+        <Action
+          primary
+          icon="qrCode"
+          id="mobile-generate-qr-btn"
+          disabled={busy()}
+          text={t('mobile.generateQr')}
+          on={generateQr}
+        />
+        <Action
+          size="xs"
+          variant="subtle"
+          icon="refresh"
+          id="mobile-refresh-status-btn"
+          text={t('common.refresh')}
+          on={() => void loadStatus()}
+        />
+      </View>
+      <If when={ticket()}>
+        {(tk) => (
+          <View
+            testID="mobile-pair-ticket-view"
+            style={{
+              ...row,
+              flexWrap: 'wrap',
+              gap: 16,
+              paddingTop: 10,
+              borderTopWidth: 1,
+              borderColor: colors().line,
+              alignItems: 'flex-start',
+            }}
+          >
+            <QrCodeView svg={tk().qr_svg} size={156} testID="mobile-qr-code" />
+            <View style={{ flex: 1, minWidth: 200, gap: 8 }}>
+              <Text style={label}>{t('mobile.pinLabel')}</Text>
+              <Text
+                testID="mobile-pair-pin"
+                style={{
+                  fontFamily: 'monospace',
+                  fontSize: 24,
+                  fontWeight: 700,
+                  letterSpacing: 4,
+                  color: colors().ink,
+                }}
+              >
+                {tk().pin}
+              </Text>
+              <If when={tk().lan_urls.length > 0}>
+                <Text style={{ fontFamily: 'monospace', fontSize: 11.5, color: colors().jade }}>
+                  {tk().lan_urls[0]}
+                </Text>
+              </If>
+              <Text style={label}>{t('mobile.ticketExpiry', { mins: expiryMinutes() })}</Text>
+              <View style={wrap}>
+                <CopyAction
+                  w={w}
+                  id="mobile-copy-uri-btn"
+                  title={t('mobile.copyPairUri')}
+                  content={() => tk().pairing_uri}
+                />
+              </View>
+            </View>
+          </View>
+        )}
+      </If>
+      <View style={{ paddingTop: 6, gap: 4 }}>
+        <Text style={{ ...label, fontWeight: 600 }}>{t('mobile.pairedDevices')}</Text>
+        <If when={!devices().length}>
+          <Text style={{ ...label, paddingVertical: 10 }}>{t('mobile.noDevices')}</Text>
+        </If>
+        <Each of={devices()} key={(d) => d.device_id}>
+          {(d) => {
+            const safeId = () => d().device_id.replace(/:/g, '-');
+            const badge = () =>
+              d().platform.toLowerCase().includes('ios')
+                ? 'iOS'
+                : d().platform.toLowerCase().includes('android')
+                  ? 'Android'
+                  : d().platform || 'Mobile';
+            return (
+              <View testID={'mobile-device-' + safeId()} style={{ ...hairline, flexWrap: 'wrap', gap: 10 }}>
+                <View style={{ flex: 1, minWidth: 160, gap: 3 }}>
+                  <View style={{ ...row, gap: 6 }}>
+                    <Text
+                      style={{
+                        fontSize: 10.5,
+                        fontWeight: 700,
+                        color: colors().jade,
+                        backgroundColor: colors().soft,
+                        paddingHorizontal: 6,
+                        paddingVertical: 2,
+                        borderRadius: 5,
+                      }}
+                    >
+                      {badge()}
+                    </Text>
+                    <Text style={{ fontSize: 13, fontWeight: 600, color: colors().ink }}>
+                      {d().device_name}
+                    </Text>
+                  </View>
+                  <Text style={label}>
+                    {t('mobile.lastSeen', { time: relativeTime(d().last_seen_ms) })}
+                  </Text>
+                </View>
+                <View style={{ ...row, gap: 8 }}>
+                  <Text style={label}>{t('mobile.allowHighRisk')}</Text>
+                  <PillSwitch
+                    id={'mobile-trust-' + safeId()}
+                    label={t('mobile.allowHighRisk')}
+                    checked={d().can_approve_high_risk}
+                    set={(val) => toggleTrust(d().device_id, val)}
+                  />
+                  <Action
+                    size="xs"
+                    danger
+                    id={'mobile-revoke-' + safeId()}
+                    text={t('mobile.revokeDevice')}
+                    on={() => revokeDevice(d().device_id)}
+                  />
+                </View>
+              </View>
+            );
+          }}
+        </Each>
+      </View>
+    </SectionBlock>
+  );
+}
+
 export function AccountTab(props: { w: Workspace }) {
   const { w } = props;
   const origin = signal(w.origin());
@@ -300,6 +544,7 @@ export function AccountTab(props: { w: Workspace }) {
           <Text style={label}>{t('admin.sharedHint')}</Text>
         </SectionBlock>
       </If>
+      <MobilePairingSection w={w} />
     </View>
   );
 }
@@ -429,7 +674,7 @@ export function DataTab(props: { w: Workspace }) {
   );
 }
 
-const version = 'v1.0.0 (Engine Suite v7)';
+const version = 'v0.2.0';
 const runtime = 'Longbridge NSH 0.10.1';
 
 export function AboutTab(props: { w: Workspace }) {

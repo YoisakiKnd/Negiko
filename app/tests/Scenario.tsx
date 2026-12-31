@@ -194,6 +194,58 @@ const dial: Dial = async (url) => {
   let botRooms: Record<string, unknown>[] = [];
   let goalVerdictCalls = 0;
   let tokenSavingsReset = false;
+  let mobileConfig = {
+    lan_enabled: false,
+    bind_port: 18420,
+    static_web_dir: null as string | null,
+  };
+  let mobileDevices = [
+    {
+      device_id: 'ios-iphone-16',
+      device_name: 'Alice iPhone 16',
+      platform: 'ios',
+      ed25519_pubkey_b64: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+      x25519_pubkey_b64: 'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=',
+      can_approve_high_risk: false,
+      paired_at_ms: Date.now() - 3600000,
+      last_seen_ms: Date.now() - 120000,
+    },
+  ];
+  let mobileTicketCounter = 0;
+  let activeMobileTicket = {
+    ticket_id: 'ticket-v020-1',
+    pin: '482910',
+    pairing_uri: 'negiko://pair?ticket=ticket-v020-1&pin=482910&lan=http%3A%2F%2F192.168.1.42%3A18420',
+    qr_svg:
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 21"><rect width="21" height="21" fill="#ffffff"/><rect x="1" y="1" width="7" height="7" fill="#000000"/><rect x="2" y="2" width="5" height="5" fill="#ffffff"/><rect x="3" y="3" width="3" height="3" fill="#000000"/><rect x="13" y="1" width="7" height="7" fill="#000000"/><rect x="14" y="2" width="5" height="5" fill="#ffffff"/><rect x="15" y="3" width="3" height="3" fill="#000000"/><rect x="1" y="13" width="7" height="7" fill="#000000"/><rect x="2" y="14" width="5" height="5" fill="#ffffff"/><rect x="3" y="15" width="3" height="3" fill="#000000"/><rect x="10" y="10" width="2" height="2" fill="#000000"/><rect x="13" y="13" width="2" height="2" fill="#000000"/><rect x="16" y="16" width="3" height="3" fill="#000000"/></svg>',
+    lan_urls: ['http://192.168.1.42:18420'],
+    node_ed25519_pubkey_b64: 'NODEED25519PUBKEYB64AAAAAAAAAAAAAAAAAAAAAAA=',
+    node_x25519_pubkey_b64: 'NODEX25519PUBKEYB64BBBBBBBBBBBBBBBBBBBBBBBB=',
+    expires_at_ms: Date.now() + 300000,
+  };
+  let mobilePendingApprovals = [
+    {
+      kind: 'acp',
+      session_id: agent,
+      request_id: 'req-mobile-deploy-1',
+      title: 'Run production migration',
+      detail: '--- a/schema.sql\n+++ b/schema.sql\n@@ -1,2 +1,3 @@\n CREATE TABLE nodes (id TEXT);\n+ALTER TABLE nodes ADD COLUMN mobile_key TEXT;\n',
+      options: [
+        { id: 'once', label: 'Allow once', kind: 'allow_once' },
+        { id: 'deny', label: 'Deny', kind: 'deny' },
+      ],
+      created_at_ms: Date.now() - 15000,
+    },
+  ];
+  const mobileStatePayload = () => ({
+    op: 'mobile.state',
+    config: { ...mobileConfig },
+    listening_addr: mobileConfig.lan_enabled ? `0.0.0.0:${mobileConfig.bind_port}` : null,
+    lan_urls: mobileConfig.lan_enabled ? [`http://192.168.1.42:${mobileConfig.bind_port}`] : [],
+    node_ed25519_pubkey_b64: 'NODEED25519PUBKEYB64AAAAAAAAAAAAAAAAAAAAAAA=',
+    node_x25519_pubkey_b64: 'NODEX25519PUBKEYB64BBBBBBBBBBBBBBBBBBBBBBBB=',
+    devices: mobileDevices.map((d) => ({ ...d })),
+  });
   const mockPngBase64 =
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
   const queue: Wire[] = [];
@@ -323,15 +375,94 @@ const dial: Dial = async (url) => {
         p.op.startsWith('probe.') ||
         p.op.startsWith('ai.') ||
         p.op.startsWith('rooms.') ||
+        p.op.startsWith('mobile.') ||
         p.op === 'bot.browser_tool_call' ||
         p.op === 'bot.computer_tool_call' ||
         p.op === 'bot.memory_tool_call'
       ) {
-        if (!localMode && /^(settings|skills|prompts|memory|search|cron|secrets|probe)\.|^computer\.capture_window_quick$/.test(p.op)) {
+        if (!localMode && /^(settings|skills|prompts|memory|search|cron|secrets)\.|^probe\.(?!active_ports$)/.test(p.op)) {
           throw Error('Local-only operation sent to Hub: ' + p.op);
         }
         if (!localMode && target !== 'n1' && p.op !== 'ai.assist') throw Error('Missing target node');
         switch (p.op) {
+          case 'mobile.status':
+            return reply(mobileStatePayload());
+          case 'mobile.config_set': {
+            mobileConfig = {
+              ...mobileConfig,
+              lan_enabled: Boolean(p.lan_enabled),
+              bind_port: typeof p.bind_port === 'number' ? p.bind_port : mobileConfig.bind_port,
+            };
+            return reply(mobileStatePayload());
+          }
+          case 'mobile.pair_create': {
+            mobileTicketCounter++;
+            const ticketId = `ticket-v020-${mobileTicketCounter}`;
+            const pin = '482910';
+            const lanUrl = `http://192.168.1.42:${mobileConfig.bind_port}`;
+            activeMobileTicket = {
+              ...activeMobileTicket,
+              ticket_id: ticketId,
+              pin,
+              pairing_uri: `negiko://pair?ticket=${ticketId}&pin=${pin}&lan=${encodeURIComponent(lanUrl)}`,
+              lan_urls: [lanUrl],
+              expires_at_ms: Date.now() + 300000,
+            };
+            return reply({ op: 'mobile.pair_ticket', ...activeMobileTicket });
+          }
+          case 'mobile.pair_claim': {
+            if (!p.pin || String(p.pin) !== activeMobileTicket.pin) {
+              throw Error('Invalid pairing PIN');
+            }
+            const deviceId = `${String(p.platform || 'mobile')}-${mobileDevices.length + 1}`;
+            mobileDevices = [
+              ...mobileDevices.filter((d) => d.device_id !== deviceId),
+              {
+                device_id: deviceId,
+                device_name: String(p.device_name || 'Mobile Device'),
+                platform: String(p.platform || 'ios'),
+                ed25519_pubkey_b64: String(p.ed25519_pubkey_b64 || ''),
+                x25519_pubkey_b64: String(p.x25519_pubkey_b64 || ''),
+                can_approve_high_risk: true,
+                paired_at_ms: Date.now(),
+                last_seen_ms: Date.now(),
+              },
+            ];
+            return reply({
+              op: 'mobile.pair_claimed',
+              device_id: deviceId,
+              session_token: 'mob_tok_' + deviceId,
+              node_display_name: localMode ? 'Local Mac Studio' : 'Work Mac Studio',
+              node_ed25519_pubkey_b64: activeMobileTicket.node_ed25519_pubkey_b64,
+              node_x25519_pubkey_b64: activeMobileTicket.node_x25519_pubkey_b64,
+            });
+          }
+          case 'mobile.device_update': {
+            mobileDevices = mobileDevices.map((d) =>
+              d.device_id === p.device_id
+                ? { ...d, can_approve_high_risk: Boolean(p.can_approve_high_risk) }
+                : d,
+            );
+            return reply(mobileStatePayload());
+          }
+          case 'mobile.device_revoke': {
+            mobileDevices = mobileDevices.filter((d) => d.device_id !== p.device_id);
+            return reply(mobileStatePayload());
+          }
+          case 'mobile.pending_approvals':
+            return reply({
+              op: 'mobile.approvals_state',
+              items: mobilePendingApprovals.map((item) => ({ ...item })),
+            });
+          case 'mobile.decide': {
+            if (!p.signature_b64 || !p.request_id) {
+              throw Error('Missing signed mobile decision');
+            }
+            mobilePendingApprovals = mobilePendingApprovals.filter(
+              (item) => item.request_id !== p.request_id,
+            );
+            return reply({ op: 'ack' });
+          }
           case 'settings.get':
             return reply({ op: 'settings.state', settings: v7Settings });
           case 'settings.patch': {

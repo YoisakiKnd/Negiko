@@ -1,7 +1,9 @@
-import { cleanup, keymap, Overlay, signal, View, Text } from 'nsh';
+import { cleanup, keymap, Overlay, platform, signal, View, Text, windowSize } from 'nsh';
 import { Input, ToastStack } from 'nsh/base';
+import { isAvailable as mobileAvailable } from 'nsh/mobile';
 import { StudioView } from './views/StudioView';
 import { BotView } from './views/BotView';
+import { MobileShell } from './mobile/MobileShell';
 import { SettingsModal } from './components/SettingsModal';
 import { CommandPalette } from './components/CommandPalette';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
@@ -248,19 +250,33 @@ export function Shell(props: { w: Workspace }) {
     void initTheme().catch((e) => w.fail(e));
     void w.run(() => w.init());
   });
+  const isMobile = () => {
+    if (w.mobilePreview()) return true;
+    const width = windowSize().width;
+    if (width > 0 && width < 640) return true;
+    if (mobileAvailable && (width === 0 ? platform.idiom === 'phone' : width < 720)) return true;
+    return false;
+  };
   return (
     <View
       testID="app-shell"
       style={{
         flex: 1,
         backgroundColor: colors().canvas,
-        paddingTop: 'env(safe-area-inset-top)',
-        paddingBottom: 'env(safe-area-inset-bottom)',
+        paddingTop: isMobile() ? 0 : 'env(safe-area-inset-top)',
+        paddingBottom: isMobile() ? 0 : 'env(safe-area-inset-bottom)',
       }}
     >
       <View style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
-        <If when={w.view() === 'Bot'} else={<StudioView w={w} />}>
-          <BotView w={w} />
+        <If
+          when={isMobile()}
+          else={
+            <If when={w.view() === 'Bot'} else={<StudioView w={w} />}>
+              <BotView w={w} />
+            </If>
+          }
+        >
+          <MobileShell w={w} />
         </If>
       </View>
       <If when={w.notice() && !w.settings()}>
