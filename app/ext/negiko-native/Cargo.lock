@@ -421,6 +421,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "core-foundation"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b2a6cd9ae233e7f62ba4e9353e81a88df7fc8a5987b8d445b4d90c879bd156f6"
+dependencies = [
+ "core-foundation-sys",
+ "libc",
+]
+
+[[package]]
 name = "core-foundation-sys"
 version = "0.8.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -744,6 +754,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
+name = "fdeflate"
+version = "0.3.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1e6853b52649d4ac5c0bd02320cddc5ba956bdb407c4b75a2c6b75bf51500f8c"
+dependencies = [
+ "simd-adler32",
+]
+
+[[package]]
 name = "filedescriptor"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -767,7 +786,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "975a0ab832310b6b56696e262b2e54af2f39ef6bdf51a5b82a2f559d5e3986c7"
 dependencies = [
  "crc32fast",
- "miniz_oxide",
+ "miniz_oxide 0.9.1",
  "sirocco",
  "zlib-rs",
 ]
@@ -1678,6 +1697,16 @@ checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
 
 [[package]]
 name = "miniz_oxide"
+version = "0.8.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1fa76a2c86f704bdb222d66965fb3d63269ce38518b83cb0575fca855ebb6316"
+dependencies = [
+ "adler2",
+ "simd-adler32",
+]
+
+[[package]]
+name = "miniz_oxide"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b63fbc4a50860e98e7b2aa7804ded1db5cbc3aff9193adaff57a6931bf7c4b4c"
@@ -1751,6 +1780,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "negiko-browser"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "futures-util",
+ "negiko-llm",
+ "negiko-protocol",
+ "negiko-toksave",
+ "reqwest",
+ "rustix",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite",
+]
+
+[[package]]
+name = "negiko-computer"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "core-foundation",
+ "negiko-protocol",
+ "negiko-toksave",
+ "objc2",
+ "objc2-app-kit",
+ "png",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
 name = "negiko-llm"
 version = "0.1.0"
 dependencies = [
@@ -1758,7 +1823,9 @@ dependencies = [
  "async-trait",
  "eventsource-stream",
  "futures-util",
+ "httpdate",
  "negiko-protocol",
+ "negiko-toksave",
  "reqwest",
  "serde",
  "serde_json",
@@ -1808,12 +1875,16 @@ dependencies = [
  "agent-client-protocol",
  "anyhow",
  "async-trait",
+ "base64 0.22.1",
  "cap-std",
  "futures-util",
+ "negiko-browser",
+ "negiko-computer",
  "negiko-llm",
  "negiko-monitor",
  "negiko-protocol",
  "negiko-term",
+ "negiko-toksave",
  "portable-pty",
  "reqwest",
  "rustix",
@@ -1828,6 +1899,7 @@ dependencies = [
  "toml 0.9.12+spec-1.1.0",
  "toml_edit 0.25.22+spec-1.1.0",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -1850,6 +1922,15 @@ dependencies = [
  "serde",
  "thiserror 2.0.27",
  "wgpu",
+]
+
+[[package]]
+name = "negiko-toksave"
+version = "0.1.0"
+dependencies = [
+ "negiko-protocol",
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -1992,6 +2073,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "08849bbd4767dfae9457696856ae1c84fe4e0281bbe4a7abff2d0e06fb7981f8"
 dependencies = [
  "objc2-encode",
+]
+
+[[package]]
+name = "objc2-app-kit"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d49e936b501e5c5bf01fda3a9452ff86dc3ea98ad5f283e1455153142d97518c"
+dependencies = [
+ "bitflags 2.13.3",
+ "libc",
+ "objc2",
+ "objc2-foundation",
 ]
 
 [[package]]
@@ -2170,6 +2263,19 @@ name = "pkg-config"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
+
+[[package]]
+name = "png"
+version = "0.18.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "60769b8b31b2a9f263dae2776c37b1b28ae246943cf719eb6946a1db05128a61"
+dependencies = [
+ "bitflags 2.13.3",
+ "crc32fast",
+ "fdeflate",
+ "flate2",
+ "miniz_oxide 0.8.9",
+]
 
 [[package]]
 name = "portable-atomic"

@@ -1,13 +1,128 @@
-import { cleanup, keymap, View, Text } from 'nsh';
-import { ToastStack } from 'nsh/base';
+import { cleanup, keymap, Overlay, signal, View, Text } from 'nsh';
+import { Input, ToastStack } from 'nsh/base';
 import { StudioView } from './views/StudioView';
 import { BotView } from './views/BotView';
 import { SettingsModal } from './components/SettingsModal';
 import { CommandPalette } from './components/CommandPalette';
+import { Icon } from './components/icons';
 import { Action, row } from './components/kit';
 import { colors, initTheme } from './theme';
 import { initLocale, t } from './i18n';
 import type { Workspace } from './workspace';
+
+function SshAuthDialog(props: { w: Workspace }) {
+  const { w } = props;
+  const secret = signal('');
+  const prompt = () => w.sshAuthPrompt();
+  const submit = () => {
+    const val = secret();
+    secret.set('');
+    w.replySshAuth(val);
+  };
+  const cancel = () => {
+    secret.set('');
+    w.replySshAuth(null);
+  };
+  return (
+    <Overlay
+      onCancel={cancel}
+      style={{
+        top: 0,
+        bottom: 0,
+        left: 0,
+        right: 0,
+        backgroundColor: '#00000072',
+        backdropFilter: 'blur(6px)',
+        alignItems: 'center',
+        justifyContent: 'center',
+        padding: 20,
+      }}
+    >
+      <View
+        onPress={cancel}
+        style={{ position: 'absolute', top: 0, bottom: 0, left: 0, right: 0 }}
+      />
+      <If when={prompt()}>
+        {(p) => (
+          <View
+            testID="ssh-auth-dialog"
+            style={{
+              width: 420,
+              maxWidth: '100%',
+              backgroundColor: colors().card,
+              borderWidth: 1,
+              borderColor: colors().lineStrong,
+              borderRadius: 12,
+              borderCurve: 'continuous',
+              boxShadow: colors().shadowLg,
+              padding: 16,
+              gap: 12,
+            }}
+          >
+            <View style={{ ...row, gap: 8 }}>
+              <Icon name="shield" size={16} color={colors().jade} />
+              <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                <Text
+                  style={{
+                    fontSize: 14,
+                    fontWeight: 700,
+                    color: colors().ink,
+                    fontSmoothing: 'antialiased',
+                  }}
+                >
+                  {t('sshAuth.title')}
+                </Text>
+                <Text style={{ fontSize: 11.5, color: colors().muted, numberOfLines: 1 }}>
+                  {t('sshAuth.host', { host: p().host_id })}
+                </Text>
+              </View>
+            </View>
+            <Text style={{ fontSize: 12.5, color: colors().secondary, lineHeight: 18 }}>
+              {p().prompt}
+            </Text>
+            <Input
+              testID="ssh-auth-input"
+              autoFocus
+              masked={!p().echo}
+              placeholder={t('sshAuth.placeholder')}
+              value={secret()}
+              onChange={(e) => secret.set(e.value)}
+              onSubmit={submit}
+              style={{
+                height: 36,
+                paddingHorizontal: 10,
+                borderRadius: 8,
+                borderCurve: 'continuous',
+                borderWidth: 1,
+                borderColor: colors().lineStrong,
+                backgroundColor: colors().canvas,
+                color: colors().ink,
+                placeholderColor: colors().muted,
+                fontSize: 13,
+              }}
+            />
+            <View style={{ ...row, justifyContent: 'flex-end', gap: 8 }}>
+              <Action
+                size="sm"
+                variant="ghost"
+                id="ssh-auth-cancel"
+                text={t('common.cancel')}
+                on={cancel}
+              />
+              <Action
+                size="sm"
+                primary
+                id="ssh-auth-submit"
+                text={t('sshAuth.confirm')}
+                on={submit}
+              />
+            </View>
+          </View>
+        )}
+      </If>
+    </Overlay>
+  );
+}
 
 export function Shell(props: { w: Workspace }) {
   const { w } = props;
@@ -258,6 +373,9 @@ export function Shell(props: { w: Workspace }) {
       </If>
       <If when={w.commandPalette()}>
         <CommandPalette w={w} close={() => w.commandPalette.set(false)} />
+      </If>
+      <If when={w.sshAuthPrompt()}>
+        <SshAuthDialog w={w} />
       </If>
     </View>
   );

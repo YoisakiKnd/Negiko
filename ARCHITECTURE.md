@@ -132,16 +132,32 @@ negiko/
 │   │       ├── native.rs / disk/   # 原生 CPU/内存/卷元数据采样
 │   │       └── remote.rs           # 单次有界 ssh /proc + df + ps 远端 Linux 采样
 │   │
+│   ├── negiko-toksave/             # [Native + WASM] 缓存保活省流内核 (CLI/文件/Diff 压缩、SHA-256 读去重、LazyToolRegistry、TokenSavingsLedger)
+│   │   └── src/
+│   │       ├── lib.rs              # 统一压缩入口与 Token 账本快照
+│   │       ├── lazy_tools.rs       # 延迟工具分组投影 (`activate_tool_group`) 与确定性排序
+│   │       └── compress.rs         # 命令/代码/Diff 脱水与去重
+│   │
+│   ├── negiko-browser/             # [Native] 纯 Rust CDP 网页自动化引擎 (Ref-DSL `@b<N>`、同页 Delta、batch 宏、SSRF 隔离、CAPTCHA 硬停与本地审批闸门)
+│   │   └── src/
+│   │       └── lib.rs
+│   │
+│   ├── negiko-computer/            # [Native] 零抢焦后台桌面控制引擎 (macOS AX 8 级折叠、`@c<N>` Ref-DSL + Delta、batch 宏、单窗截图、防自篡改与本地审批闸门)
+│   │   └── src/
+│   │       └── lib.rs
+│   │
 │   ├── negiko-node/                # [Native] 自研本地中间件核心库 (#![forbid(unsafe_code)])
 │   │   └── src/
 │   │       ├── lib.rs
 │   │       ├── config.rs           # node.toml 解析与安全策略
 │   │       ├── acp_host.rs         # 基于 agent-client-protocol 的 stdio 宿主与 Diff/审批拦截
 │   │       ├── pi_host.rs          # Pi --mode rpc 原生宿主
-│   │       ├── pty_manager.rs      # portable-pty 进程池 + 常驻 negiko-term 状态机 + 前台进程检测
-│   │       ├── ssh.rs / sftp.rs    # 统一 SSH 通道、~/.ssh/config 发现与有界 SFTP v3 客户端
+│   │       ├── browser.rs / computer.rs # BrowserUse / ComputerUse 会话池、本地一次性审批与账本记账
+│   │       ├── pty_manager.rs      # portable-pty 进程池 + 背压限流 + 内核实时 CWD + 前台进程检测
+│   │       ├── ssh.rs / sftp.rs / askpass.rs # 统一 SSH 通道、隔离 Askpass 与 2-worker/64-queue 可断点续传 SFTP v3
+│   │       ├── mcp.rs              # 完整 MCP 客户端 (tools/resources/prompts、Header 脱敏、熔断器)
 │   │       ├── local_ops.rs        # 本地应用唤起、安全沙箱目录树、Git/Worktree、自定义 Recipe
-│   │       └── hub_connector.rs    # 反向 WSS 重连状态机、配对握手与心跳
+│   │       └── hub_connector.rs    # 反向 WSS 重连状态机 (`?resume_seq=` 断点补帧)、配对握手与心跳
 │   │
 │   ├── negiko-hub/                 # [Native Bin] 多人 Web 服务端网关
 │   │   └── src/
@@ -151,8 +167,8 @@ negiko/
 │   │       ├── llm_gateway.rs      # 共享池配额校验与 SSE 流转发
 │   │       └── bridge_hub.rs       # User <-> Web Clients <-> Paired Local Nodes 路由表
 │   │
-│   ├── negikod/                    # [Native Bin] 无头本地守护进程命令行工具
-│   │   └── src/main.rs             # `negikod start` / `negikod pair <code>` / `negikod status`
+│   ├── negikod/                    # [Native Bin] 无头本地守护进程与外部 CLI 省流工具
+│   │   └── src/main.rs             # `negikod start` / `pair` / `status` / `exec` / `tok-stats` / `mcp-proxy` / `service`
 │   │
 │   └── negiko-nshm/                # [Native + WASM] NSH Rust 扩展模块
 │       └── src/
@@ -188,6 +204,8 @@ negiko/
 | 系统监控 | `negiko-monitor` (`libc` / Win32 / `ssh`) | 零 `sysinfo`、256 KiB 共享预算，隔离全部 OS FFI 保持 `negiko-node` `#![forbid(unsafe_code)]`，支持本机原生与远端 Linux 单次 SSH 采样 |
 | GPU 终端文字 | `wgpu`, `glyphon` (基于 `cosmic-text`) | `glyphon` 原生支持 CJK 宽字符排版、Fallback 字体与纹理图集缓存，极易嵌入 NSH `GpuView` |
 | 数据库与加密 | `sqlx` (SQLite), `chacha20poly1305`, `argon2` | 单文件 SQLite 易于部署备份；服务端存储的共享/个人 API Key 必须经 AEAD 加密落盘 |
+| 省流与缓存保活 | `negiko-toksave` | 零破坏 Prompt Cache 的工具输出脱水、SHA-256 读去重、`LazyToolRegistry` 延迟 Schema 与 `TokenSavingsLedger` 账本 |
+| 网页与桌面控制 | `negiko-browser`, `negiko-computer` | 纯 Rust CDP Ref-DSL (`@b<N>`) 与后台零抢焦 macOS AX (`@c<N>`) 引擎，增量 Delta 补丁、批量宏、防自篡改与本地审批闸门 |
 | 文件差异对比 | `similar` | 在 `negiko-node` 拦截 ACP 文件修改时，快速生成结构化 Unified Diff 行数据 |
 
 ---

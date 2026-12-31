@@ -2080,3 +2080,90 @@ test('UI craft polish: centered CommandPalette overlay, quiet file-read vs expan
   await app.waitFor('inspector-file-tree');
   await app.waitFor('tree-row-lib.rs');
 });
+
+test('v6: Token Savings Ledger, ComputerUse Doctor, External CLI MCP Proxy, Lazy BrowserUse/ComputerUse approvals & SSH Askpass dialog', async () => {
+  // 1. Local mode: verify Token Saver pill + Settings cards + ComputerUse Doctor + MCP Proxy copy
+  await using local = await open('./tests/Scenario.tsx', {
+    width: 1280,
+    height: 1000,
+    platform: 'macos',
+    host: { params: { localScenario: true } },
+    storage: { 'negiko.locale': 'zh-CN' },
+  });
+  await local.waitFor('sidebar-toksave-pill');
+  expect(local.texts()).toContain('已省 5.0k');
+
+  // Clicking sidebar-toksave-pill opens Settings -> General with settings-toksave-card
+  await local.press('sidebar-toksave-pill');
+  await local.waitFor('settings-toksave-card');
+  expect(local.texts().join(' ')).toContain('Token 节省账本');
+  expect(local.texts().join(' ')).toContain('5.0k');
+  expect(local.texts().join(' ')).toContain('4.8k → 1.2k');
+  expect(local.texts().join(' ')).toContain('75%');
+
+  // Nodes tab: ComputerUse Doctor queries computer.doctor and rechecks
+  await local.press('Nodes');
+  await local.waitFor('settings-computer-doctor');
+  await local.waitFor('已就绪');
+  expect(local.texts().join(' ')).toContain('无障碍控制 (AX)');
+  expect(local.texts().join(' ')).toContain('后台窗口截图');
+  expect(local.texts().join(' ')).toContain('请在系统设置中启用屏幕录制权限。');
+  await local.press('refresh-computer-doctor');
+  await local.waitUntil(() => !local.texts().join(' ').includes('请在系统设置中启用屏幕录制权限。'));
+
+  // CLI & Recipes tab: External CLI MCP Proxy card + 1-click copy
+  await local.press('CLI & Recipes');
+  await local.waitFor('settings-mcp-proxy-card');
+  await local.press('copy-mcp-proxy-config');
+  expect(local.clipboard()).toContain('"negikod"');
+  expect(local.clipboard()).toContain('"mcp-proxy"');
+  await local.press('Close');
+
+  // 2. Resident Bot: enable BrowserUse & ComputerUse switches, run lazy activation + approval gates
+  await local.press('Edit Bot');
+  await local.waitFor('bot-browser-tools-switch');
+  await local.press('bot-browser-tools-switch');
+  await local.press('bot-computer-tools-switch');
+  await local.press('Save Bot');
+  await local.waitFor('composer');
+
+  await local.type('composer', 'v6-browser-and-computer');
+  await local.press('Send');
+
+  // First approval gate: Browser @b1: Checkout -> Allow once -> browser.decide -> seamless retry
+  await local.waitFor('Browser @b1: Checkout');
+  await local.press('Allow once');
+
+  // Second approval gate: Computer @c1: Delete Note -> Allow once -> computer.decide -> seamless retry
+  await local.waitFor('Computer @c1: Delete Note');
+  await local.press('Allow once');
+
+  await local.waitUntil(() => local.texts().join(' ').includes('v6 自动化全部完成'));
+  // Quiet 1-line tool traces (no dark command card, no raw snapshot body dumped)
+  await local.waitFor('tool-trace-row');
+  expect(local.layout('tool-command-card')).toBeNull();
+  expect(local.texts().join(' ')).not.toContain('SNAPSHOT_SECRET_BODY_DO_NOT_DUMP');
+  expect(local.texts().join(' ')).toContain('启用工具组 · browser');
+  expect(local.texts().join(' ')).toContain('打开网页 · https://example.com');
+  expect(local.texts().join(' ')).toContain('页面操作 · @b1');
+  expect(local.texts().join(' ')).toContain('桌面操作 · @c1');
+
+  // 3. SSH Askpass modal: centered dialog handling ssh.auth_prompt -> ssh.auth_reply
+  await local.press('Studio');
+  await local.press('+ Terminal');
+  await local.press('打开终端');
+  await local.waitFor('terminal-grid');
+  await local.paste('terminal-input', { text: ':askpass' });
+  await local.waitFor('ssh-auth-dialog');
+  const dlg = local.layout('ssh-auth-dialog')!;
+  expect(dlg.width).toBeGreaterThanOrEqual(380);
+  expect(dlg.x).toBeGreaterThan(200);
+  expect(local.texts().join(' ')).toContain('SSH 身份验证');
+  expect(local.texts().join(' ')).toContain('gpu-box');
+  await local.type('ssh-auth-input', 's3cr3t-pass');
+  await local.press('ssh-auth-submit');
+  await local.waitUntil(() => !local.layout('ssh-auth-dialog'));
+  await runCmd(local, 'terminal-transcript');
+  expect(local.texts().join(' ')).toContain('askpass_reply=s3cr3t-pass');
+  await local.press('Close');
+});

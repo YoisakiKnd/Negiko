@@ -24,9 +24,23 @@ const COMMAND_TOOL_KINDS = new Set([
 
 export function isTerminalCommandTool(tool: Tool): boolean {
   const kind = (tool.kind || '').trim().toLowerCase();
+  if (
+    kind === 'activate_tool_group' ||
+    kind.startsWith('browser_') ||
+    kind.startsWith('computer_')
+  ) {
+    return false;
+  }
   if (kind && COMMAND_TOOL_KINDS.has(kind)) return true;
   const name = tool.name.trim();
   const lower = name.toLowerCase();
+  if (
+    lower === 'activate_tool_group' ||
+    lower.startsWith('browser_') ||
+    lower.startsWith('computer_')
+  ) {
+    return false;
+  }
   if (COMMAND_TOOL_KINDS.has(lower)) return true;
   return (
     name.startsWith('`') ||
@@ -76,6 +90,9 @@ function isStatusFailed(status: string): boolean {
 
 function traceIconFor(tool: Tool): Glyph {
   const k = (tool.kind || tool.name).toLowerCase();
+  if (k === 'activate_tool_group') return 'sparkles';
+  if (k.startsWith('browser_')) return 'globe';
+  if (k.startsWith('computer_')) return 'cpu';
   if (k.includes('search') || k.includes('grep') || k.includes('find')) return 'search';
   if (k.includes('fetch') || k.includes('web') || k.includes('url')) return 'globe';
   if (k.includes('write') || k.includes('edit') || k.includes('patch')) return 'edit';
@@ -84,26 +101,85 @@ function traceIconFor(tool: Tool): Glyph {
   return 'sparkles';
 }
 
-function parseArgField(tool: Tool, keys: string[]): string {
-  if (!tool.args) return '';
+function parseArgsObj(tool: Tool): Record<string, unknown> | null {
+  if (!tool.args) return null;
   try {
-    const parsed = JSON.parse(tool.args) as Record<string, unknown>;
-    for (const k of keys) {
-      if (typeof parsed[k] === 'string' && parsed[k]!.toString().trim()) {
-        return String(parsed[k]).trim();
-      }
+    const parsed = JSON.parse(tool.args);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
     }
   } catch {
-    /* Ignore non-JSON args */
+    /* Ignore partial or non-JSON args */
+  }
+  return null;
+}
+
+function parseArgField(tool: Tool, keys: string[]): string {
+  const parsed = parseArgsObj(tool);
+  if (!parsed) return '';
+  for (const k of keys) {
+    if (typeof parsed[k] === 'string' && parsed[k]!.toString().trim()) {
+      return String(parsed[k]).trim();
+    }
   }
   return '';
 }
 
+function extractStepTarget(parsed: Record<string, unknown> | null): string {
+  if (!parsed) return '';
+  const step = parsed.step as Record<string, unknown> | undefined;
+  if (step && typeof step === 'object') {
+    const target = step.target_ref ?? step.url ?? step.key_chord ?? step.key ?? step.action;
+    if (typeof target === 'string' && target.trim()) return target.trim();
+  }
+  const direct = parsed.target_ref ?? parsed.url ?? parsed.bundle_id ?? parsed.group;
+  if (typeof direct === 'string' && direct.trim()) return direct.trim();
+  return '';
+}
+
 function formatTraceLabel(tool: Tool): string {
+  const kind = (tool.kind || tool.name).trim().toLowerCase();
+  const parsed = parseArgsObj(tool);
+  if (kind === 'activate_tool_group') {
+    const group = parseArgField(tool, ['group']) || 'tools';
+    return t('msg.toolActivateGroup', { group });
+  }
+  if (kind === 'browser_open') {
+    const target = parseArgField(tool, ['url']) || 'URL';
+    return t('msg.toolBrowserOpen', { target });
+  }
+  if (kind === 'browser_snapshot') return t('msg.toolBrowserSnapshot');
+  if (kind === 'browser_act') {
+    const target = extractStepTarget(parsed) || 'page';
+    return t('msg.toolBrowserAct', { target });
+  }
+  if (kind === 'browser_batch') {
+    const count = Array.isArray(parsed?.steps) ? parsed.steps.length : 1;
+    return t('msg.toolBrowserBatch', { count });
+  }
+  if (kind === 'browser_screenshot') return t('msg.toolBrowserScreenshot');
+  if (kind === 'browser_close') return t('msg.toolBrowserClose');
+  if (kind === 'computer_doctor') return t('msg.toolComputerDoctor');
+  if (kind === 'computer_list_apps') return t('msg.toolComputerListApps');
+  if (kind === 'computer_launch_app') {
+    const target = parseArgField(tool, ['bundle_id']) || 'app';
+    return t('msg.toolComputerLaunchApp', { target });
+  }
+  if (kind === 'computer_snapshot') return t('msg.toolComputerSnapshot');
+  if (kind === 'computer_act') {
+    const target = extractStepTarget(parsed) || 'window';
+    return t('msg.toolComputerAct', { target });
+  }
+  if (kind === 'computer_batch') {
+    const count = Array.isArray(parsed?.steps) ? parsed.steps.length : 1;
+    return t('msg.toolComputerBatch', { count });
+  }
+  if (kind === 'computer_screenshot') return t('msg.toolComputerScreenshot');
+  if (kind === 'computer_close') return t('msg.toolComputerClose');
+
   if (appLocale() === 'en') {
     return tool.name + ' · ' + tool.status;
   }
-  const kind = (tool.kind || '').toLowerCase();
   const rawName = tool.name.trim();
   const argTarget =
     tool.path || parseArgField(tool, ['path', 'file_path', 'file', 'query', 'pattern', 'url']);

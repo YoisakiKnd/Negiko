@@ -55,6 +55,18 @@ export function Tune(props: { spec: Signal<BotSpec> }) {
           checked={!!spec().mcp_tools}
           set={(mcp_tools) => set({ mcp_tools })}
         />
+        <Flag
+          id="bot-browser-tools-switch"
+          text={t('editor.enableBrowserTools')}
+          checked={!!spec().browser_tools}
+          set={(browser_tools) => set({ browser_tools })}
+        />
+        <Flag
+          id="bot-computer-tools-switch"
+          text={t('editor.enableComputerTools')}
+          checked={!!spec().computer_tools}
+          set={(computer_tools) => set({ computer_tools })}
+        />
         <Text style={label}>{t('editor.reasoningEffort')}</Text>
         <Segments
           items={effort}

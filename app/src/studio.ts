@@ -1552,9 +1552,15 @@ export class Studio {
       reply &&
       reply.mode === mode &&
       (node === reply.node || (!node && p.op === 'error')) &&
-      !['acp.event', 'acp.closed', 'pty.closed', 'local.recipe_finished', 'subagent.completed'].includes(
-        p.op,
-      )
+      ![
+        'acp.event',
+        'acp.closed',
+        'pty.closed',
+        'local.recipe_finished',
+        'subagent.completed',
+        'bot.event',
+        'ssh.auth_prompt',
+      ].includes(p.op)
     ) {
       clearTimeout(reply.timer);
       this.pending.delete(frame.id);
@@ -2187,6 +2193,7 @@ export class Studio {
         p.dismissPending(end);
         this.refreshGit(p);
         this.persistRecord(p);
+        void this.w.refreshTokenSavings();
         break;
       }
     }

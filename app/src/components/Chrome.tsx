@@ -158,6 +158,20 @@ export function SidebarFooter(props: {
     if (u.remaining_percent != null) return Math.round(u.remaining_percent) + '%';
     return '∞';
   };
+  const savedTotal = () => {
+    const s = w.tokenSavings();
+    return s ? s.saved_tool_tokens + s.lazy_schema_saved_tokens : 0;
+  };
+  const savedLabel = () => {
+    const n = savedTotal();
+    const formatted =
+      n >= 1_000_000
+        ? (n / 1_000_000).toFixed(1) + 'M'
+        : n >= 1_000
+          ? (n / 1_000).toFixed(1) + 'k'
+          : String(n);
+    return t('toksave.pill', { count: formatted });
+  };
 
   return (
     <View
@@ -283,6 +297,36 @@ export function SidebarFooter(props: {
             </Text>
             <Text style={{ fontSize: 10, color: colors().muted, fontVariant: ['tabular-nums'] }}>
               {(w.usage()?.online_nodes ?? 0) + 'N'}
+            </Text>
+          </View>
+        </If>
+        <If when={savedTotal() > 0}>
+          <View
+            role="button"
+            testID="sidebar-toksave-pill"
+            accessibilityLabel={savedLabel()}
+            onPress={() => w.settings.set('General')}
+            hoverStyle={{ backgroundColor: colors().hover }}
+            style={{
+              ...row,
+              paddingHorizontal: 6,
+              paddingVertical: 2,
+              borderRadius: 6,
+              backgroundColor: colors().subtle,
+              borderWidth: 1,
+              borderColor: colors().line,
+              cursor: 'pointer',
+            }}
+          >
+            <Text
+              style={{
+                fontSize: 10,
+                fontWeight: 600,
+                color: colors().jade,
+                fontVariant: ['tabular-nums'],
+              }}
+            >
+              {savedLabel()}
             </Text>
           </View>
         </If>

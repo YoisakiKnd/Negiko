@@ -64,7 +64,7 @@ export type StreamEvent =
       locations?: FileLocation[];
     }
   | { kind: 'tool_call_args_delta'; call_id: string; args_chunk: string }
-  | { kind: 'turn_completed'; stop_reason: string; usage?: Usage | null }
+  | { kind: 'turn_completed'; response_id?: string | null; stop_reason: string; usage?: Usage | null }
   | { kind: 'error'; code: string; message: string };
 export type Frame = {
   id: string;
@@ -73,7 +73,8 @@ export type Frame = {
     | StudioOp
     | { op: 'node.pong'; timestamp_ms: number }
     | { op: 'node.presence'; nodes: NodeInfo[] }
-    | { op: 'bot.event'; thread_id: string; event: StreamEvent }
+    | { op: 'bot.event'; thread_id: string; event: AgentEvent }
+    | { op: 'ssh.auth_prompt'; prompt_id: string; host_id: string; prompt: string; echo: boolean }
     | { op: 'error'; code: string; message: string }
     | { op: 'ack' }
     | { op: 'node.policy'; security_mode: Policy };
@@ -235,11 +236,92 @@ export type GitStashEntry = {
 };
 export type FileEntry = { name: string; is_dir: boolean; size_bytes: number | null };
 export type Usage = {
+  saved_input_tokens?: number;
   input_tokens: number;
   output_tokens: number;
   cache_read_input_tokens?: number;
   cache_creation_input_tokens?: number;
   reasoning_tokens: number;
+};
+
+export type TokenSavingsSnapshot = {
+  raw_tool_tokens: number;
+  compressed_tool_tokens: number;
+  saved_tool_tokens: number;
+  dedup_hits: number;
+  lazy_schema_saved_tokens: number;
+  provider_cache_read_tokens: number;
+  provider_cache_write_tokens: number;
+  provider_uncached_input_tokens: number;
+};
+
+export type BrowserGate =
+  | { kind: 'human_verification_required'; reason: string; url: string }
+  | { kind: 'approval_required'; target_ref: string; label: string; reason: string };
+
+export type BrowserOutput = {
+  text: string;
+  delta: boolean;
+  raw_tokens: number;
+  emitted_tokens: number;
+  completed_steps: number;
+  gate?: BrowserGate | null;
+  error?: string | null;
+  webp_base64?: string | null;
+};
+
+export type ComputerDoctorReport = {
+  platform: string;
+  ax_trusted: boolean;
+  window_capture_ready: boolean;
+  guidance: string;
+};
+
+export type ComputerRect = { x: number; y: number; w: number; h: number };
+
+export type WindowSummary = {
+  window_id: number;
+  title: string;
+  bounds: ComputerRect;
+  onscreen: boolean;
+};
+
+export type DesktopAppInfo = {
+  pid: number;
+  bundle_id: string;
+  name: string;
+  windows: WindowSummary[];
+  frontmost: boolean;
+};
+
+export type ComputerGate =
+  | { kind: 'ax_permission_required'; guidance: string }
+  | { kind: 'window_capture_required'; guidance: string }
+  | { kind: 'approval_required'; target_ref: string; label: string; reason: string }
+  | { kind: 'target_denied'; reason: string }
+  | { kind: 'unsupported_platform'; guidance: string };
+
+export type ComputerReport = {
+  text: string;
+  delta: boolean;
+  completed_steps: number;
+  raw_ax_tokens: number;
+  emitted_tokens: number;
+  ax_coverage_score: number;
+  gate?: ComputerGate | null;
+  error?: string | null;
+  png_base64?: string | null;
+  doctor?: ComputerDoctorReport | null;
+  apps?: DesktopAppInfo[] | null;
+};
+
+export type SshAuthPrompt = {
+  prompt_id: string;
+  host_id: string;
+  prompt: string;
+  echo: boolean;
+  mode: Mode;
+  target_node_id?: string | null;
 };
 export type AgentDefinition = {
   driver?: AgentDriver;
@@ -387,7 +469,10 @@ export type StudioOp =
       external_session_id?: string | null;
     }
   | { op: 'pty.opened'; session_id: string }
-  | { op: 'pty.foreground_state'; session_id: string; foreground_program: string | null }
+  | { op: 'pty.foreground_state'; session_id: string; foreground_program: string | null; live_cwd?: string | null }
+  | { op: 'token.savings_state'; snapshot: TokenSavingsSnapshot }
+  | { op: 'browser.session_output'; session_id: string; output: BrowserOutput }
+  | { op: 'computer.output'; session_id: string | null; output: ComputerReport }
   | { op: 'ssh.host_entries'; configured: SshHostProfile[]; discovered: SshHostProfile[] }
   | { op: 'sftp.entries'; path: string; entries: FileEntry[] }
   | ({ op: 'monitor.snapshot' } & MonitorData)

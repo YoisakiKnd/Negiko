@@ -13,6 +13,8 @@ import {
   type Policy,
   type Provider,
   type Session,
+  type SshAuthPrompt,
+  type TokenSavingsSnapshot,
   type User,
   type WorkspaceNotice,
 } from './types';
@@ -143,6 +145,7 @@ export class Workspace {
   }
   openSettings() {
     this.settings.set(this.mode() === 'Local' || this.account() ? 'Providers' : 'Account');
+    void this.refreshTokenSavings();
   }
   readonly notice = signal('');
 
@@ -153,6 +156,8 @@ export class Workspace {
   readonly info = signal<LocalInfo | null>(null);
   readonly account = signal<User | null>(null);
   readonly usage = signal<AccountUsage | null>(null);
+  readonly tokenSavings = signal<TokenSavingsSnapshot | null>(null);
+  readonly sshAuthPrompt = signal<SshAuthPrompt | null>(null);
   readonly toasts = signal<ToastItem[]>([]);
   readonly origin = signal('http://127.0.0.1:8787');
   readonly localProviders = signal<Provider[]>([]);
@@ -267,6 +272,33 @@ export class Workspace {
     } catch {
       /* Endpoint optional in mock fixtures */
     }
+  }
+  async refreshTokenSavings() {
+    if (this.closed) return;
+    const localOnline = this.local.nodes().find((n) => n.online);
+    const targetNode =
+      this.mode() === 'Local'
+        ? localOnline?.node_id
+        : (this.cloud.nodes().find((n) => n.online)?.node_id ?? localOnline?.node_id);
+    if (!targetNode) return;
+    try {
+      const r = await this.studio.request(targetNode, { op: 'token.savings_query' });
+      if (!this.closed && r.op === 'token.savings_state') {
+        this.tokenSavings.set(r.snapshot);
+      }
+    } catch {
+      /* Optional in older nodes or mocks */
+    }
+  }
+  replySshAuth(secret: string | null) {
+    const prompt = this.sshAuthPrompt();
+    if (!prompt) return;
+    this.sshAuthPrompt.set(null);
+    const link = prompt.mode === 'Local' ? this.local : this.cloud;
+    const target = prompt.mode === 'Local' ? null : (prompt.target_node_id ?? null);
+    void link
+      .send({ op: 'ssh.auth_reply', prompt_id: prompt.prompt_id, secret }, crypto.randomUUID(), target)
+      .catch((e) => this.fail(e));
   }
   async run(work: () => void | Promise<void>) {
     if (this.busy() || this.closed) return;
@@ -508,7 +540,9 @@ export class Workspace {
         prior.system_prompt !== spec.system_prompt ||
         prior.provider_id !== spec.provider_id ||
         prior.model !== spec.model ||
-        prior.tools !== spec.tools
+        prior.tools !== spec.tools ||
+        prior.browser_tools !== spec.browser_tools ||
+        prior.computer_tools !== spec.computer_tools
       )
         bot.resetSession();
       bot.spec.set(spec);
@@ -542,6 +576,17 @@ export class Workspace {
     if (p.op === 'node.presence') {
       if (mode === 'Local') this.refreshLocal();
       if (mode === this.mode()) for (const bot of this.bots()) if (!bot.node()) bot.lost(mode);
+      if (p.nodes.some((n) => n.online)) void this.refreshTokenSavings();
+    }
+    if (p.op === 'ssh.auth_prompt') {
+      this.sshAuthPrompt.set({
+        prompt_id: p.prompt_id,
+        host_id: p.host_id,
+        prompt: p.prompt,
+        echo: p.echo,
+        mode,
+        target_node_id: frame.target_node_id ?? null,
+      });
     }
     for (const b of this.bots()) b.receive(mode, frame);
   }

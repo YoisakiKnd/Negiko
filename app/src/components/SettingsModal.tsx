@@ -16,9 +16,11 @@ import {
   protocols,
   scopes,
   uuid,
+  type ComputerDoctorReport,
   type Policy,
   type Provider,
   type Scope,
+  type TokenSavingsSnapshot,
   type User,
 } from '../types';
 import { hubOrigin } from '../Transport';
@@ -88,6 +90,190 @@ const providerPresets: ProviderPreset[] = [
     bearer: false,
   },
 ];
+
+function formatCompactTokens(n: number): string {
+  if (n >= 1_000_000) return (n / 1_000_000).toFixed(1) + 'M';
+  if (n >= 1_000) return (n / 1_000).toFixed(1) + 'k';
+  return String(Math.max(0, Math.round(n)));
+}
+
+function cacheHitPercent(snap: TokenSavingsSnapshot): number {
+  const hits = snap.provider_cache_read_tokens;
+  const total =
+    hits + snap.provider_cache_write_tokens + snap.provider_uncached_input_tokens;
+  if (total <= 0) return 0;
+  return Math.round((hits / total) * 100);
+}
+
+const MCP_PROXY_JSON = JSON.stringify(
+  {
+    mcpServers: {
+      negiko: {
+        command: 'negikod',
+        args: ['mcp-proxy'],
+      },
+    },
+  },
+  null,
+  2,
+);
+
+function ComputerDoctorCard(props: { w: Workspace }) {
+  const { w } = props;
+  const report = signal<ComputerDoctorReport | null>(null);
+  const error = signal('');
+  const loading = signal(false);
+  const targetNode = () => {
+    const local = w.local.nodes().find((n) => n.online);
+    if (local) return local.node_id;
+    const trusted = w.cloud.nodes().find((n) => n.online && n.security_mode === 'full_trust');
+    return trusted?.node_id ?? null;
+  };
+  const check = () => {
+    const nodeId = targetNode();
+    if (!nodeId || loading()) return;
+    loading.set(true);
+    error.set('');
+    void w.studio
+      .request(nodeId, { op: 'computer.doctor' })
+      .then((r) => {
+        if (r.op === 'computer.output' && r.output.doctor) {
+          report.set(r.output.doctor);
+        } else if (r.op === 'computer.output' && r.output.gate) {
+          const g = r.output.gate;
+          error.set('guidance' in g ? g.guidance : g.reason);
+        }
+      })
+      .catch((e) => error.set(e instanceof Error ? e.message : String(e)))
+      .finally(() => loading.set(false));
+  };
+  queueMicrotask(() => {
+    if (targetNode()) check();
+  });
+
+  const Badge = (p: { labelText: string; ready: boolean }) => (
+    <View
+      style={{
+        ...row,
+        flex: 1,
+        minWidth: 160,
+        paddingHorizontal: 10,
+        paddingVertical: 7,
+        borderRadius: 8,
+        backgroundColor: colors().subtle,
+        borderWidth: 1,
+        borderColor: colors().line,
+        gap: 6,
+      }}
+    >
+      <View
+        style={{
+          width: 7,
+          height: 7,
+          borderRadius: 4,
+          backgroundColor: p.ready ? colors().jade : colors().amber,
+        }}
+      />
+      <Text style={{ flex: 1, fontSize: 12, fontWeight: 500, color: colors().ink }}>
+        {p.labelText}
+      </Text>
+      <Text
+        style={{
+          fontSize: 11,
+          fontWeight: 600,
+          color: p.ready ? colors().jade : colors().amber,
+        }}
+      >
+        {p.ready ? t('computer.ready') : t('computer.missing')}
+      </Text>
+    </View>
+  );
+
+  return (
+    <View testID="settings-computer-doctor" style={card}>
+      <View style={{ ...row, gap: 8 }}>
+        <Icon name="cpu" size={14} color={colors().jade} />
+        <Text style={{ ...label, flex: 1 }}>{t('computer.doctorTitle')}</Text>
+        <Action
+          size="xs"
+          variant="ghost"
+          icon="refresh"
+          id="refresh-computer-doctor"
+          text={t('computer.recheck')}
+          disabled={loading() || !targetNode()}
+          on={check}
+        />
+      </View>
+      <If
+        when={report()}
+        else={
+          <Text style={{ fontSize: 12, color: colors().muted }}>
+            {error() || (loading() ? t('common.loading') : t('computer.unavailable'))}
+          </Text>
+        }
+      >
+        {(doc) => (
+          <View style={{ gap: 8 }}>
+            <View style={{ ...wrap, gap: 8 }}>
+              <Badge labelText={t('computer.axLabel')} ready={doc().ax_trusted} />
+              <Badge labelText={t('computer.captureLabel')} ready={doc().window_capture_ready} />
+            </View>
+            <If when={(!doc().ax_trusted || !doc().window_capture_ready) && doc().guidance}>
+              <Text style={{ fontSize: 11.5, color: colors().secondary, lineHeight: 17 }}>
+                {doc().guidance}
+              </Text>
+            </If>
+          </View>
+        )}
+      </If>
+    </View>
+  );
+}
+
+function McpProxyCard() {
+  const copied = signal(false);
+  const copy = () => {
+    void Clipboard.writeText(MCP_PROXY_JSON);
+    copied.set(true);
+    setTimeout(() => copied.set(false), 1800);
+  };
+  return (
+    <View testID="settings-mcp-proxy-card" style={card}>
+      <View style={{ ...row, gap: 8 }}>
+        <Icon name="terminal" size={14} color={colors().jade} />
+        <Text style={{ ...label, flex: 1 }}>{t('mcpProxy.title')}</Text>
+        <Action
+          size="xs"
+          variant="subtle"
+          icon={copied() ? 'check' : 'copy'}
+          id="copy-mcp-proxy-config"
+          text={copied() ? t('mcpProxy.copied') : t('mcpProxy.copyConfig')}
+          on={copy}
+        />
+      </View>
+      <Text style={{ fontSize: 12, color: colors().secondary, lineHeight: 17 }}>
+        {t('mcpProxy.desc')}
+      </Text>
+      <View
+        selectable
+        style={{
+          padding: 10,
+          borderRadius: 8,
+          backgroundColor: colors().canvas,
+          borderWidth: 1,
+          borderColor: colors().line,
+        }}
+      >
+        <Text style={{ fontFamily: 'monospace', fontSize: 11.5, color: colors().ink, lineHeight: 17 }}>
+          {MCP_PROXY_JSON}
+        </Text>
+      </View>
+      <Text style={{ fontFamily: 'monospace', fontSize: 11, color: colors().muted }}>
+        {t('mcpProxy.execTip')}
+      </Text>
+    </View>
+  );
+}
 
 function Account(props: { w: Workspace }) {
   const { w } = props;
@@ -685,6 +871,7 @@ function Nodes(props: { w: Workspace }) {
           </View>
         )}
       </If>
+      <ComputerDoctorCard w={w} />
     </View>
   );
 }
@@ -692,8 +879,97 @@ function Nodes(props: { w: Workspace }) {
 function General(props: { w: Workspace }) {
   const { w } = props;
   const thresholds = ['80', '85', '90', '95'];
+  const snap = () => w.tokenSavings();
+  const netSaved = () => {
+    const s = snap();
+    return s ? s.saved_tool_tokens + s.lazy_schema_saved_tokens : 0;
+  };
+  const StatTile = (p: { title: string; value: string; sub?: string; accent?: boolean }) => (
+    <View
+      style={{
+        flex: 1,
+        minWidth: 165,
+        padding: 10,
+        borderRadius: 9,
+        borderCurve: 'continuous',
+        backgroundColor: colors().subtle,
+        borderWidth: 1,
+        borderColor: colors().line,
+        gap: 3,
+      }}
+    >
+      <Text style={{ fontSize: 11, color: colors().muted, numberOfLines: 1 }}>{p.title}</Text>
+      <Text
+        style={{
+          fontSize: 15,
+          fontWeight: 700,
+          color: p.accent ? colors().jade : colors().ink,
+          fontVariant: ['tabular-nums'],
+        }}
+      >
+        {p.value}
+      </Text>
+      <If when={p.sub}>
+        <Text
+          style={{
+            fontSize: 11,
+            color: colors().secondary,
+            fontVariant: ['tabular-nums'],
+            numberOfLines: 1,
+          }}
+        >
+          {p.sub!}
+        </Text>
+      </If>
+    </View>
+  );
   return (
     <View style={{ gap: 12 }}>
+      <View testID="settings-toksave-card" style={card}>
+        <View style={{ ...row, gap: 6 }}>
+          <Icon name="activity" size={14} color={colors().jade} />
+          <Text style={{ ...label, flex: 1 }}>{t('toksave.title')}</Text>
+          <Action
+            size="xs"
+            variant="ghost"
+            compact
+            icon="refresh"
+            id="refresh-toksave"
+            text={t('common.refresh')}
+            on={() => void w.refreshTokenSavings()}
+          />
+        </View>
+        <If
+          when={snap()}
+          else={<Text style={{ fontSize: 12, color: colors().muted }}>{t('toksave.empty')}</Text>}
+        >
+          {(s) => (
+            <View style={{ ...wrap, gap: 8 }}>
+              <StatTile
+                title={t('toksave.netSaved')}
+                value={formatCompactTokens(netSaved())}
+                accent={netSaved() > 0}
+              />
+              <StatTile
+                title={t('toksave.toolCompress')}
+                value={`${formatCompactTokens(s().raw_tool_tokens)} → ${formatCompactTokens(s().compressed_tool_tokens)}`}
+              />
+              <StatTile
+                title={t('toksave.dedupAndLazy')}
+                value={t('toksave.dedupHits', {
+                  hits: s().dedup_hits,
+                  lazy: formatCompactTokens(s().lazy_schema_saved_tokens),
+                })}
+              />
+              <StatTile
+                title={t('toksave.cacheHits')}
+                value={`${formatCompactTokens(s().provider_cache_read_tokens)} · ${cacheHitPercent(s())}%`}
+              />
+            </View>
+          )}
+        </If>
+      </View>
+
       <View style={card}>
         <Text style={label}>{t('settings.language')}</Text>
         <View style={{ ...row, gap: 8 }}>
@@ -758,6 +1034,7 @@ export function SettingsModal(props: { w: Workspace }) {
   const { w } = props;
   const tab = signal<SettingsCategory>(w.settings() ?? 'General');
   const compact = signal(false);
+  queueMicrotask(() => void w.refreshTokenSavings());
   const close = () => {
     w.notice.set('');
     w.settings.set(null);
@@ -1043,7 +1320,10 @@ export function SettingsModal(props: { w: Workspace }) {
                 <General w={w} />
               </If>
               <If when={tab() === 'CLI & Recipes'}>
-                <Definitions w={w} />
+                <View style={{ gap: 12 }}>
+                  <McpProxyCard />
+                  <Definitions w={w} />
+                </View>
               </If>
               <If when={tab() === 'Account'}>
                 <Account w={w} />

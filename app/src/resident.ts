@@ -6,7 +6,9 @@ import {
   blank,
   uuid,
   type Block,
+  type BrowserOutput,
   type Choice,
+  type ComputerReport,
   type Thread,
   type Message,
   type Frame,
@@ -34,6 +36,8 @@ export type BotSpec = {
   web_tools?: boolean;
   project_rules?: boolean;
   mcp_tools?: boolean;
+  browser_tools?: boolean;
+  computer_tools?: boolean;
   effort: string;
   budget: string;
   temperature: number;
@@ -57,6 +61,8 @@ export const newBot = (name: string, node: string): BotSpec => ({
   web_tools: false,
   project_rules: true,
   mcp_tools: false,
+  browser_tools: false,
+  computer_tools: false,
   effort: '',
   budget: '',
   temperature: 0.7,
@@ -109,6 +115,8 @@ type Flight = {
   user: Message;
   committed?: boolean;
   permissions: Map<string, Pending>;
+  gateRequests: Map<string, Permission>;
+  gateWaiters: Map<string, (perm: Permission) => void>;
   attachments: FileChip[];
   text: string;
   mcpMap: Map<string, { server_id: string; tool_name: string }>;
@@ -519,7 +527,13 @@ export class Resident {
       this.w.notice.set('Use a positive token limit or leave it blank');
       return;
     }
-    const needsNode = b.backend === 'acp' || b.tools || b.mcp_tools || this.w.mode() === 'Local';
+    const needsNode =
+      b.backend === 'acp' ||
+      b.tools ||
+      b.mcp_tools ||
+      b.browser_tools ||
+      b.computer_tools ||
+      this.w.mode() === 'Local';
     if (needsNode && !this.node()) {
       this.w.fail('Bot machine is offline');
       return;
@@ -530,6 +544,8 @@ export class Resident {
       started: Date.now(),
       round: 0,
       permissions: new Map(),
+      gateRequests: new Map(),
+      gateWaiters: new Map(),
       user,
       text,
       attachments: this.attachments(),
@@ -586,6 +602,20 @@ export class Resident {
         } catch {
           /* Ignore optional MCP discovery failures so base chat still runs */
         }
+      }
+      if (b.browser_tools) {
+        activeTools.push({ name: 'browser', description: '', parameters: {} });
+      }
+      if (b.computer_tools) {
+        activeTools.push({ name: 'computer', description: '', parameters: {} });
+      }
+      if (
+        b.web_tools ||
+        (b.mcp_tools && a.mcpMap.size > 0) ||
+        b.browser_tools ||
+        b.computer_tools
+      ) {
+        activeTools.push({ name: 'activate_tool_group', description: '', parameters: {} });
       }
     }
 
@@ -690,6 +720,22 @@ export class Resident {
         if (same && p.op === 'acp.event' && p.session_id === this.session) this.event(a, p.event);
         return;
       }
+      if (p.op === 'bot.event' && p.thread_id === this.thread().id) {
+        if (p.event.kind === 'permission_required') {
+          const waiter = a.gateWaiters.get(p.event.session_id);
+          if (waiter) {
+            a.gateWaiters.delete(p.event.session_id);
+            waiter(p.event);
+          } else {
+            a.gateRequests.set(p.event.session_id, p.event);
+          }
+          return;
+        }
+        if (p.event.kind === 'permission_resolved') {
+          this.resolvePermission(a, p.event.request_id);
+          return;
+        }
+      }
       if (mode !== this.w.mode() || a.id !== f.id || f.target_node_id) return;
       if (p.op === 'error') throw Error(p.message);
       if (p.op === 'bot.event' && p.thread_id === this.thread().id && a.fold) this.event(a, p.event);
@@ -784,7 +830,12 @@ export class Resident {
           [reply.id]: { tools: d.tools, elapsed, duration: Date.now() - a.started, usage: e.usage },
         }));
         const calls = reply.blocks.filter((b): b is Call => b.type === 'tool_use');
-        const hasTools = this.spec().tools || this.spec().web_tools || this.spec().mcp_tools;
+        const hasTools =
+          this.spec().tools ||
+          this.spec().web_tools ||
+          this.spec().mcp_tools ||
+          this.spec().browser_tools ||
+          this.spec().computer_tools;
         if (calls.length && hasTools && this.spec().backend === 'api') {
           void this.continue(a, reply.id, calls).catch((err) => this.failed(a, err));
           return;
@@ -797,6 +848,7 @@ export class Resident {
         this.snippet.set((textOf(reply) || textOf(a.user)).slice(0, 100));
         this.updated.set(Date.now());
         void this.w.persist(this).catch((err) => this.w.fail(err));
+        void this.w.refreshTokenSavings();
         if (this.w.mode() === 'Cloud') void this.w.refreshUsage();
         break;
       }
@@ -897,9 +949,218 @@ export class Resident {
     await this.stream(a);
   }
 
+  private waitForGatePermission(a: Flight, sessionId: string): Promise<Permission | null> {
+    const existing = a.gateRequests.get(sessionId);
+    if (existing) {
+      a.gateRequests.delete(sessionId);
+      return Promise.resolve(existing);
+    }
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        a.gateWaiters.delete(sessionId);
+        resolve(null);
+      }, 2000);
+      a.gateWaiters.set(sessionId, (perm) => {
+        clearTimeout(timer);
+        resolve(perm);
+      });
+    });
+  }
+
+  private promptOnceGate(
+    a: Flight,
+    requestId: string,
+    title: string,
+    detail: string,
+    options: { label: string; id: string }[],
+  ): Promise<string> {
+    this.notifyApproval(title);
+    return new Promise((resolve) => {
+      const entry: Pending = {
+        title,
+        detail,
+        options,
+        answer: (choice) => {
+          this.resolvePermission(a, requestId);
+          resolve(choice);
+        },
+      };
+      a.permissions.set(requestId, entry);
+      if (!this.approval()) this.approval.set(entry);
+    });
+  }
+
+  private formatBrowserOutput(sessionId: string, output: BrowserOutput): string {
+    const parts = [`[session_id=${sessionId}]`];
+    if (output.text.trim()) parts.push(output.text.trim());
+    if (output.webp_base64) parts.push('[Captured WebP screenshot]');
+    return parts.join('\n');
+  }
+
+  private formatComputerReport(sessionId: string | null, output: ComputerReport): string {
+    const parts: string[] = [];
+    if (sessionId) parts.push(`[session_id=${sessionId}]`);
+    if (output.doctor) parts.push(JSON.stringify(output.doctor));
+    if (output.apps) parts.push(JSON.stringify(output.apps));
+    if (output.text.trim()) parts.push(output.text.trim());
+    if (output.png_base64) parts.push('[Captured PNG screenshot]');
+    return parts.join('\n') || 'ok';
+  }
+
+  private async runBrowserTool(
+    a: Flight,
+    name: string,
+    args: Record<string, unknown>,
+    update: (patch: Partial<Tool>) => void,
+  ): Promise<string> {
+    const r = await this.request({
+      op: 'bot.browser_tool_call',
+      thread_id: this.thread().id,
+      name,
+      arguments: args,
+    });
+    if (r.op !== 'browser.session_output') throw Error('Unexpected browser response');
+    const { session_id, output } = r;
+    const gate = output.gate;
+    if (gate) {
+      if (gate.kind === 'human_verification_required') {
+        throw Error(
+          `Human verification required at ${gate.url}: ${gate.reason}. Stop immediately and ask the user to complete verification manually; do not retry or bypass.`,
+        );
+      }
+      if (gate.kind === 'approval_required') {
+        if (this.w.mode() !== 'Local') {
+          throw Error(`Rejected: ${gate.reason}`);
+        }
+        update({ status: 'Review' });
+        const perm = await this.waitForGatePermission(a, session_id);
+        if (!perm || this.active !== a) {
+          throw Error(`Rejected: ${gate.reason}`);
+        }
+        const choice = await this.promptOnceGate(
+          a,
+          perm.request_id,
+          perm.title || `Browser ${gate.target_ref}: ${gate.label}`,
+          perm.detail || gate.reason,
+          perm.options.map((o) => ({ label: labels[o.kind], id: o.id })),
+        );
+        const allow = choice === 'once';
+        await this.request({
+          op: 'browser.decide',
+          session_id,
+          request_id: perm.request_id,
+          allow,
+        });
+        if (!allow || this.active !== a) {
+          throw Error(`Rejected: ${gate.reason}`);
+        }
+        update({ status: 'Running' });
+        if (name === 'browser_batch' && Array.isArray(args.steps)) {
+          const remaining = args.steps.slice(output.completed_steps);
+          if (!remaining.length) return this.formatBrowserOutput(session_id, output);
+          return this.runBrowserTool(a, name, { ...args, steps: remaining }, update);
+        }
+        return this.runBrowserTool(a, name, args, update);
+      }
+    }
+    if (output.error) throw Error(output.error);
+    return this.formatBrowserOutput(session_id, output);
+  }
+
+  private async runComputerTool(
+    a: Flight,
+    name: string,
+    args: Record<string, unknown>,
+    update: (patch: Partial<Tool>) => void,
+  ): Promise<string> {
+    const r = await this.request({
+      op: 'bot.computer_tool_call',
+      thread_id: this.thread().id,
+      name,
+      arguments: args,
+    });
+    if (r.op !== 'computer.output') throw Error('Unexpected computer response');
+    const { session_id, output } = r;
+    const gate = output.gate;
+    if (gate) {
+      if (gate.kind === 'approval_required') {
+        if (this.w.mode() !== 'Local' || !session_id) {
+          throw Error(`Rejected: ${gate.reason}`);
+        }
+        update({ status: 'Review' });
+        const perm = await this.waitForGatePermission(a, session_id);
+        if (!perm || this.active !== a) {
+          throw Error(`Rejected: ${gate.reason}`);
+        }
+        const choice = await this.promptOnceGate(
+          a,
+          perm.request_id,
+          perm.title || `Computer ${gate.target_ref}: ${gate.label}`,
+          perm.detail || gate.reason,
+          perm.options.map((o) => ({ label: labels[o.kind], id: o.id })),
+        );
+        const allow = choice === 'once';
+        await this.request({
+          op: 'computer.decide',
+          session_id,
+          request_id: perm.request_id,
+          allow,
+        });
+        if (!allow || this.active !== a) {
+          throw Error(`Rejected: ${gate.reason}`);
+        }
+        update({ status: 'Running' });
+        if (name === 'computer_batch' && Array.isArray(args.steps)) {
+          const remaining = args.steps.slice(output.completed_steps);
+          if (!remaining.length) return this.formatComputerReport(session_id, output);
+          return this.runComputerTool(a, name, { ...args, steps: remaining }, update);
+        }
+        return this.runComputerTool(a, name, args, update);
+      }
+      if (gate.kind === 'target_denied') {
+        throw Error(gate.reason);
+      }
+      throw Error(gate.guidance);
+    }
+    if (output.error) throw Error(output.error);
+    return this.formatComputerReport(session_id, output);
+  }
+
   private async execute(a: Flight, c: Call, update: (patch: Partial<Tool>) => void) {
     const workspace = this.spec().workspace_dir;
     const args = JSON.parse(c.input_json || '{}');
+
+    // Lazy tool-group activation
+    if (c.name === 'activate_tool_group') {
+      const group = typeof args.group === 'string' ? args.group.trim() : '';
+      if (!group) throw Error('Missing tool group');
+      if (group === 'browser') {
+        await this.request({
+          op: 'bot.browser_tool_call',
+          thread_id: this.thread().id,
+          name: 'activate_tool_group',
+          arguments: { group: 'browser' },
+        });
+      } else if (group === 'computer') {
+        await this.request({
+          op: 'bot.computer_tool_call',
+          thread_id: this.thread().id,
+          name: 'activate_tool_group',
+          arguments: { group: 'computer' },
+        });
+      }
+      return `Activated tool group: ${group}`;
+    }
+
+    // BrowserUse tools
+    if (c.name.startsWith('browser_')) {
+      return this.runBrowserTool(a, c.name, args, update);
+    }
+
+    // ComputerUse tools
+    if (c.name.startsWith('computer_')) {
+      return this.runComputerTool(a, c.name, args, update);
+    }
 
     // Web tools work in Local (Node RPC) OR Cloud (Hub REST, even with 0 paired nodes!)
     if (c.name === 'web_search') {

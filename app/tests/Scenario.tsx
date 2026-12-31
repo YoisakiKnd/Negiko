@@ -1,9 +1,10 @@
 // Headless entry only. Exercise the production socket pump, frame codec,
 // aggregator, app state and UI, substituting just the WebSocket peer.
-import { mount } from 'nsh';
+import { host, mount } from 'nsh';
 import { Window } from 'nsh/desktop';
 import { Shell } from '../src/Shell';
 import { Workspace } from '../src/workspace';
+import { Resident, newBot } from '../src/resident';
 import type { Dial } from '../src/Transport';
 import { uuid } from '../src/types';
 
@@ -73,6 +74,17 @@ const dial: Dial = async (url) => {
   ]);
   let agent = uuid(),
     agentClosed = false;
+  const localMode = host.params.localScenario === true;
+  const nodeId = localMode ? 'local' : 'n1';
+  const browserSid = uuid(),
+    browserReqId = uuid(),
+    computerSid = uuid(),
+    computerReqId = uuid();
+  let browserGranted = false,
+    computerGranted = false,
+    doctorCalls = 0,
+    askpassPty = '';
+  const askpassPromptId = uuid();
   const prompts = new Set<string>();
   const queue: Wire[] = [];
   let resolve: ((s: Wire | null) => void) | undefined;
@@ -126,11 +138,25 @@ const dial: Dial = async (url) => {
           foregroundJobs.set(sid, prog === 'none' ? null : prog);
           return send(Protocol.encodeBinary(2, sid, bytes('fg=' + prog)));
         }
+        if (text === ':askpass') {
+          askpassPty = sid;
+          return emit(
+            uuid(),
+            {
+              op: 'ssh.auth_prompt',
+              prompt_id: askpassPromptId,
+              host_id: 'gpu-box',
+              prompt: 'Enter passphrase for key ~/.ssh/id_ed25519:',
+              echo: false,
+            },
+            localMode ? undefined : 'n1',
+          );
+        }
         send(Protocol.encodeBinary(2, sid, body.length === 1 && body[0] === 3 ? bytes('SIGINT') : body));
         return;
       }
       const { id, payload: p, target_node_id: target } = JSON.parse(data);
-      const reply = (payload: object) => emit(id, payload, 'n1');
+      const reply = (payload: object) => emit(id, payload, localMode ? undefined : 'n1');
       const acp = (event: object, sid: string = agent) =>
         reply({ op: 'acp.event', session_id: sid, event });
       const emitPiState = () =>
@@ -173,10 +199,223 @@ const dial: Dial = async (url) => {
         p.op.startsWith('subagent.') ||
         p.op.startsWith('ssh.') ||
         p.op.startsWith('sftp.') ||
-        p.op.startsWith('monitor.')
+        p.op.startsWith('monitor.') ||
+        p.op.startsWith('token.') ||
+        p.op.startsWith('browser.') ||
+        p.op.startsWith('computer.') ||
+        p.op === 'bot.browser_tool_call' ||
+        p.op === 'bot.computer_tool_call'
       ) {
-        if (target !== 'n1') throw Error('Missing target node');
+        if (!localMode && target !== 'n1') throw Error('Missing target node');
         switch (p.op) {
+          case 'token.savings_query':
+            return reply({
+              op: 'token.savings_state',
+              snapshot: {
+                raw_tool_tokens: 4800,
+                compressed_tool_tokens: 1200,
+                saved_tool_tokens: 3600,
+                dedup_hits: 3,
+                lazy_schema_saved_tokens: 1400,
+                provider_cache_read_tokens: 9000,
+                provider_cache_write_tokens: 1000,
+                provider_uncached_input_tokens: 2000,
+              },
+            });
+          case 'computer.doctor': {
+            doctorCalls++;
+            return reply({
+              op: 'computer.output',
+              session_id: null,
+              output: {
+                text: '',
+                delta: false,
+                completed_steps: 0,
+                raw_ax_tokens: 0,
+                emitted_tokens: 0,
+                ax_coverage_score: 0,
+                doctor: {
+                  platform: 'macos',
+                  ax_trusted: true,
+                  window_capture_ready: doctorCalls > 1,
+                  guidance:
+                    doctorCalls > 1
+                      ? ''
+                      : '请在系统设置中启用屏幕录制权限。',
+                },
+              },
+            });
+          }
+          case 'bot.browser_tool_call': {
+            if (p.name === 'activate_tool_group') {
+              if (p.arguments?.group !== 'browser') throw Error('Bad browser group');
+              return reply({ op: 'ack' });
+            }
+            if (p.name === 'browser_open') {
+              return reply({
+                op: 'browser.session_output',
+                session_id: browserSid,
+                output: {
+                  text: 'SNAPSHOT_SECRET_BODY_DO_NOT_DUMP\n@b1 [button] Checkout',
+                  delta: false,
+                  raw_tokens: 600,
+                  emitted_tokens: 80,
+                  completed_steps: 1,
+                },
+              });
+            }
+            if (p.name === 'browser_act') {
+              if (!browserGranted) {
+                reply({
+                  op: 'bot.event',
+                  thread_id: p.thread_id,
+                  event: {
+                    kind: 'permission_required',
+                    request_id: browserReqId,
+                    session_id: browserSid,
+                    title: 'Browser @b1: Checkout',
+                    detail: 'Sensitive action requires operator approval',
+                    options: [
+                      { id: 'once', label: 'Allow once', kind: 'allow_once' },
+                      { id: 'deny', label: 'Deny', kind: 'deny' },
+                    ],
+                  },
+                });
+                return reply({
+                  op: 'browser.session_output',
+                  session_id: browserSid,
+                  output: {
+                    text: '',
+                    delta: false,
+                    raw_tokens: 0,
+                    emitted_tokens: 0,
+                    completed_steps: 0,
+                    gate: {
+                      kind: 'approval_required',
+                      target_ref: '@b1',
+                      label: 'Checkout',
+                      reason: 'Sensitive action requires operator approval',
+                    },
+                  },
+                });
+              }
+              browserGranted = false;
+              return reply({
+                op: 'browser.session_output',
+                session_id: browserSid,
+                output: {
+                  text: '[Browser Delta] Clicked @b1 -> order confirmed',
+                  delta: true,
+                  raw_tokens: 300,
+                  emitted_tokens: 40,
+                  completed_steps: 1,
+                },
+              });
+            }
+            throw Error('Unknown mock browser tool: ' + p.name);
+          }
+          case 'browser.decide': {
+            if (p.session_id !== browserSid || p.request_id !== browserReqId)
+              throw Error('Bad browser decision');
+            browserGranted = !!p.allow;
+            reply({
+              op: 'bot.event',
+              thread_id: browserSid,
+              event: {
+                kind: 'permission_resolved',
+                request_id: browserReqId,
+                chosen_option_id: p.allow ? 'once' : 'deny',
+                decided_by: 'local',
+              },
+            });
+            return reply({ op: 'ack' });
+          }
+          case 'bot.computer_tool_call': {
+            if (p.name === 'activate_tool_group') {
+              if (p.arguments?.group !== 'computer') throw Error('Bad computer group');
+              return reply({ op: 'ack' });
+            }
+            if (p.name === 'computer_act') {
+              if (!computerGranted) {
+                reply({
+                  op: 'bot.event',
+                  thread_id: p.thread_id,
+                  event: {
+                    kind: 'permission_required',
+                    request_id: computerReqId,
+                    session_id: computerSid,
+                    title: 'Computer @c1: Delete Note',
+                    detail: 'Destructive desktop click requires approval',
+                    options: [
+                      { id: 'once', label: 'Allow once', kind: 'allow_once' },
+                      { id: 'deny', label: 'Deny', kind: 'deny' },
+                    ],
+                  },
+                });
+                return reply({
+                  op: 'computer.output',
+                  session_id: computerSid,
+                  output: {
+                    text: '',
+                    delta: false,
+                    completed_steps: 0,
+                    raw_ax_tokens: 0,
+                    emitted_tokens: 0,
+                    ax_coverage_score: 0.9,
+                    gate: {
+                      kind: 'approval_required',
+                      target_ref: '@c1',
+                      label: 'Delete Note',
+                      reason: 'Destructive desktop click requires approval',
+                    },
+                  },
+                });
+              }
+              computerGranted = false;
+              return reply({
+                op: 'computer.output',
+                session_id: computerSid,
+                output: {
+                  text: '[Computer Delta] Clicked @c1 -> note deleted',
+                  delta: true,
+                  completed_steps: 1,
+                  raw_ax_tokens: 500,
+                  emitted_tokens: 50,
+                  ax_coverage_score: 0.95,
+                },
+              });
+            }
+            throw Error('Unknown mock computer tool: ' + p.name);
+          }
+          case 'computer.decide': {
+            if (p.session_id !== computerSid || p.request_id !== computerReqId)
+              throw Error('Bad computer decision');
+            computerGranted = !!p.allow;
+            reply({
+              op: 'bot.event',
+              thread_id: computerSid,
+              event: {
+                kind: 'permission_resolved',
+                request_id: computerReqId,
+                chosen_option_id: p.allow ? 'once' : 'deny',
+                decided_by: 'local',
+              },
+            });
+            return reply({ op: 'ack' });
+          }
+          case 'ssh.auth_reply': {
+            if (p.prompt_id !== askpassPromptId) throw Error('Bad askpass prompt_id');
+            if (askpassPty) {
+              send(
+                Protocol.encodeBinary(
+                  2,
+                  askpassPty,
+                  bytes('askpass_reply=' + (p.secret ?? '<cancelled>')),
+                ),
+              );
+            }
+            return reply({ op: 'ack' });
+          }
           case 'monitor.query': {
             monitorPolls++;
             const gib = 1024 * 1024 * 1024;
@@ -920,11 +1159,11 @@ const dial: Dial = async (url) => {
           op: 'node.presence',
           nodes: [
             {
-              node_id: 'n1',
+              node_id: nodeId,
               display_name: 'Build Mac',
               os_info: 'macOS',
               online: true,
-              security_mode: 'prompt_high_risk',
+              security_mode: localMode ? 'full_trust' : 'prompt_high_risk',
               agents: ['claude', 'codex', 'pi', 'agy'],
               allowed_roots: ['/work'],
               recipes: ['lint', 'watch'],
@@ -969,6 +1208,77 @@ const dial: Dial = async (url) => {
           throw Error('Attachment replay failed');
         event({ kind: 'text_delta', text: 'Received 4 attachments' });
         return event({ kind: 'turn_completed', stop_reason: 'end_turn' });
+      }
+      if (instruction === 'v6-browser-and-computer') {
+        const toolNames = (p.tools ?? []).map((t: { name: string }) => t.name);
+        if (
+          !toolNames.includes('browser') ||
+          !toolNames.includes('computer') ||
+          !toolNames.includes('activate_tool_group')
+        ) {
+          throw Error('Missing lazy v6 tool markers: ' + toolNames.join(','));
+        }
+        const toolMsgs = p.messages.filter((m: { role: string }) => m.role === 'tool');
+        if (toolMsgs.length === 0) {
+          event({ kind: 'tool_call_started', call_id: 'act-b', name: 'activate_tool_group' });
+          event({
+            kind: 'tool_call_args_delta',
+            call_id: 'act-b',
+            args_chunk: JSON.stringify({ group: 'browser' }),
+          });
+          event({ kind: 'tool_call_started', call_id: 'act-c', name: 'activate_tool_group' });
+          event({
+            kind: 'tool_call_args_delta',
+            call_id: 'act-c',
+            args_chunk: JSON.stringify({ group: 'computer' }),
+          });
+          return event({ kind: 'turn_completed', stop_reason: 'tool_calls' });
+        }
+        if (toolMsgs.length === 1) {
+          event({ kind: 'tool_call_started', call_id: 'b-open', name: 'browser_open' });
+          event({
+            kind: 'tool_call_args_delta',
+            call_id: 'b-open',
+            args_chunk: JSON.stringify({ url: 'https://example.com' }),
+          });
+          event({ kind: 'tool_call_started', call_id: 'b-act', name: 'browser_act' });
+          event({
+            kind: 'tool_call_args_delta',
+            call_id: 'b-act',
+            args_chunk: JSON.stringify({
+              session_id: browserSid,
+              step: { action: 'click', target_ref: '@b1' },
+            }),
+          });
+          event({ kind: 'tool_call_started', call_id: 'c-act', name: 'computer_act' });
+          event({
+            kind: 'tool_call_args_delta',
+            call_id: 'c-act',
+            args_chunk: JSON.stringify({
+              session_id: computerSid,
+              step: { action: 'click', target_ref: '@c1' },
+            }),
+          });
+          return event({ kind: 'turn_completed', stop_reason: 'tool_calls' });
+        }
+        const resultsText = last.blocks.map((b: { content?: string }) => b.content ?? '').join(' | ');
+        if (!resultsText.includes('order confirmed') || !resultsText.includes('note deleted')) {
+          throw Error('Expected approved browser & computer deltas, got: ' + resultsText);
+        }
+        event({ kind: 'text_delta', text: 'v6 自动化全部完成' });
+        return event({
+          kind: 'turn_completed',
+          response_id: 'resp_v6_done',
+          stop_reason: 'end_turn',
+          usage: {
+            saved_input_tokens: 1800,
+            input_tokens: 120,
+            output_tokens: 30,
+            reasoning_tokens: 0,
+            cache_read_input_tokens: 90,
+            cache_creation_input_tokens: 0,
+          },
+        });
       }
       if (instruction === 'web_and_mcp') {
         if (last.role !== 'tool') {
@@ -1070,6 +1380,30 @@ const dial: Dial = async (url) => {
 };
 function Client() {
   const w = new Workspace(dial, false);
+  if (host.params.localScenario === true) {
+    w.mode.set('Local');
+    w.localProviders.set([
+      {
+        display_name: 'Local',
+        badge: 'local',
+        provider_id: 'local-p',
+        protocol: 'openai_responses',
+        models: [{ id: 'Alpha' }],
+      },
+    ]);
+    const spec = {
+      ...newBot('Negiko', 'local'),
+      provider_id: 'local-p',
+      model: 'Alpha',
+      workspace_dir: '/work/main',
+    };
+    const bot = new Resident(w, spec);
+    w.bots.set([bot]);
+    w.selected.set(bot);
+    queueMicrotask(() => {
+      w.local.open('ws://127.0.0.1/api/v1/ws?token=session');
+    });
+  }
   return <Shell w={w} />;
 }
 mount(() => <Window id="main">{Client}</Window>);
