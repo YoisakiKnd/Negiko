@@ -284,7 +284,12 @@ impl NodeHandle {
                         .await?;
                     self.authorize(origin)?;
                 }
-                execute(&root, &command, timeout_ms).await
+                let mut result = execute(&root, &command, timeout_ms).await?;
+                if let Op::LocalExecOutput { stdout, stderr, .. } = &mut result {
+                    *stdout = self.0.savings.compress(Some(&command), stdout).await;
+                    *stderr = self.0.savings.compress(Some(&command), stderr).await;
+                }
+                Ok(result)
             }
             _ => bail!("unsupported workspace operation"),
         }
@@ -404,8 +409,9 @@ async fn execute(root: &Path, command: &str, timeout: Option<u64>) -> Result<Op>
     .await;
     let timed_out = result.is_err();
     let exit_code = result.ok().transpose()?.and_then(|(s, _, _)| s.code());
-    let stdout = bounded(out, LIMIT);
-    let stderr = bounded(err, LIMIT - stdout.len());
+    // A flood on stdout must not consume the space for the failure on stderr.
+    let stderr = bounded(err, LIMIT);
+    let stdout = bounded(out, LIMIT - stderr.len());
     Ok(Op::LocalExecOutput {
         exit_code,
         stdout,

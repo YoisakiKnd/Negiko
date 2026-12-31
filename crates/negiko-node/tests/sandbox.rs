@@ -168,8 +168,16 @@ async fn sibling_workspace_is_not_a_capability() {
                 ..
             }
         ));
+        // The sandbox still cuts at 256 KiB (65536 records) before compression.
         assert!(
-            matches!(local(exec("yes abc | head -c 400000",None)).await,Op::LocalExecOutput{stdout,stderr,..} if stdout.len()==262144 && stderr.is_empty())
+            matches!(local(exec("yes abc | head -c 400000",None)).await,Op::LocalExecOutput{stdout,stderr,..} if stdout=="abc\n[... repeated 65535 times]\n" && stderr.is_empty())
+        );
+        let op=local(exec(r#"i=0; while [ $i -lt 250 ]; do echo "test sample_$i ... ok"; i=$((i+1)); done; echo 'FAILED at tests.rs:42'"#,None)).await;
+        assert!(
+            matches!(op,Op::LocalExecOutput{stdout,..} if stdout.contains("250 passing tests") && stdout.contains("FAILED at tests.rs:42"))
+        );
+        assert!(
+            matches!(local(Op::TokenSavingsQuery).await,Op::TokenSavingsState{snapshot} if snapshot.saved_tool_tokens>1000)
         );
         assert!(
             std::process::Command::new("git")

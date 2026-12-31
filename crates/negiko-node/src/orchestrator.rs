@@ -120,7 +120,9 @@ impl NodeHandle {
                                         }
                                     }
                                 }
-                                Event::TurnCompleted { usage, stop_reason } => {
+                                Event::TurnCompleted {
+                                    usage, stop_reason, ..
+                                } => {
                                     break (stop_reason, usage);
                                 }
                                 Event::Error { message, .. } => {

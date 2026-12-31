@@ -5,6 +5,7 @@ pub mod config;
 pub mod hub_connector;
 pub mod local_ops;
 pub mod pty_manager;
+pub mod savings;
 pub mod sftp;
 pub mod ssh;
 
@@ -91,6 +92,7 @@ impl Packet {
 }
 #[derive(Clone)]
 struct Bus {
+    savings: Arc<savings::Savings>,
     local: broadcast::Sender<Packet>,
     hub: Option<broadcast::Sender<Packet>>,
 }
@@ -99,6 +101,7 @@ impl Bus {
     fn scoped(&self, origin: Origin) -> Self {
         Self {
             local: self.local.clone(),
+            savings: self.savings.clone(),
             hub: match origin {
                 Origin::Local => None,
                 Origin::Hub => self.hub.clone(),
@@ -126,6 +129,7 @@ struct Policy {
 }
 
 struct Core {
+    savings: Arc<savings::Savings>,
     config: NodeConfig,
     definitions: Mutex<config::Definitions>,
     catalog_changed: watch::Sender<()>,
@@ -176,10 +180,14 @@ impl NodeHandle {
             *root = canonical_dir(root)?;
         }
         let bus = Bus {
+            savings: Arc::new(savings::Savings::new(
+                config.paths.as_ref().map(|p| p.directory.clone()),
+            )),
             local: broadcast::channel(EVENT_CAPACITY).0,
             hub: Some(broadcast::channel(EVENT_CAPACITY).0),
         };
         Ok(Self(Arc::new(Core {
+            savings: bus.savings.clone(),
             policy: watch::channel(Policy {
                 mode: config.security_mode,
                 disconnect_epoch: 0,
@@ -406,6 +414,12 @@ impl NodeHandle {
         self.authorize(origin)?;
         let core = &self.0;
         let reply = match op {
+            Op::TokenSavingsQuery => Op::TokenSavingsState {
+                snapshot: core.savings.snapshot(None),
+            },
+            Op::SessionTokenSavingsQuery { session_id } => Op::TokenSavingsState {
+                snapshot: core.savings.snapshot(Some(session_id)),
+            },
             Op::NodePolicy { security_mode } => {
                 ensure!(
                     origin == Origin::Local,
@@ -871,12 +885,13 @@ impl NodeHandle {
                     .find(|p| p.provider_id == provider_id)
                     .context("unknown local provider")?
                     .clone();
-                let thread = CanonicalThread {
+                let mut thread = CanonicalThread {
                     id: thread_id,
                     title: String::new(),
                     messages,
                 };
                 let client = core.client.clone();
+                let savings = core.savings.clone();
                 let turns = core.turns.clone();
                 let (tx, rx) = oneshot::channel();
                 {
@@ -889,6 +904,10 @@ impl NodeHandle {
                 tokio::spawn(async move {
                     let emit = |event| bus.emit(&id, Op::BotEvent { thread_id, event });
                     let stream = async {
+                        let mut delta = negiko_toksave::project_observations(&mut thread.messages);
+                        let (tools, schema_saved) =
+                            negiko_toksave::project_tools(tools, &thread.messages);
+                        delta.lazy_schema_saved_tokens = schema_saved;
                         let mut req = LlmRequest::new(&model, &thread);
                         req.max_output_tokens = max_output_tokens;
                         req.parse_think_tags = parse_think_tags;
@@ -904,14 +923,30 @@ impl NodeHandle {
                                 &req,
                             )
                             .await?;
-                        while let Some(event) = events.try_next().await? {
+                        while let Some(mut event) = events.try_next().await? {
+                            if let UnifiedEvent::TurnCompleted { usage, .. } = &mut event {
+                                if let Some(u) = usage {
+                                    u.saved_input_tokens = delta.total_saved_tokens();
+                                    delta.provider_cache_read_tokens = u.cache_read_input_tokens;
+                                    delta.provider_cache_write_tokens =
+                                        u.cache_creation_input_tokens;
+                                    delta.provider_uncached_input_tokens = if provider.protocol
+                                        == negiko_protocol::WireProtocol::AnthropicMessages
+                                    {
+                                        u.input_tokens
+                                    } else {
+                                        u.input_tokens.saturating_sub(u.cache_read_input_tokens)
+                                    };
+                                }
+                                savings.record(Some(thread_id), delta).await;
+                            }
                             emit(event);
                         }
                         Ok::<_, negiko_llm::LlmError>(())
                     };
                     tokio::select! {
                         result=stream=>if let Err(e)=result {emit(UnifiedEvent::Error{code:"llm".into(),message:e.to_string()});},
-                        _=rx=>emit(UnifiedEvent::TurnCompleted{usage:None,stop_reason:"cancelled".into()}),
+                        _=rx=>emit(UnifiedEvent::TurnCompleted{response_id:None,usage:None,stop_reason:"cancelled".into()}),
                     }
                     turns.lock().unwrap().remove(&thread_id);
                 });
@@ -997,7 +1032,8 @@ impl NodeHandle {
                     .await?;
                     self.authorize(origin)?;
                 }
-                let (content, is_error) = mcp::call_tool(&server, &tool_name, arguments).await?;
+                let (content, is_error) =
+                    mcp::call_tool(&server, &tool_name, arguments, &core.savings).await?;
                 Op::LocalMcpToolResult { content, is_error }
             }
             Op::LocalWebFetch { url } => {

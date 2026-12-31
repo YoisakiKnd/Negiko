@@ -4,6 +4,108 @@ use negiko_protocol::{AnthropicAuthStyle::*, UnifiedEvent::*, WireProtocol::*, *
 use serde_json::{Value, json};
 use support::*;
 
+#[tokio::test]
+async fn stable_tools_and_four_anthropic_breakpoints() {
+    let mut t = thread();
+    for _ in 0..5 {
+        t.messages.push(message(Role::Assistant, "answer"));
+        t.messages.push(message(Role::User, "more"));
+    }
+    let mut req = LlmRequest::new("m", &t);
+    req.tools = ["z", "a"]
+        .map(|name| negiko_llm::ToolDefinition {
+            name: name.into(),
+            description: "test".into(),
+            parameters: json!({"type":"object","properties":{"z":{},"a":{}}}),
+        })
+        .into();
+    for protocol in [AnthropicMessages, OpenAiResponses, OpenAiCompletions] {
+        let (first, _) = exchange(protocol, Bearer, &req, "400 Bad Request", "", 1).await;
+        req.tools.reverse();
+        let (second, _) = exchange(protocol, Bearer, &req, "400 Bad Request", "", 1).await;
+        assert_eq!(first.body["tools"], second.body["tools"]);
+        if protocol == AnthropicMessages {
+            let body = first.body;
+            assert_eq!(body.to_string().matches("cache_control").count(), 4);
+            for pointer in [
+                "/tools/1",
+                "/system/0",
+                "/messages/9/content/0",
+                "/messages/10/content/0",
+            ] {
+                assert_eq!(
+                    body.pointer(pointer).unwrap()["cache_control"],
+                    json!({"type":"ephemeral"})
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn retry_after_precedes_one_response_stream() {
+    use futures_util::TryStreamExt;
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+        net::TcpListener,
+        time::{Duration, Instant, timeout},
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let p:ProviderProfile=serde_json::from_value(json!({"id":"live","name":"live","scope":"local","protocol":"openai_responses","base_url":format!("http://{}/v1",listener.local_addr().unwrap())})).unwrap();
+    let server = async {
+        let mut original = Vec::new();
+        let start = Instant::now();
+        for attempt in 0..2 {
+            let mut io = BufReader::new(listener.accept().await.unwrap().0);
+            let mut len = 0;
+            loop {
+                let mut line = String::new();
+                assert!(io.read_line(&mut line).await.unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; len];
+            io.read_exact(&mut body).await.unwrap();
+            if attempt == 0 {
+                original = body;
+                io.get_mut().write_all(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+            } else {
+                assert!(start.elapsed() >= Duration::from_secs(1));
+                assert_eq!(body, original);
+                let stream = sse(&[
+                    json!({"type":"response.created"}),
+                    json!({"type":"response.output_text.delta","delta":"once"}),
+                    json!({"type":"response.completed","response":{"id":"resp_42"}}),
+                ]);
+                io.get_mut().write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{stream}").as_bytes()).await.unwrap();
+            }
+        }
+    };
+    let receive = async {
+        let t = thread();
+        let events = LlmClient::new()
+            .unwrap()
+            .stream_turn(&p, "key", &LlmRequest::new("m", &t))
+            .await
+            .unwrap()
+            .try_collect::<Vec<_>>()
+            .await
+            .unwrap();
+        assert!(
+            matches!(events.as_slice(),[TurnStarted{..},TextDelta{text},TurnCompleted{response_id:Some(id),..}] if text=="once" && id=="resp_42")
+        );
+    };
+    timeout(Duration::from_secs(4), async {
+        tokio::join!(server, receive)
+    })
+    .await
+    .unwrap();
+}
+
 fn delta(value: Value) -> Value {
     json!({"choices":[{"index":0,"delta":value}]})
 }
@@ -48,6 +150,7 @@ async fn leading_tags_in_two_byte_deltas_and_split_utf8_transport() {
                 text: "<think>literal</think>".into()
             },
             TurnCompleted {
+                response_id: None,
                 usage: None,
                 stop_reason: "stop".into()
             }
@@ -164,6 +267,7 @@ async fn chat_interleaved_tools_fragmented_identity_and_history() {
                 args_chunk: "0}".into()
             },
             TurnCompleted {
+                response_id: None,
                 usage: None,
                 stop_reason: "tool_calls".into()
             },

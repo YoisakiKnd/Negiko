@@ -121,8 +121,8 @@ pub(crate) fn body(req: &LlmRequest<'_>) -> Result<Value, LlmError> {
     }
     if !req.tools.is_empty() {
         body["tools"] = Value::Array(
-            req.tools
-                .iter()
+            req.ordered_tools()
+                .into_iter()
                 .map(|tool| {
                     json!({
                         "name": tool.name, "description": tool.description,
@@ -131,6 +131,8 @@ pub(crate) fn body(req: &LlmRequest<'_>) -> Result<Value, LlmError> {
                 })
                 .collect(),
         );
+        // Fourth and final breakpoint, before the potentially volatile system prompt.
+        cache_tail(body["tools"].as_array_mut().unwrap());
     }
     Ok(body)
 }
@@ -292,6 +294,7 @@ impl Decoder for Messages {
                     return Err(LlmError::Protocol("unfinished content block"));
                 }
                 out.push(UnifiedEvent::TurnCompleted {
+                    response_id: None,
                     usage: self.usage,
                     stop_reason: self.stop.take().unwrap_or_else(|| "end_turn".into()),
                 });

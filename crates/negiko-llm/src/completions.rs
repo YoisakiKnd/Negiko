@@ -106,8 +106,8 @@ pub(crate) fn body(req: &LlmRequest<'_>) -> Value {
     }
     if !req.tools.is_empty() {
         body["tools"] = Value::Array(
-            req.tools
-                .iter()
+            req.ordered_tools()
+                .into_iter()
                 .map(|t| json!({"type":"function","function":t.function()}))
                 .collect(),
         );
@@ -248,6 +248,7 @@ impl Decoder for Completions {
                 call.start(out)?;
             }
             out.push(UnifiedEvent::TurnCompleted {
+                response_id: None,
                 usage: self.usage,
                 stop_reason: self.stop.take().unwrap_or_else(|| "stop".into()),
             });

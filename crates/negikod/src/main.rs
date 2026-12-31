@@ -13,6 +13,15 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
+    /// Run a program directly, preserving its status and combining both output streams.
+    Exec {
+        #[arg(long, default_value_t = 4096)]
+        budget: u64,
+        #[arg(last=true,required=true,num_args=1..)]
+        command: Vec<std::ffi::OsString>,
+    },
+    /// Cumulative estimates from this configuration's daemon and CLI runs.
+    TokStats,
     Start {
         #[arg(long, default_value = "127.0.0.1:0")]
         listen: SocketAddr,
@@ -58,16 +67,72 @@ impl LocalConfirmation for Console {
 async fn main() -> Result<()> {
     let cli = Cli::parse();
     let paths = ConfigPaths::resolve(cli.config)?;
-    let cfg = paths.load_or_init()?;
     let state = paths.directory.join("negikod.lock");
     match cli.command {
+        Action::Exec { budget, command } => {
+            use std::io::Read;
+            let (mut read, write) = std::io::pipe()?;
+            let mut child = std::process::Command::new(&command[0])
+                .args(&command[1..])
+                .stdout(write.try_clone()?)
+                .stderr(write)
+                .spawn()?;
+            let mut bytes = Vec::new();
+            read.read_to_end(&mut bytes)?;
+            let status = child.wait()?;
+            let hint = command.join(std::ffi::OsStr::new(" "));
+            let out = negiko_toksave::compress_command_output(
+                Some(&hint.to_string_lossy()),
+                &String::from_utf8_lossy(&bytes),
+                budget,
+            );
+            // Preserve the child's status even if a downstream reader closes.
+            let mut stdout = std::io::stdout().lock();
+            let _ = stdout
+                .write_all(out.text.as_bytes())
+                .and_then(|_| stdout.flush());
+            drop(stdout);
+            let ledger = negiko_toksave::TokenSavingsLedger::default();
+            ledger.record_tool(out.raw_tokens, out.compressed_tokens, false);
+            if let Err(e) = negiko_node::savings::append(&paths.directory, ledger.snapshot()) {
+                eprintln!("toksave ledger: {e}");
+            }
+            #[cfg(unix)]
+            let code = {
+                use std::os::unix::process::ExitStatusExt;
+                status
+                    .code()
+                    .unwrap_or_else(|| 128 + status.signal().unwrap_or(1))
+            };
+            #[cfg(not(unix))]
+            let code = status.code().unwrap_or(1);
+            std::process::exit(code);
+        }
+        Action::TokStats => {
+            let s = negiko_node::savings::cumulative(&paths.directory)?;
+            println!(
+                "Estimated tokens saved: {} (tools: {}, schemas: {}, dedup hits: {})\nTool tokens: {} raw, {} compressed\nProvider input: {} uncached, {} cache read, {} cache write ({:.2}% hits)",
+                s.total_saved_tokens(),
+                s.saved_tool_tokens,
+                s.lazy_schema_saved_tokens,
+                s.dedup_hits,
+                s.raw_tool_tokens,
+                s.compressed_tool_tokens,
+                s.provider_uncached_input_tokens,
+                s.provider_cache_read_tokens,
+                s.provider_cache_write_tokens,
+                s.cache_hit_ratio_bps() as f64 / 100.0
+            );
+        }
         Action::Pair { code, hub } => {
+            let cfg = paths.load_or_init()?;
             let creds = paths
                 .claim_pairing_code(&hub, &code, &cfg.node_name, std::env::consts::OS)
                 .await?;
             println!("Paired node {}", creds.node_id);
         }
         Action::Status => {
+            let cfg = paths.load_or_init()?;
             println!("{} ({:?})", cfg.node_name, cfg.security_mode);
             match paths.credentials()? {
                 Some(c) => println!("paired: {}", c.node_id),
@@ -86,6 +151,7 @@ async fn main() -> Result<()> {
             }
         }
         Action::Start { listen } => {
+            let cfg = paths.load_or_init()?;
             ensure!(
                 listen.ip().is_loopback(),
                 "only loopback listen addresses are allowed"

@@ -1684,6 +1684,7 @@ dependencies = [
  "negiko-node",
  "negiko-protocol",
  "negiko-term",
+ "negiko-toksave",
  "rand 0.8.8",
  "reqwest",
  "serde",
@@ -1707,7 +1708,9 @@ dependencies = [
  "async-trait",
  "eventsource-stream",
  "futures-util",
+ "httpdate",
  "negiko-protocol",
+ "negiko-toksave",
  "reqwest",
  "serde",
  "serde_json",
@@ -1737,6 +1740,7 @@ dependencies = [
  "negiko-monitor",
  "negiko-protocol",
  "negiko-term",
+ "negiko-toksave",
  "portable-pty",
  "reqwest",
  "rustix",
@@ -1777,6 +1781,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "negiko-toksave"
+version = "0.1.0"
+dependencies = [
+ "negiko-protocol",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "negikod"
 version = "0.1.0"
 dependencies = [
@@ -1785,6 +1798,7 @@ dependencies = [
  "clap",
  "futures-util",
  "negiko-node",
+ "negiko-toksave",
  "serde_json",
  "tempfile",
  "tokio",

@@ -72,6 +72,7 @@ async fn one_thread_switches_chat_messages_signed_replay_responses() {
             thinking("B", None),
             text("你好"),
             TurnCompleted {
+                response_id: None,
                 usage: Some(TokenUsage {
                     input_tokens: 7,
                     output_tokens: 4,
@@ -110,7 +111,7 @@ async fn one_thread_switches_chat_messages_signed_replay_responses() {
     assert_eq!(
         wire.body,
         json!({"model":"claude","max_tokens":2048,"stream":true,"thinking":{"type":"enabled","budget_tokens":1024},
-        "tools":[{"name":"find","description":"Find a path","input_schema":schema}],
+        "tools":[{"name":"find","description":"Find a path","input_schema":schema,"cache_control":ephemeral}],
         "system":[{"type":"text","text":"Be concise","cache_control":ephemeral}],
         "messages":[
             {"role":"user","content":[{"type":"text","text":"Hello"}]},
@@ -131,6 +132,7 @@ async fn one_thread_switches_chat_messages_signed_replay_responses() {
             args("t1", "{\"x\":"),
             args("t1", "1}"),
             TurnCompleted {
+                response_id: None,
                 usage: Some(TokenUsage {
                     input_tokens: 12,
                     output_tokens: 22,
@@ -188,6 +190,7 @@ async fn one_thread_switches_chat_messages_signed_replay_responses() {
         [
             text("Found"),
             TurnCompleted {
+                response_id: None,
                 usage: None,
                 stop_reason: "end_turn".into()
             }
@@ -239,6 +242,7 @@ async fn one_thread_switches_chat_messages_signed_replay_responses() {
             args("c2", "{\"x\":"),
             args("c2", "2}"),
             TurnCompleted {
+                response_id: Some("resp".into()),
                 usage: Some(TokenUsage {
                     input_tokens: 20,
                     output_tokens: 5,

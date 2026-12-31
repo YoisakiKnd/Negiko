@@ -227,6 +227,8 @@ impl Relay {
             | PtySnapshotRequest { session_id }
             | PtyForegroundQuery { session_id } => Some((session_id, Kind::Pty)),
             NodePing { .. }
+            | TokenSavingsQuery
+            | SessionTokenSavingsQuery { .. }
             | AcpSpawn { .. }
             | SubagentSpawn { .. }
             | PtyOpen { .. }
@@ -397,6 +399,7 @@ impl Relay {
             Ack
             | Error { .. }
             | NodePong { .. }
+            | TokenSavingsState { .. }
             | PtyForegroundState { .. }
             | SshHostEntries { .. }
             | SftpEntries { .. }

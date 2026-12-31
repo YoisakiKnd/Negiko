@@ -242,6 +242,7 @@ impl PiDriver {
             });
         } else {
             self.host.event(Event::TurnCompleted {
+                response_id: None,
                 usage: finish.usage,
                 stop_reason: finish.stop_reason,
             });
@@ -374,6 +375,7 @@ impl PiDriver {
                         .is_err()
                     {
                         self.host.event(Event::TurnCompleted {
+                            response_id: None,
                             usage: self.has_usage.then_some(self.turn_usage),
                             stop_reason: if aborted {
                                 "cancelled".into()
@@ -442,6 +444,7 @@ impl PiDriver {
                         .is_err()
                     {
                         self.host.event(Event::TurnCompleted {
+                            response_id: None,
                             usage: None,
                             stop_reason: "handled".into(),
                         });

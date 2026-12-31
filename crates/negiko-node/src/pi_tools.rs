@@ -128,7 +128,7 @@ impl Tools {
         let output_preview = result["content"]
             .as_array()
             .and_then(|items| items.iter().find_map(|c| c["text"].as_str()))
-            .map(|s| s.chars().take(4096).collect());
+            .map(crate::savings::preview);
         let status = if !finished {
             ToolStatus::Running
         } else if event["isError"] == true {

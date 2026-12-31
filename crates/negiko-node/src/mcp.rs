@@ -44,9 +44,10 @@ pub(crate) async fn list_tools(server: &McpServerDefinition) -> Result<Vec<McpTo
             server_id: server.id.clone(),
             name: name.to_owned(),
             description,
-            input_schema,
+            input_schema: negiko_toksave::canonicalize_json_keys(&input_schema),
         });
     }
+    specs.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(specs)
 }
 
@@ -54,6 +55,7 @@ pub(crate) async fn call_tool(
     server: &McpServerDefinition,
     tool_name: &str,
     arguments: Value,
+    savings: &crate::savings::Savings,
 ) -> Result<(String, bool)> {
     ensure!(!tool_name.trim().is_empty(), "empty MCP tool name");
     let params = json!({
@@ -79,6 +81,11 @@ pub(crate) async fn call_tool(
         text.to_owned()
     } else {
         result.to_string()
+    };
+    let content = if is_error {
+        content
+    } else {
+        savings.compress(None, &content).await
     };
     Ok((content, is_error))
 }

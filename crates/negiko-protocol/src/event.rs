@@ -54,6 +54,8 @@ pub enum UnifiedEvent {
         decided_by: String,
     },
     TurnCompleted {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        response_id: Option<String>,
         usage: Option<TokenUsage>,
         stop_reason: String,
     },
@@ -99,6 +101,8 @@ pub struct PermissionOption {
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TokenUsage {
+    #[serde(default)]
+    pub saved_input_tokens: u64,
     /// Provider-reported input/output counts (cache accounting varies by API).
     pub input_tokens: u64,
     pub output_tokens: u64,

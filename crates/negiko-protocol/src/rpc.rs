@@ -79,6 +79,14 @@ pub struct ControlFrame {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", deny_unknown_fields)]
 pub enum ControlOp {
+    #[serde(rename = "token.savings_query")]
+    TokenSavingsQuery,
+    #[serde(rename = "token.session_savings_query")]
+    SessionTokenSavingsQuery { session_id: Uuid },
+    #[serde(rename = "token.savings_state")]
+    TokenSavingsState {
+        snapshot: crate::TokenSavingsSnapshot,
+    },
     /// Request a snapshot of the authenticated user's paired nodes.
     #[serde(rename = "node.list")]
     NodeList,

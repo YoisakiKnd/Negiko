@@ -278,6 +278,19 @@ impl Host {
         );
     }
     pub fn event(&self, event: Event) {
+        if let Event::TurnCompleted {
+            usage: Some(usage), ..
+        } = &event
+        {
+            // Pi reports input, cacheRead and cacheWrite as disjoint buckets.
+            let delta = negiko_protocol::TokenSavingsSnapshot {
+                provider_uncached_input_tokens: usage.input_tokens,
+                provider_cache_read_tokens: usage.cache_read_input_tokens,
+                provider_cache_write_tokens: usage.cache_creation_input_tokens,
+                ..Default::default()
+            };
+            self.bus.savings.record_external(self.sid, delta);
+        }
         self.bus.emit(
             &self.id.borrow(),
             Op::AcpEvent {

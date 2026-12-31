@@ -225,6 +225,136 @@ async fn pairing_reverse_bridge_reconnect_heartbeat_and_remote_operations() {
 }
 
 #[tokio::test]
+async fn bot_observations_and_session_savings_reach_wire_and_disk() {
+    let dir = tempdir().unwrap();
+    let paths = ConfigPaths::resolve(Some(dir.path().join("node.toml"))).unwrap();
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut cfg = paths.load_or_init().unwrap();
+    cfg.providers.push(serde_json::from_value(json!({"id":"mock","name":"Mock","scope":"local","protocol":"openai_completions","base_url":format!("http://{}/v1",server.local_addr().unwrap()),"api_key":"key"})).unwrap());
+    let node = NodeHandle::new(cfg).unwrap();
+    let thread_id = Uuid::new_v4();
+    let mut events = node.subscribe();
+    let mut messages = Vec::new();
+    for (id, name, input, content) in [
+        (
+            "a",
+            "read_file",
+            json!({"path":"foo.txt"}),
+            "line\n".repeat(250),
+        ),
+        (
+            "b",
+            "read_file",
+            json!({"path":"foo.txt"}),
+            "line\n".repeat(250),
+        ),
+        (
+            "c",
+            "run_command",
+            json!({"command":"cargo test"}),
+            "test parser ... ok\n".repeat(100),
+        ),
+        (
+            "d",
+            "list_files",
+            json!({}),
+            (0..1200).map(|i| format!("path/file_{i}.txt\n")).collect(),
+        ),
+    ] {
+        for (role, block) in [
+            (
+                Role::Assistant,
+                ContentBlock::ToolUse {
+                    call_id: id.into(),
+                    name: name.into(),
+                    input_json: input.to_string(),
+                },
+            ),
+            (
+                Role::Tool,
+                ContentBlock::ToolResult {
+                    call_id: id.into(),
+                    content,
+                    is_error: false,
+                },
+            ),
+        ] {
+            messages.push(CanonicalMessage {
+                id: Uuid::new_v4(),
+                role,
+                blocks: vec![block],
+                created_at_ms: 1,
+                model_tag: None,
+            });
+        }
+    }
+    let op = Op::BotTurnStart {
+        thread_id,
+        provider_id: "mock".into(),
+        model: "m".into(),
+        messages,
+        max_output_tokens: None,
+        tools: ["read_file", "activate_tool_group", "browser_click"]
+            .map(|name| ToolSpec {
+                name: name.into(),
+                description: "long description ".repeat(80),
+                parameters: json!({"type":"object"}),
+            })
+            .into(),
+        parse_think_tags: false,
+        system_prompt: None,
+        temperature: None,
+        reasoning_effort: None,
+        thinking_budget_tokens: None,
+    };
+    assert!(
+        matches!(node.request(Origin::Local,frame(op)).await,Packet::Control(f) if f.payload==Op::Ack)
+    );
+    let (mut sock, _, body) = http(server.accept().await.unwrap().0, "/v1/chat/completions").await;
+    let text = body.to_string();
+    assert!(text.contains("activate_tool_group") && !text.contains("browser_click"));
+    for key in ["unchanged since turn #1", "100 passing tests", "omitted"] {
+        assert!(text.contains(key), "missing {key}");
+    }
+    sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":100,\"prompt_tokens_details\":{\"cached_tokens\":60}}}\n\ndata: [DONE]\n\n").await.unwrap();
+    let saved = loop {
+        if let Packet::Control(f) = timeout(Duration::from_secs(5), events.recv())
+            .await
+            .unwrap()
+            .unwrap()
+            && let Op::BotEvent {
+                event: Event::TurnCompleted { usage: Some(u), .. },
+                ..
+            } = f.payload
+        {
+            break u.saved_input_tokens;
+        }
+    };
+    assert!(saved > 1000);
+    for query in [
+        Op::TokenSavingsQuery,
+        Op::SessionTokenSavingsQuery {
+            session_id: thread_id,
+        },
+    ] {
+        let Packet::Control(f) = node.request(Origin::Local, frame(query)).await else {
+            panic!()
+        };
+        let Op::TokenSavingsState { snapshot } = f.payload else {
+            panic!()
+        };
+        assert_eq!(snapshot.dedup_hits, 1);
+        assert!(snapshot.lazy_schema_saved_tokens > 0);
+        assert_eq!(snapshot.total_saved_tokens(), saved);
+        assert_eq!(snapshot.cache_hit_ratio_bps(), 6000);
+        assert_eq!(
+            snapshot,
+            negiko_node::savings::cumulative(dir.path()).unwrap()
+        );
+    }
+}
+
+#[tokio::test]
 async fn local_bot_streams_vendor_sse_with_private_profile_and_cancels() {
     let dir = tempdir().unwrap();
     let paths = ConfigPaths::resolve(Some(dir.path().join("node.toml"))).unwrap();

@@ -10,6 +10,55 @@ fn cli(config: &Path) -> Command {
     cmd.arg("--config").arg(config).kill_on_drop(true);
     cmd
 }
+#[cfg(unix)]
+#[tokio::test]
+async fn exec_dehydrates_both_streams_and_preserves_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let output=cli(dir.path()).args(["exec","--budget","100","--","sh","-c",r#"i=0; while [ $i -lt 250 ]; do echo "test example_$i ... ok"; i=$((i+1)); done; echo 'panic: broken' >&2; exit 37"#]).output().await.unwrap();
+    assert_eq!(output.status.code(), Some(37));
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        text.contains("250 passing tests") && text.contains("panic: broken"),
+        "{text}"
+    );
+    let s = negiko_node::savings::cumulative(dir.path()).unwrap();
+    assert!(s.saved_tool_tokens > 1000);
+    negiko_node::savings::append(dir.path(), s).unwrap();
+    let stats = cli(dir.path()).arg("tok-stats").output().await.unwrap();
+    assert!(
+        String::from_utf8(stats.stdout)
+            .unwrap()
+            .contains(&format!("saved: {}", 2 * s.saved_tool_tokens))
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn concurrent_wrappers_preserve_unterminated_lines_and_merge_stats() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut children = Vec::new();
+    for _ in 0..4 {
+        children.push(
+            cli(dir.path())
+                .args(["exec", "--", "sh", "-c", "printf 'hello'"])
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+    }
+    for child in children {
+        let out = child.wait_with_output().await.unwrap();
+        assert!(out.status.success());
+        assert_eq!(out.stdout, b"hello");
+    }
+    assert_eq!(
+        negiko_node::savings::cumulative(dir.path())
+            .unwrap()
+            .raw_tool_tokens,
+        4 * negiko_toksave::estimate_tokens("hello")
+    );
+}
+
 async fn status(config: &Path) -> String {
     let output = cli(config).arg("status").output().await.unwrap();
     assert!(output.status.success());

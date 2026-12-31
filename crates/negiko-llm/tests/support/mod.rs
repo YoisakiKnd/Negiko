@@ -33,46 +33,56 @@ pub async fn exchange(
         "base_url":base,"api_key":"not-the-resolved-key","extra_headers":{"X-Project":"negiko"}
     })).unwrap();
     let server = async {
-        let (socket, _) = listener.accept().await.unwrap();
-        let mut reader = BufReader::new(socket);
-        let mut line = String::new();
-        reader.read_line(&mut line).await.unwrap();
-        let mut headers = BTreeMap::new();
-        loop {
-            let mut header = String::new();
-            assert!(reader.read_line(&mut header).await.unwrap() > 0);
-            if header == "\r\n" {
-                break;
-            }
-            let (name, val) = header.trim().split_once(':').unwrap();
-            assert_eq!(
-                headers.insert(name.to_ascii_lowercase(), val.trim().to_owned()),
-                None
-            );
-        }
-        let mut body = vec![0; headers["content-length"].parse().unwrap()];
-        reader.read_exact(&mut body).await.unwrap();
-        let request = Request {
-            line: line.trim().to_owned(),
-            headers,
-            body: serde_json::from_slice(&body).unwrap(),
-        };
-        let content_type = if status.starts_with('2') {
-            "text/event-stream"
-        } else if response_body.trim_start().starts_with('{') {
-            "application/json"
+        let mut remaining = if matches!(&status[..3], "429" | "502" | "503" | "504") {
+            3
         } else {
-            "text/plain"
+            0
         };
-        let mut reply=format!("HTTP/1.1 {status}\r\nContent-Type: {content_type}; charset=utf-8\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n").into_bytes();
-        for bytes in response_body.as_bytes().chunks(width) {
-            reply.extend_from_slice(format!("{:X}\r\n", bytes.len()).as_bytes());
-            reply.extend_from_slice(bytes);
-            reply.extend_from_slice(b"\r\n");
+        loop {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(socket);
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            let mut headers = BTreeMap::new();
+            loop {
+                let mut header = String::new();
+                assert!(reader.read_line(&mut header).await.unwrap() > 0);
+                if header == "\r\n" {
+                    break;
+                }
+                let (name, val) = header.trim().split_once(':').unwrap();
+                assert_eq!(
+                    headers.insert(name.to_ascii_lowercase(), val.trim().to_owned()),
+                    None
+                );
+            }
+            let mut body = vec![0; headers["content-length"].parse().unwrap()];
+            reader.read_exact(&mut body).await.unwrap();
+            let request = Request {
+                line: line.trim().to_owned(),
+                headers,
+                body: serde_json::from_slice(&body).unwrap(),
+            };
+            let content_type = if status.starts_with('2') {
+                "text/event-stream"
+            } else if response_body.trim_start().starts_with('{') {
+                "application/json"
+            } else {
+                "text/plain"
+            };
+            let mut reply=format!("HTTP/1.1 {status}\r\nContent-Type: {content_type}; charset=utf-8\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n").into_bytes();
+            for bytes in response_body.as_bytes().chunks(width) {
+                reply.extend_from_slice(format!("{:X}\r\n", bytes.len()).as_bytes());
+                reply.extend_from_slice(bytes);
+                reply.extend_from_slice(b"\r\n");
+            }
+            reply.extend_from_slice(b"0\r\n\r\n");
+            reader.get_mut().write_all(&reply).await.unwrap();
+            if remaining == 0 {
+                break request;
+            }
+            remaining -= 1;
         }
-        reply.extend_from_slice(b"0\r\n\r\n");
-        reader.get_mut().write_all(&reply).await.unwrap();
-        request
     };
     let client = LlmClient::new().unwrap();
     let driver: &dyn LlmDriver = &client;

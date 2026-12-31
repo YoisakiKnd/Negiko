@@ -200,6 +200,7 @@ fn incomplete_failed_or_inconsistent_turns_cannot_be_saved() {
         assert!(turn.push(&event).is_err());
         assert!(
             turn.push(&TurnCompleted {
+                response_id: None,
                 usage: None,
                 stop_reason: "stop".into()
             })
@@ -231,6 +232,7 @@ fn independent_signed_blocks_and_private_data_do_not_escape_into_dispatch() {
             title: None,
         },
         TurnCompleted {
+            response_id: None,
             usage: None,
             stop_reason: "tool_use".into(),
         },
@@ -329,6 +331,7 @@ fn stage1_cli_controls_and_studio_records_roundtrip_and_bound_size() {
     .unwrap();
     turn.push(&TextDelta { text: "ok".into() }).unwrap();
     turn.push(&TurnCompleted {
+        response_id: None,
         usage: None,
         stop_reason: "end_turn".into(),
     })

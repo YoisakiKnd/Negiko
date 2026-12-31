@@ -291,7 +291,7 @@ impl Callbacks {
                     _ => None,
                 })
             })
-            .map(|s| s.chars().take(4096).collect());
+            .map(|s| crate::savings::preview(&s));
         self.event(Event::ToolCallStatus {
             call_id,
             status,
@@ -663,6 +663,7 @@ pub(super) async fn run(
         host.clear_requests();
         match result {
             Ok(response) => host.event(Event::TurnCompleted {
+                response_id: None,
                 usage: None,
                 stop_reason: serde_json::to_value(response.stop_reason)?
                     .as_str()

@@ -222,7 +222,12 @@ async fn run(app: &App, turn: &Turn, payload: ControlOp) -> Result<Option<Messag
     if thread.messages.len() == from {
         return Err(INVALID);
     }
-    let mut request = LlmRequest::new(model, &thread);
+    // Persist the original conversation, never the provider projection.
+    let mut projected = thread.clone();
+    let mut savings = negiko_toksave::project_observations(&mut projected.messages);
+    let (tools, schema_saved) = negiko_toksave::project_tools(tools, &projected.messages);
+    savings.lazy_schema_saved_tokens = schema_saved;
+    let mut request = LlmRequest::new(model, &projected);
     request.max_output_tokens = limit;
     request.parse_think_tags = parse_think_tags;
     request.tools = tools.into_iter().map(Into::into).collect();
@@ -244,12 +249,15 @@ async fn run(app: &App, turn: &Turn, payload: ControlOp) -> Result<Option<Messag
         },
     };
     // A transient instruction is billed input even though it is never persisted.
-    let mut estimate = estimate_tokens(&thread.messages)
+    let mut estimate = estimate_tokens(&projected.messages)
         + request
             .system_prompt
             .as_ref()
             .map_or(0, |p| p.len().div_ceil(4) as u64);
-    let result = stream_events(turn, stream, model, &mut estimate).await;
+    let mut result = stream_events(turn, stream, model, &mut estimate).await;
+    if let Ok(Some((_, UnifiedEvent::TurnCompleted { usage: Some(u), .. }))) = &mut result {
+        u.saved_input_tokens = savings.total_saved_tokens();
+    }
     let mut tx = app.db.begin().await?;
     if let Some((_, day)) = &budget {
         let tokens = match &result {

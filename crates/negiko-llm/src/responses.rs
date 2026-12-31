@@ -95,8 +95,8 @@ pub(crate) fn body(req: &LlmRequest<'_>) -> Value {
     }
     if !req.tools.is_empty() {
         body["tools"] = Value::Array(
-            req.tools
-                .iter()
+            req.ordered_tools()
+                .into_iter()
                 .map(|tool| {
                     let mut def = tool.function();
                     def["type"] = "function".into();
@@ -110,6 +110,7 @@ pub(crate) fn body(req: &LlmRequest<'_>) -> Value {
 
 #[derive(Default)]
 pub(crate) struct Responses {
+    response_id: Option<String>,
     created: bool,
     calls: BTreeMap<String, String>, // call ID -> arguments already emitted
     items: BTreeMap<String, String>, // output item ID -> call ID
@@ -204,6 +205,7 @@ impl Decoder for Responses {
                     return Err(LlmError::Protocol("duplicate response.created"));
                 }
                 self.created = true;
+                self.response_id = v["response"]["id"].as_str().map(str::to_owned);
             }
             "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {
                 text(out, field(v, "delta")?, true)
@@ -234,6 +236,10 @@ impl Decoder for Responses {
                     .or_else(|| response["status"].as_str())
                     .unwrap_or_else(|| kind.trim_start_matches("response."));
                 out.push(UnifiedEvent::TurnCompleted {
+                    response_id: response["id"]
+                        .as_str()
+                        .map(str::to_owned)
+                        .or_else(|| self.response_id.take()),
                     usage: openai_usage(&response["usage"]),
                     stop_reason: stop.into(),
                 });

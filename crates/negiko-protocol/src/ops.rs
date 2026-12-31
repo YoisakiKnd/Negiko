@@ -5,6 +5,33 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TokenSavingsSnapshot {
+    pub raw_tool_tokens: u64,
+    pub compressed_tool_tokens: u64,
+    pub saved_tool_tokens: u64,
+    pub dedup_hits: u32,
+    pub lazy_schema_saved_tokens: u64,
+    pub provider_cache_read_tokens: u64,
+    pub provider_cache_write_tokens: u64,
+    pub provider_uncached_input_tokens: u64,
+}
+impl TokenSavingsSnapshot {
+    pub fn cache_hit_ratio_bps(&self) -> u64 {
+        let hits = self.provider_cache_read_tokens as u128;
+        let total = hits
+            + self.provider_cache_write_tokens as u128
+            + self.provider_uncached_input_tokens as u128;
+        (hits * 10_000 / total.max(1)) as u64
+    }
+    /// Estimated tokens not sent; cache reads still incur provider costs.
+    pub fn total_saved_tokens(&self) -> u64 {
+        self.saved_tool_tokens
+            .saturating_add(self.lazy_schema_saved_tokens)
+    }
+}
+
 fn default_true() -> bool {
     true
 }

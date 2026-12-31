@@ -1307,7 +1307,9 @@ async fn pi_rpc_host_streaming_controls_diffs_ui_compact_cancel_and_resume() {
                     saw_stats_refresh = true;
                 }
             }
-            Event::TurnCompleted { usage, stop_reason } => {
+            Event::TurnCompleted {
+                usage, stop_reason, ..
+            } => {
                 assert_eq!(stop_reason, "end_turn");
                 break usage;
             }

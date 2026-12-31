@@ -62,6 +62,15 @@ pub struct LlmRequest<'a> {
 }
 
 impl<'a> LlmRequest<'a> {
+    pub(crate) fn ordered_tools(&self) -> Vec<&ToolDefinition> {
+        let mut tools: Vec<_> = self.tools.iter().collect();
+        // A lazy registry already canonicalizes each batch; don't interleave
+        // newly activated groups with an existing cached prefix.
+        if !tools.iter().any(|t| t.name == "activate_tool_group") {
+            tools.sort_by_cached_key(|t| (negiko_toksave::tool_priority(&t.name), &t.name));
+        }
+        tools
+    }
     pub(crate) fn instruction(&self) -> Option<&str> {
         self.system_prompt
             .as_deref()
@@ -279,19 +288,55 @@ impl LlmClient {
             body["temperature"] = json!(temp);
         }
         let url = format!("{}/{path}", provider.base_url.trim_end_matches('/'));
-        let res = self
+        if let Some(tools) = body.get_mut("tools") {
+            tools.sort_all_objects();
+        }
+        let request = self
             .http
             .post(url)
             .headers(headers(provider, api_key)?)
-            .json(&body)
-            .send()
-            .await
-            .map_err(reqwest::Error::without_url)?;
+            .json(&body);
+        // Only retry *status responses*. Transport ambiguity, SSE failures
+        // and any error after handing off the body are never replayed.
+        let mut attempt = 0;
+        let res = loop {
+            let res = request
+                .try_clone()
+                .ok_or(LlmError::Protocol("non-replayable JSON request"))?
+                .send()
+                .await
+                .map_err(reqwest::Error::without_url)?;
+            if attempt == 3 || !matches!(res.status().as_u16(), 429 | 502 | 503 | 504) {
+                break res;
+            }
+            let delay = retry_delay(res.headers(), attempt);
+            drop(res);
+            tokio::time::sleep(delay).await;
+            attempt += 1;
+        };
         if !res.status().is_success() {
             return Err(status_error(res).await);
         }
         Ok(stream(res, provider.provider_id.clone(), decoder))
     }
+}
+
+fn retry_delay(headers: &HeaderMap, attempt: u32) -> Duration {
+    let hint = headers
+        .get(header::RETRY_AFTER)
+        .and_then(|h| h.to_str().ok())
+        .and_then(|s| {
+            s.parse().ok().map(Duration::from_secs).or_else(|| {
+                httpdate::parse_http_date(s)
+                    .ok()?
+                    .duration_since(std::time::SystemTime::now())
+                    .ok()
+            })
+        })
+        .unwrap_or_default();
+    let backoff =
+        Duration::from_millis((100 << attempt) + u64::from(Uuid::new_v4().as_bytes()[0]) % 100);
+    hint.max(backoff).min(Duration::from_secs(15))
 }
 
 /// Stop polling at the limit, even if the upstream keeps its connection open.
@@ -594,7 +639,11 @@ pub(crate) fn openai_usage(value: &Value) -> Option<TokenUsage> {
         cache_read_input_tokens: count(
             "/input_tokens_details/cached_tokens",
             "/prompt_tokens_details/cached_tokens",
-        ),
+        )
+        .max(count(
+            "/prompt_cache_hit_tokens",
+            "/cache_read_input_tokens",
+        )),
         reasoning_tokens: count(
             "/output_tokens_details/reasoning_tokens",
             "/completion_tokens_details/reasoning_tokens",
