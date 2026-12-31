@@ -1549,6 +1549,10 @@ export class Studio {
         return;
       }
     }
+    if (p.op === 'missions.event') {
+      if (mode === 'Local') this.w.upsertMission(p.mission);
+      return;
+    }
     if (
       reply &&
       reply.mode === mode &&

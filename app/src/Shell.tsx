@@ -7,6 +7,8 @@ import { MobileShell } from './mobile/MobileShell';
 import { SettingsModal } from './components/SettingsModal';
 import { CommandPalette } from './components/CommandPalette';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
+import { QuickChatOverlay } from './components/QuickChatModal';
+import { initDesktopShell } from './desktopShell';
 import { Icon } from './components/icons';
 import { Action, row } from './components/kit';
 import { colors, initTheme } from './theme';
@@ -127,10 +129,15 @@ function SshAuthDialog(props: { w: Workspace }) {
   );
 }
 
-export function Shell(props: { w: Workspace }) {
+export function Shell(props: { w: Workspace; nativeQuickChatWindow?: boolean }) {
   const { w } = props;
+  const stopDesktopShell = initDesktopShell(w);
   const togglePalette = () => w.commandPalette.set(!w.commandPalette());
   const stops = [
+    keymap.bind('alt+space', () => w.toggleQuickChat()),
+    keymap.bind('mod+shift+m', () => {
+      if (!w.settings()) w.toggleMissionBoard();
+    }),
     keymap.bind('mod+shift+p', togglePalette),
     keymap.bind('mod+p', () => {
       if (!w.settings()) togglePalette();
@@ -242,6 +249,7 @@ export function Shell(props: { w: Workspace }) {
     }),
   ];
   cleanup(() => {
+    stopDesktopShell();
     for (const stop of stops) stop();
     w.close();
   });
@@ -399,6 +407,9 @@ export function Shell(props: { w: Workspace }) {
       </If>
       <If when={w.globalSearchOpen()}>
         <GlobalSearchModal w={w} close={() => w.globalSearchOpen.set(false)} />
+      </If>
+      <If when={!props.nativeQuickChatWindow && w.quickChatOpen()}>
+        <QuickChatOverlay w={w} />
       </If>
       <If when={w.sshAuthPrompt()}>
         <SshAuthDialog w={w} />

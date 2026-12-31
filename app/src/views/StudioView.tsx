@@ -2,6 +2,7 @@ import { Clipboard, effect, Overlay, Scroll, signal, View, Text } from 'nsh';
 import { ContextMenu, Input, Popover, ResizablePanelGroup, ResizablePanel } from 'nsh/base';
 import { AcpAgentPane } from '../components/AcpAgentPane';
 import { TerminalPane } from '../components/TerminalPane';
+import { MissionBoard } from '../components/MissionBoard';
 import { WorkspaceInspector } from '../components/WorkspaceInspector';
 import { WorkspacePicker } from '../components/WorkspacePicker';
 import { SessionSidebar } from '../components/SessionSidebar';
@@ -1065,68 +1066,119 @@ export function StudioView(props: { w: Workspace }) {
                     text={t('sidebar.addPty')}
                     on={() => open('pty')}
                   />
+                  <Action
+                    size="xs"
+                    variant="subtle"
+                    icon="layers"
+                    compact={compact()}
+                    id="studio-missions-toggle"
+                    active={props.w.studioMissionMode()}
+                    text={t('mission.toggleBtn')}
+                    on={() => props.w.studioMissionMode.set(!props.w.studioMissionMode())}
+                  />
                   <If when={compact() || s.tabs().length === 0}>
                     <View style={{ flex: 1 }} />
                   </If>
                   <If when={props.w.activePorts().length > 0}>
-                    <Popover
-                      open={portsOpen()}
-                      onOpenChange={(e) => portsOpen.set(e.open)}
-                      placement="bottom"
-                      popupStyle={{
-                        ...card,
-                        width: 260,
-                        padding: 10,
-                        gap: 6,
-                        borderColor: colors().lineStrong,
-                        boxShadow: colors().shadowMd,
-                      }}
-                      trigger={
-                        <View
-                          role="button"
-                          testID="active-port-pill"
-                          hoverStyle={{ backgroundColor: colors().hover }}
-                          style={{
-                            ...row,
-                            height: 26,
-                            paddingHorizontal: 8,
-                            gap: 4,
-                            borderRadius: 7,
-                            backgroundColor: colors().soft,
-                            borderWidth: 1,
-                            borderColor: colors().focusRing,
-                            cursor: 'pointer',
+                    <If
+                      when={props.w.activePorts().length === 1}
+                      else={
+                        <Popover
+                          open={portsOpen()}
+                          onOpenChange={(e) => portsOpen.set(e.open)}
+                          placement="bottom"
+                          popupStyle={{
+                            ...card,
+                            width: 280,
+                            padding: 10,
+                            gap: 6,
+                            borderColor: colors().lineStrong,
+                            boxShadow: colors().shadowMd,
                           }}
+                          trigger={
+                            <View
+                              role="button"
+                              testID="active-port-pill"
+                              hoverStyle={{ backgroundColor: colors().hover }}
+                              style={{
+                                ...row,
+                                height: 26,
+                                paddingHorizontal: 8,
+                                gap: 4,
+                                borderRadius: 7,
+                                backgroundColor: colors().soft,
+                                borderWidth: 1,
+                                borderColor: colors().focusRing,
+                                cursor: 'pointer',
+                              }}
+                            >
+                              <Icon name="globe" size={12} color={colors().jade} />
+                              <Text style={{ fontFamily: 'monospace', fontSize: 11, fontWeight: 600, color: colors().jade }}>
+                                {':' + (props.w.activePorts()[0]?.port ?? '')}
+                              </Text>
+                            </View>
+                          }
                         >
-                          <Icon name="globe" size={12} color={colors().jade} />
-                          <Text style={{ fontFamily: 'monospace', fontSize: 11, fontWeight: 600, color: colors().jade }}>
-                            {':' + (props.w.activePorts()[0]?.port ?? '')}
-                          </Text>
-                        </View>
+                          <View style={{ gap: 6 }}>
+                            <Text style={label}>{t('ports.activeTitle')}</Text>
+                            <Each of={props.w.activePorts()} key={(pt) => String(pt.port)}>
+                              {(pt) => (
+                                <View style={{ ...row, gap: 6 }}>
+                                  <Text style={{ flex: 1, fontFamily: 'monospace', fontSize: 11.5, color: colors().ink, numberOfLines: 1 }}>
+                                    {`${pt().url} (${pt().process_name ?? pt().process ?? 'dev'})`}
+                                  </Text>
+                                  <Action
+                                    size="xs"
+                                    primary
+                                    id={'port-live-preview-' + pt().port}
+                                    text={t('preview.openLive')}
+                                    on={() => {
+                                      props.w.openLivePreview(pt().url);
+                                      portsOpen.set(false);
+                                    }}
+                                  />
+                                  <Action
+                                    size="xs"
+                                    variant="subtle"
+                                    text={t('ports.copyUrl')}
+                                    on={() => {
+                                      void Clipboard.writeText(pt().url);
+                                      portsOpen.set(false);
+                                    }}
+                                  />
+                                </View>
+                              )}
+                            </Each>
+                          </View>
+                        </Popover>
                       }
                     >
-                      <View style={{ gap: 6 }}>
-                        <Text style={label}>{t('ports.activeTitle')}</Text>
-                        <Each of={props.w.activePorts()} key={(pt) => String(pt.port)}>
-                          {(pt) => (
-                            <View style={{ ...row, gap: 6 }}>
-                              <Text style={{ flex: 1, fontFamily: 'monospace', fontSize: 11.5, color: colors().ink }}>
-                                {`${pt().url} (${pt().process_name ?? pt().process ?? 'dev'})`}
-                              </Text>
-                              <Action
-                                size="xs"
-                                variant="subtle"
-                                text={t('ports.copyUrl')}
-                                on={() => {
-                                  void Clipboard.writeText(pt().url);
-                                  portsOpen.set(false);
-                                }}
-                              />
-                            </View>
-                          )}
-                        </Each>
+                      <View
+                        role="button"
+                        testID="active-port-pill"
+                        onPress={() => {
+                          const pt = props.w.activePorts()[0];
+                          if (pt) props.w.openLivePreview(pt.url);
+                        }}
+                        hoverStyle={{ backgroundColor: colors().hover }}
+                        style={{
+                          ...row,
+                          height: 26,
+                          paddingHorizontal: 8,
+                          gap: 4,
+                          borderRadius: 7,
+                          backgroundColor: colors().soft,
+                          borderWidth: 1,
+                          borderColor: colors().focusRing,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <Icon name="globe" size={12} color={colors().jade} />
+                        <Text style={{ fontFamily: 'monospace', fontSize: 11, fontWeight: 600, color: colors().jade }}>
+                          {':' + (props.w.activePorts()[0]?.port ?? '')}
+                        </Text>
                       </View>
-                    </Popover>
+                    </If>
                   </If>
                   <View
                     role="button"
@@ -1152,17 +1204,23 @@ export function StudioView(props: { w: Workspace }) {
                       ⌘P
                     </Text>
                   </View>
-                  <Action
-                    size="xs"
-                    text={t('studio.inspector')}
-                    id="toggle-inspector"
-                    icon="panelRight"
-                    active={props.w.studioInspector()}
-                    disabled={!s.focused()}
-                    on={() => props.w.toggleInspector()}
-                  />
+                  <View style={{ flexShrink: 0 }}>
+                    <Action
+                      size="xs"
+                      text={t('studio.inspector')}
+                      id="toggle-inspector"
+                      icon="panelRight"
+                      active={props.w.studioInspector()}
+                      disabled={!s.focused()}
+                      on={() => props.w.toggleInspector()}
+                    />
+                  </View>
                 </View>
 
+                <If
+                  when={!props.w.studioMissionMode()}
+                  else={<MissionBoard w={props.w} />}
+                >
                 <If
                   when={s.visible().length}
                   else={
@@ -1244,6 +1302,7 @@ export function StudioView(props: { w: Workspace }) {
                       )}
                     </If>
                   </View>
+                </If>
                 </If>
               </View>
             }

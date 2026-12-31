@@ -97,6 +97,15 @@ export function SidebarHeader(props: { w: Workspace }) {
       }}
     >
       <View style={{ flex: 1 }} />
+      <Action
+        size="xs"
+        compact
+        icon="sparkles"
+        id="open-quick-chat-btn"
+        text={t('palette.cmd.quickChat')}
+        active={props.w.quickChatOpen()}
+        on={() => props.w.toggleQuickChat()}
+      />
       <ModeSwitch w={props.w} />
     </View>
   );

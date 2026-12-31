@@ -12,6 +12,7 @@ import {
   type Frame,
   type Choice,
   type LocalInfo,
+  type MissionBoard,
   type MobileState,
   type Mode,
   type NegikoSettings,
@@ -22,6 +23,7 @@ import {
   type SshAuthPrompt,
   type TokenSavingsSnapshot,
   type User,
+  type VoiceConfig,
   type WorkspaceNotice,
 } from './types';
 import {
@@ -48,6 +50,8 @@ export type SettingsCategory =
   | 'Prompts & Skills'
   | 'Memory'
   | 'Search & Cron'
+  | 'Channels'
+  | 'Voice'
   | 'Secrets'
   | 'Network'
   | 'Account'
@@ -125,6 +129,8 @@ export const DEFAULT_KEYBINDINGS: KeybindingEntry[] = [
   { id: 'zoom_pane', labelKey: 'keys.zoomPane', defaultCombo: '⌘⌥Z' },
   { id: 'toggle_sidebar', labelKey: 'keys.toggleSidebar', defaultCombo: '⌘B' },
   { id: 'toggle_inspector', labelKey: 'keys.toggleInspector', defaultCombo: '⌘J' },
+  { id: 'quick_chat', labelKey: 'keys.quickChat', defaultCombo: '⌥Space' },
+  { id: 'mission_board', labelKey: 'keys.missionBoard', defaultCombo: '⌘⇧M' },
 ];
 
 export function normalizeSettingsCategory(cat: SettingsCategory): SettingsCategory {
@@ -197,6 +203,13 @@ export class Workspace {
   readonly activePorts = signal<ActivePortInfo[]>([]);
   readonly activeArtifactId = signal<string | null>(null);
   readonly botArtifactsOpen = signal(false);
+  readonly quickChatOpen = signal(false);
+  readonly studioMissionMode = signal(false);
+  readonly missions = signal<MissionBoard[]>([]);
+  readonly activeMissionId = signal<string | null>(null);
+  readonly livePreviewMode = signal<'artifacts' | 'live'>('artifacts');
+  readonly livePreviewUrl = signal('');
+  readonly voiceConfig = signal<VoiceConfig | null>(null);
   readonly mobilePreview = signal(false);
   readonly mobileTab = signal<'inbox' | 'bots' | 'studio' | 'nodes'>('inbox');
   readonly mobileBotOpen = signal(false);
@@ -258,6 +271,69 @@ export class Workspace {
     this.inspectorTab.set(tab);
     this.studioInspectorTouched.set(true);
     this.studioInspector.set(true);
+  }
+  toggleQuickChat() {
+    this.quickChatOpen.set(!this.quickChatOpen());
+  }
+  toggleMissionBoard() {
+    this.view.set('Studio');
+    this.studioMissionMode.set(!this.studioMissionMode());
+  }
+  upsertMission(mission: MissionBoard) {
+    this.missions.update((list) => {
+      const idx = list.findIndex((m) => m.id === mission.id);
+      if (idx >= 0) return list.map((m) => (m.id === mission.id ? mission : m));
+      return [mission, ...list];
+    });
+    if (!this.activeMissionId()) this.activeMissionId.set(mission.id);
+  }
+  openLivePreview(url: string) {
+    this.livePreviewUrl.set(url);
+    this.livePreviewMode.set('live');
+    this.studioMissionMode.set(false);
+    this.openInspectorTab('Artifacts');
+  }
+  insertPromptSnippet(snippet: string): boolean {
+    const clean = snippet.trim();
+    if (!clean) return false;
+    const focused = this.studio.focused();
+    if (this.view() === 'Studio' && focused && focused.kind === 'acp') {
+      const prev = focused.input();
+      focused.input.set(prev ? `${prev}\n${clean}` : clean);
+      return true;
+    }
+    const anyAcp = this.studio.panes().find((p) => p.kind === 'acp' && !p.closed());
+    if (this.view() === 'Studio' && anyAcp) {
+      const prev = anyAcp.input();
+      anyAcp.input.set(prev ? `${prev}\n${clean}` : clean);
+      this.studio.focus(anyAcp);
+      return true;
+    }
+    const bot = this.selected() ?? this.bots()[0] ?? null;
+    if (bot) {
+      const prev = bot.prompt();
+      bot.prompt.set(prev ? `${prev}\n${clean}` : clean);
+      return true;
+    }
+    return false;
+  }
+  pendingApprovalsCount(): number {
+    let count = this.mobileApprovals().length;
+    if (this.sshAuthPrompt()) count += 1;
+    for (const p of this.studio.panes()) count += p.pending.length;
+    for (const b of this.bots()) if (b.approval()) count += 1;
+    return count;
+  }
+  runningAgentsCount(): number {
+    let count = 0;
+    for (const b of this.bots()) if (b.running()) count += 1;
+    for (const p of this.studio.panes()) if (p.kind === 'acp' && p.running()) count += 1;
+    for (const m of this.missions()) {
+      for (const task of m.tasks) {
+        if (task.status === 'running' || task.status === 'verifying') count += 1;
+      }
+    }
+    return count;
   }
   pushNotification(notice: Omit<WorkspaceNotice, 'id' | 'timestamp'>) {
     const entry: WorkspaceNotice = {

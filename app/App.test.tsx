@@ -2702,3 +2702,173 @@ test('v0.2.0 Android Mobile: responsive layout, Bot master-detail chat & Cloud S
   await app.press('Prompt');
   await app.waitUntil(() => app.texts().join(' ').includes('pi-reply:Check Android cloud flow'));
 });
+
+test('v0.3-C: Quick Chat Spotlight -> Capture Window -> Prompt -> Expand to Main Bot View', async () => {
+  await using app = await open('./tests/Scenario.tsx', {
+    width: 1280,
+    height: 920,
+    platform: 'macos',
+    host: { params: { localScenario: true } },
+    storage: { 'negiko.locale': 'zh-CN' },
+  });
+  await app.waitFor('open-quick-chat-btn');
+  await app.press('open-quick-chat-btn');
+  await app.waitFor('quick-chat-surface');
+
+  // 1-click capture frontmost window
+  await app.press('quick-chat-capture-win');
+  await app.waitFor('quick-chat-attached-win');
+  expect(app.texts().join(' ')).toContain('Notes');
+
+  // Send prompt inside Quick Chat and preview reply
+  await app.type('quick-chat-input', 'Explain this Sprint Plan window');
+  await app.press('quick-chat-send');
+  await app.waitFor('quick-chat-reply');
+  await app.waitUntil(() => app.texts().join(' ').includes('Concurred on'));
+
+  // Expand conversation directly into main Bot window
+  await app.press('quick-chat-expand-main');
+  await app.waitUntil(() => app.layout('quick-chat-surface') === null);
+  expect(app.texts().join(' ')).toContain('Explain this Sprint Plan window');
+  expect(app.texts().join(' ')).toContain('Concurred on');
+});
+
+test('v0.3-C: Studio Live Dev Preview (<WebView> fallback) + Click-to-Prompt Element Resolution into ACP Composer', async () => {
+  await using app = await open('./tests/Scenario.tsx', {
+    width: 1280,
+    height: 920,
+    platform: 'macos',
+    host: { params: { localScenario: true } },
+    storage: { 'negiko.locale': 'zh-CN' },
+  });
+  await app.press('Studio');
+
+  // Open a PTY terminal so :5173 active port pill appears, plus an ACP agent pane
+  await app.press('launch-pty-in-local-/work');
+  await app.press('打开终端');
+  await app.waitFor('terminal-grid');
+  await app.waitFor('active-port-pill');
+
+  // Open an ACP agent tab in Studio so we can insert picked element context into its composer
+  await app.press('+ ACP Agent');
+  await app.press('codex');
+  await app.press('启动智能体');
+  await app.waitFor('acp-input');
+
+  // Clicking :5173 port pill automatically opens Inspector -> Artifacts -> Live Web Preview
+  await app.press('active-port-pill');
+  await app.waitFor('live-preview-pane');
+  expect(app.value('live-preview-url')).toContain('http://localhost:5173');
+
+  // Toggle mobile viewport & inspect mode, then trigger element pick -> preview.resolve_element
+  await app.press('live-preview-viewport-toggle');
+  await app.press('live-preview-inspect-toggle');
+  await app.press('live-preview-pick-simulate');
+  await app.waitFor('picked-element-chip');
+  expect(app.texts().join(' ')).toContain('src/components/CheckoutBar.tsx:42');
+
+  // Insert resolved file:line prompt snippet straight into focused ACP Agent composer
+  await app.press('picked-element-send-agent');
+  await app.waitUntil(() =>
+    (app.value('acp-input') ?? '').includes('src/components/CheckoutBar.tsx:42'),
+  );
+});
+
+test('v0.3-C: Studio Multi-Agent Mission Board (AI DAG -> Launch -> Live Event -> Merge) & SSH negikod Upgrade', async () => {
+  await using app = await open('./tests/Scenario.tsx', {
+    width: 1280,
+    height: 960,
+    platform: 'macos',
+    host: { params: { localScenario: true, withCloudServer: true } },
+    storage: { 'negiko.locale': 'zh-CN' },
+  });
+  await app.press('Studio');
+
+  // 1. Open Mission Board from Studio tab bar
+  await app.waitFor('studio-missions-toggle');
+  await app.press('studio-missions-toggle');
+  await app.waitFor('studio-mission-board');
+
+  // 2. Plan DAG with AI
+  await app.type('mission-goal-input', 'Ship v0.3 multi-agent orchestration');
+  await app.press('mission-plan-ai-btn');
+  await app.waitFor('mission-task-t-api');
+  await app.waitFor('mission-task-t-ui');
+
+  // 3. Start parallel execution -> receives live missions.event moving t-api to Review
+  await app.press('mission-parallel-2');
+  await app.press('mission-start-btn');
+  await app.waitFor('mission-merge-t-api');
+  expect(app.texts().join(' ')).toContain('✓ 测试通过');
+  expect(app.texts().join(' ')).toContain('+42 / -8');
+
+  // 4. 1-click merge task branch
+  await app.press('mission-merge-t-api');
+  await app.waitUntil(() => app.layout('mission-merge-t-api') === null);
+  await app.waitFor('mission-col-merged');
+
+  // 5. Settings -> Nodes & CLI -> SSH host -> Probe & 1-Click Deploy negikod
+  await app.press('Settings');
+  await app.press('Nodes & CLI');
+  await app.press('kind-ssh');
+  await app.type('p1-ssh-label', 'GPU Server');
+  await app.type('p1-ssh-host', '10.0.0.8');
+  await app.press('save-ssh-p1');
+  await app.waitFor('ssh-probe-daemon-btn');
+  await app.press('ssh-probe-daemon-btn');
+  await app.waitFor('ssh-daemon-status');
+  expect(app.texts().join(' ')).toContain('linux/x86_64');
+  expect(app.texts().join(' ')).toContain('未安装');
+
+  await app.press('ssh-install-cargo');
+  await app.press('ssh-deploy-daemon-btn');
+  await app.waitUntil(() => app.texts().join(' ').includes('negikod 0.3.0'));
+  expect(app.texts().join(' ')).toContain('运行中');
+});
+
+test('v0.3-C: Settings Channels (Telegram + Test Send), Voice (TTS Preview) & Composer Dictation + Reply Read-Aloud', async () => {
+  await using app = await open('./tests/Scenario.tsx', {
+    width: 1280,
+    height: 960,
+    platform: 'macos',
+    host: { params: { localScenario: true } },
+    storage: { 'negiko.locale': 'zh-CN' },
+  });
+
+  // 1. Settings -> External Channels: add Telegram channel & send inline test message
+  await app.press('Settings');
+  await app.press('Channels');
+  await app.waitFor('settings-page-channels');
+  await app.press('channel-add-btn');
+  await app.press('channel-kind-telegram');
+  await app.type('channel-name-input', 'Ops Telegram');
+  await app.type('channel-allowed-senders-input', '@alice');
+  await app.type('channel-default-chat-input', '-100999');
+  await app.press('channel-save-btn');
+  await app.waitUntil(() => app.texts().join(' ').includes('Ops Telegram'));
+
+  await app.press('channel-test-send-btn');
+  await app.waitFor('channel-test-result');
+  expect(app.texts().join(' ')).toContain('Delivered test alert to channel');
+  expect(app.texts().join(' ')).toContain('42ms');
+
+  // 2. Settings -> Voice & Speech: check doctor status & preview TTS
+  await app.press('Voice');
+  await app.waitFor('settings-page-voice');
+  await app.waitFor('voice-doctor-status');
+  await app.press('voice-preview-tts-btn');
+  await app.waitFor('voice-preview-result');
+  expect(app.texts().join(' ')).toContain('820ms');
+
+  // 3. Close Settings -> Composer voice dictation (🎙) -> Send -> Reply read-aloud (🔊)
+  await app.press('Close');
+  await app.waitFor('composer-voice-btn');
+  await app.press('composer-voice-btn');
+  await app.waitUntil(() =>
+    (app.value('composer') ?? '').includes('Run all unit tests and summarize failures'),
+  );
+  await app.press('Send');
+  await app.waitUntil(() => app.texts().join(' ').includes('Alpha saw 1 messages'));
+  await app.waitFor('msg-tts-1');
+  await app.press('msg-tts-1');
+});

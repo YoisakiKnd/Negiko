@@ -19,6 +19,7 @@ import {
   PromptsAndSkillsTab,
   SearchAndCronTab,
 } from '../settings/IntelligenceTabs';
+import { ChannelsTab, VoiceTab } from '../settings/ChannelsAndVoiceTabs';
 import { SecretsTab, NetworkTab, AccountTab, DataTab, AboutTab } from '../settings/SystemTabs';
 
 type PageMeta = {
@@ -133,6 +134,22 @@ const PAGES: PageMeta[] = [
     labelKey: 'settings.tab.searchCron',
     subKey: 'settings.sub.searchCron',
     keywords: 'search duckduckgo brave tavily searxng cron schedule routine 联网搜索 定时任务 调度',
+  },
+  {
+    id: 'Channels',
+    group: 'intelligence',
+    icon: 'radio',
+    labelKey: 'settings.tab.channels',
+    subKey: 'settings.sub.channels',
+    keywords: 'channels telegram discord feishu webhook im bot notify 外部 消息 通道 飞书',
+  },
+  {
+    id: 'Voice',
+    group: 'intelligence',
+    icon: 'volume2',
+    labelKey: 'settings.tab.voice',
+    subKey: 'settings.sub.voice',
+    keywords: 'voice stt tts whisper speech audio dictate read aloud 语音 听写 朗读',
   },
   // Group 5 · System & Account
   {
@@ -563,6 +580,12 @@ export function SettingsModal(props: { w: Workspace }) {
                 </If>
                 <If when={tab() === 'Search & Cron'}>
                   <SearchAndCronTab w={w} />
+                </If>
+                <If when={tab() === 'Channels'}>
+                  <ChannelsTab w={w} />
+                </If>
+                <If when={tab() === 'Voice'}>
+                  <VoiceTab w={w} />
                 </If>
                 <If when={tab() === 'Secrets'}>
                   <SecretsTab w={w} />

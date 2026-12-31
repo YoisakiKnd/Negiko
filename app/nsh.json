@@ -3,7 +3,19 @@
   "id": "dev.negiko.app",
   "icon": "assets/icon.png",
   "capabilities": {
-    "windows": true,
+    "windows": {
+      "kinds": ["normal", "dialog", "panel", "popup"],
+      "levels": ["normal", "floating", "aboveDock"]
+    },
+    "webview": {
+      "hosts": ["127.0.0.1", "localhost", "::1", "[::1]"],
+      "runtimeOrigin": true,
+      "input": true
+    },
+    "audio": true,
+    "fs": {"read": ["${homeDir}/.config/negiko/tts_cache"]},
+    "notifications": true,
+    "openUrl": true,
     "application": true,
     "clipboard": true,
     "picker": true,
@@ -29,6 +41,7 @@
   },
   "macos": {
     "infoPlist": {
+      "NSMicrophoneUsageDescription": "Record short audio clips when you request voice dictation.",
       "NSLocalNetworkUsageDescription": "Connect to the Negiko Hub you select on your local network.",
       "NSAppTransportSecurity": {"NSAllowsLocalNetworking": true}
     }

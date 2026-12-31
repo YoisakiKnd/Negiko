@@ -1,8 +1,8 @@
-import { signal, Scroll, Text, View, effect, Clipboard, Image } from 'nsh';
+import { AudioPlayer, cleanup, signal, Scroll, Text, View, effect, Clipboard, Image } from 'nsh';
 import { source } from './Composer';
 import { colors } from '../theme';
 import { appLocale, t } from '../i18n';
-import type { Tool } from '../workspace';
+import type { Tool, Workspace } from '../workspace';
 import { DiffView, Popover, TextView } from 'nsh/base';
 import type { Message } from '../types';
 import type { Detail, Draft } from '../workspace';
@@ -368,6 +368,8 @@ function ToolRow(p: { tool: Tool }) {
 // TextView maintains incremental Markdown blocks and supplies a native copy
 // action for each fence. Thinking and opaque signatures never enter Markdown.
 export function StreamMessage(p: {
+  w?: Workspace;
+  msgIndex?: number;
   message?: Message;
   draft?: Draft;
   completed?: boolean;
@@ -412,7 +414,53 @@ export function StreamMessage(p: {
   };
   const expanded = signal<boolean | null>(null),
     usageOpen = signal(false),
-    clock = signal(Date.now());
+    clock = signal(Date.now()),
+    ttsPlaying = signal(false);
+  let ttsPlayer: AudioPlayer | null = null;
+  const stopTts = () => {
+    try {
+      ttsPlayer?.dispose();
+    } catch {
+      /* ignore */
+    }
+    ttsPlayer = null;
+    ttsPlaying.set(false);
+  };
+  cleanup(stopTts);
+  const toggleTts = () => {
+    if (ttsPlaying()) {
+      stopTts();
+      return;
+    }
+    const text = answer().trim();
+    if (!text || !p.w) return;
+    ttsPlaying.set(true);
+    void p.w
+      .requestLocal({ op: 'voice.synthesize', text: text.slice(0, 1200) })
+      .then(async (r) => {
+        if (r.op === 'voice.synthesized' && await AudioPlayer.available() && ttsPlaying()) {
+          const src =
+            r.file_url ||
+            (r.audio_base64 ? `data:${r.mime_type || 'audio/wav'};base64,${r.audio_base64}` : '');
+          if (src) {
+            try {
+              const player = new AudioPlayer(src);
+              ttsPlayer = player;
+              player.on('end', () => stopTts());
+              player.on('error', () => stopTts());
+              void player.play().catch(() => stopTts());
+            } catch {
+              stopTts();
+            }
+          } else {
+            stopTts();
+          }
+        } else {
+          stopTts();
+        }
+      })
+      .catch(() => stopTts());
+  };
   const msgArtifacts = () =>
     !user() && answer() ? extractArtifactsFromText(answer(), p.message?.id || 'draft') : [];
   const cacheHitPct = () => {
@@ -615,6 +663,17 @@ export function StreamMessage(p: {
             compact
             on={() => void Clipboard.writeText(answer())}
           />
+          <If when={p.w && !user() && answer().trim()}>
+            <Action
+              size="xs"
+              icon={ttsPlaying() ? 'stop' : 'volume2'}
+              compact
+              active={ttsPlaying()}
+              id={'msg-tts-' + String(p.msgIndex ?? (p.message?.id ?? '0')).replace(/:/g, '-')}
+              text={ttsPlaying() ? t('voice.stopAloud') : t('voice.readAloud')}
+              on={toggleTts}
+            />
+          </If>
           <If when={p.edit}>
             <Action
               size="xs"

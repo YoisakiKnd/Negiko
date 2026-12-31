@@ -5,7 +5,8 @@ import { t } from '../i18n';
 import { joinPath } from '../studio';
 import type { Workspace } from '../workspace';
 import { Icon } from './icons';
-import { Action, card, row, wrap } from './kit';
+import { Action, Segments, card, row, wrap } from './kit';
+import { LivePreviewPane } from './LivePreviewPane';
 
 export type ArtifactKind = 'svg' | 'mermaid' | 'html' | 'csv' | 'markdown';
 
@@ -184,8 +185,38 @@ export function ArtifactsPane(props: {
       .catch((e) => w.fail(e));
   };
 
+  const htmlArtifact = () => {
+    const cur = current();
+    if (cur?.kind === 'html') return cur.content;
+    return props.artifacts.find((a) => a.kind === 'html')?.content ?? null;
+  };
+
   return (
     <View testID="artifacts-pane" style={{ flex: 1, minHeight: 0, gap: 8 }}>
+      <View style={{ ...row, justifyContent: 'space-between' }}>
+        <Segments
+          size="xs"
+          items={['artifacts', 'live']}
+          testIDs={{ artifacts: 'preview-mode-artifacts', live: 'preview-mode-live' }}
+          labels={{
+            artifacts: t('preview.modeArtifacts'),
+            live: t('preview.modeLive'),
+          }}
+          value={w.livePreviewMode()}
+          set={(v) => w.livePreviewMode.set(v as 'artifacts' | 'live')}
+        />
+      </View>
+      <If
+        when={w.livePreviewMode() === 'artifacts'}
+        else={
+          <LivePreviewPane
+            w={w}
+            workspaceDir={props.workspaceDir}
+            nodeId={props.nodeId}
+            htmlContent={htmlArtifact()}
+          />
+        }
+      >
       <If
         when={props.artifacts.length > 0}
         else={
@@ -383,6 +414,7 @@ export function ArtifactsPane(props: {
             </View>
           )}
         </If>
+      </If>
       </If>
     </View>
   );

@@ -203,6 +203,29 @@ const dial: Dial = async (url) => {
   ];
   let secretsList = [{ name: 'OPENAI_API_KEY', hint: '••••••••', updated_at_ms: Date.now() }];
   let botRooms: Record<string, unknown>[] = [];
+  let missionsList: Record<string, any>[] = [];
+  let channelsList: Record<string, any>[] = [];
+  let voiceCfg = {
+    stt_enabled: true,
+    tts_enabled: true,
+    auto_read_replies: false,
+    stt_driver: 'local_whisper',
+    tts_driver: 'system_native',
+    stt_model: 'whisper-1',
+    stt_language: 'zh',
+    tts_model: 'tts-1',
+    tts_voice: 'Tingting',
+    tts_rate: 1.0,
+  };
+  const voiceDoctor = {
+    local_whisper_available: true,
+    local_whisper_path: '/opt/homebrew/bin/whisper-cli',
+    system_tts_available: true,
+    system_tts_engine: 'say',
+    system_voices: ['Tingting', 'Samantha'],
+    recorder_available: true,
+    recorder_engine: 'sox',
+  };
   let goalVerdictCalls = 0;
   let tokenSavingsReset = false;
   let mobileConfig = {
@@ -391,11 +414,15 @@ const dial: Dial = async (url) => {
         p.op.startsWith('ai.') ||
         p.op.startsWith('rooms.') ||
         p.op.startsWith('mobile.') ||
+        p.op.startsWith('missions.') ||
+        p.op.startsWith('preview.') ||
+        p.op.startsWith('channels.') ||
+        p.op.startsWith('voice.') ||
         p.op === 'bot.browser_tool_call' ||
         p.op === 'bot.computer_tool_call' ||
         p.op === 'bot.memory_tool_call'
       ) {
-        if (!localMode && /^(settings|skills|prompts|memory|search|cron|secrets)\.|^probe\.(?!active_ports$)/.test(p.op)) {
+        if (!localMode && /^(settings|skills|prompts|memory|search|cron|secrets|missions|channels|preview|voice)\.|^ssh[.]daemon_|^probe\.(?!active_ports$)/.test(p.op)) {
           throw Error('Local-only operation sent to Hub: ' + p.op);
         }
         if (!localMode && target !== 'n1' && target !== 'cloud-server' && p.op !== 'ai.assist')
@@ -761,6 +788,215 @@ const dial: Dial = async (url) => {
             if (p.op === 'rooms.upsert') botRooms = [p.room, ...botRooms.filter((r) => r.id !== p.room.id)];
             if (p.op === 'rooms.delete') botRooms = botRooms.filter((r) => r.id !== p.id);
             return reply({ op: 'rooms.entries', rooms: botRooms });
+          case 'missions.list':
+            return reply({ op: 'missions.entries', missions: missionsList });
+          case 'missions.plan_ai': {
+            const now = Date.now();
+            const mission = {
+              id: 'mission-ai-1',
+              title: String(p.goal || 'AI Mission').slice(0, 48),
+              goal: String(p.goal || 'AI Mission'),
+              workspace_dir: p.workspace_dir,
+              max_parallel: 3,
+              status: 'draft',
+              created_at_ms: now,
+              updated_at_ms: now,
+              tasks: [
+                {
+                  id: 't-api',
+                  title: 'Build backend API',
+                  prompt: 'Implement REST/WS endpoints',
+                  agent: 'codex',
+                  depends_on: [],
+                  status: 'ready',
+                  isolate_worktree: true,
+                  diff_additions: 0,
+                  diff_deletions: 0,
+                  verify_passed: null,
+                },
+                {
+                  id: 't-ui',
+                  title: 'Wire frontend components',
+                  prompt: 'Connect views to new endpoints',
+                  agent: 'claude',
+                  depends_on: ['t-api'],
+                  status: 'pending',
+                  isolate_worktree: true,
+                  diff_additions: 0,
+                  diff_deletions: 0,
+                  verify_passed: null,
+                },
+              ],
+            };
+            missionsList = [mission, ...missionsList.filter((m) => m.id !== mission.id)];
+            return reply({ op: 'missions.updated', mission });
+          }
+          case 'missions.upsert': {
+            const mission = p.mission;
+            missionsList = [mission, ...missionsList.filter((m) => m.id !== mission.id)];
+            return reply({ op: 'missions.updated', mission });
+          }
+          case 'missions.delete':
+            missionsList = missionsList.filter((m) => m.id !== p.mission_id);
+            return reply({ op: 'missions.entries', missions: missionsList });
+          case 'missions.start': {
+            const cur = missionsList.find((m) => m.id === p.mission_id);
+            if (!cur) throw Error('Mission not found');
+            const started = {
+              ...cur,
+              status: 'running',
+              updated_at_ms: Date.now(),
+              tasks: cur.tasks.map((tk: any) =>
+                tk.id === 't-api' ? { ...tk, status: 'running' } : tk,
+              ),
+            };
+            missionsList = missionsList.map((m) => (m.id === cur.id ? started : m));
+            setTimeout(() => {
+              const reviewed = {
+                ...started,
+                status: 'completed',
+                updated_at_ms: Date.now(),
+                tasks: started.tasks.map((tk: any) =>
+                  tk.id === 't-api'
+                    ? {
+                        ...tk,
+                        status: 'review',
+                        branch: 'negiko/mission-api',
+                        worktree_path: '/work/.negiko/worktrees/mission-api',
+                        diff_additions: 42,
+                        diff_deletions: 8,
+                        verify_passed: true,
+                        summary_text: 'API handlers and tests passed',
+                      }
+                    : { ...tk, status: 'review', branch: 'negiko/mission-ui', worktree_path: '/work/.negiko/worktrees/mission-ui' },
+                ),
+              };
+              missionsList = missionsList.map((m) => (m.id === cur.id ? reviewed : m));
+              emit(uuid(), { op: 'missions.event', mission: reviewed }, localMode ? undefined : (target || 'n1'));
+            }, 25);
+            return reply({ op: 'missions.updated', mission: started });
+          }
+          case 'missions.pause': {
+            const cur = missionsList.find((m) => m.id === p.mission_id);
+            if (!cur) throw Error('Mission not found');
+            const paused = { ...cur, status: 'paused', updated_at_ms: Date.now() };
+            missionsList = missionsList.map((m) => (m.id === cur.id ? paused : m));
+            return reply({ op: 'missions.updated', mission: paused });
+          }
+          case 'missions.task_merge': {
+            const cur = missionsList.find((m) => m.id === p.mission_id);
+            if (!cur) throw Error('Mission not found');
+            const merged = {
+              ...cur,
+              updated_at_ms: Date.now(),
+              tasks: cur.tasks.map((tk: any) =>
+                tk.id === p.task_id ? { ...tk, status: 'merged' } : tk,
+              ),
+            };
+            missionsList = missionsList.map((m) => (m.id === cur.id ? merged : m));
+            return reply({ op: 'missions.updated', mission: merged });
+          }
+          case 'missions.task_retry': {
+            const cur = missionsList.find((m) => m.id === p.mission_id);
+            if (!cur) throw Error('Mission not found');
+            const retried = {
+              ...cur,
+              updated_at_ms: Date.now(),
+              tasks: cur.tasks.map((tk: any) =>
+                tk.id === p.task_id ? { ...tk, status: 'running', error: null } : tk,
+              ),
+            };
+            missionsList = missionsList.map((m) => (m.id === cur.id ? retried : m));
+            return reply({ op: 'missions.updated', mission: retried });
+          }
+          case 'ssh.daemon_probe':
+            return reply({
+              op: 'ssh.daemon_status',
+              status: {
+                ssh_host_id: p.ssh_host_id,
+                os: 'linux',
+                arch: 'x86_64',
+                negikod_installed: false,
+                negikod_version: null,
+                daemon_running: false,
+                hub_connected: false,
+                detail: 'SSH reachable; negikod binary not installed yet',
+              },
+            });
+          case 'ssh.daemon_deploy':
+            if (p.install_method !== 'cargo_install') throw Error('Select an installer for a bare host');
+            return reply({
+              op: 'ssh.daemon_status',
+              status: {
+                ssh_host_id: p.ssh_host_id,
+                os: 'linux',
+                arch: 'x86_64',
+                negikod_installed: true,
+                negikod_version: '0.3.0',
+                daemon_running: true,
+                hub_connected: true,
+                detail: 'negikod 0.3.0 deployed and running on systemd',
+              },
+            });
+          case 'preview.resolve_element':
+            return reply({
+              op: 'preview.element_resolved',
+              context: {
+                tag: p.tag || 'button',
+                element_id: p.element_id || null,
+                classes: p.classes || ['checkout-btn'],
+                text: p.text || 'Checkout',
+                dom_path: p.dom_path || 'main > section > button.checkout-btn',
+                rect: p.rect,
+                matched_files: [{
+                  path: 'src/components/CheckoutBar.tsx',
+                  line: 42,
+                  snippet: '<button className="checkout-btn">Checkout</button>',
+                }],
+                prompt_snippet:
+                  'Target element <button.checkout-btn> resolved to src/components/CheckoutBar.tsx:42',
+              },
+            });
+          case 'channels.list':
+            return reply({ op: 'channels.entries', channels: channelsList });
+          case 'channels.upsert':
+            channelsList = [p.channel, ...channelsList.filter((c) => c.id !== p.channel.id)];
+            return reply({ op: 'channels.entries', channels: channelsList });
+          case 'channels.delete':
+            channelsList = channelsList.filter((c) => c.id !== p.channel_id);
+            return reply({ op: 'channels.entries', channels: channelsList });
+          case 'channels.test_send':
+            if (!p.text || !channelsList.some((c) => c.id === p.channel_id)) throw Error('Invalid channel test');
+            return reply({
+              op: 'channels.test_result',
+              channel_id: p.channel_id,
+              ok: true,
+              detail: 'Delivered test alert to channel',
+              latency_ms: 42,
+            });
+          case 'voice.config_get':
+            return reply({ op: 'voice.state', config: { ...voiceCfg }, doctor: { ...voiceDoctor } });
+          case 'voice.config_set':
+            voiceCfg = { ...voiceCfg, ...(p.config || {}) };
+            return reply({ op: 'voice.state', config: { ...voiceCfg }, doctor: { ...voiceDoctor } });
+          case 'voice.record_clip':
+          case 'voice.transcribe':
+            return reply({
+              op: 'voice.transcribed',
+              text: 'Run all unit tests and summarize failures',
+              duration_ms: 1420,
+              driver: voiceCfg.stt_driver,
+            });
+          case 'voice.synthesize':
+            return reply({
+              op: 'voice.synthesized',
+              // A self-contained 820 ms silent mono PCM WAV (8 kHz, 16 bit).
+              // The headless peer has no local node cache or /tmp read grant.
+              file_url: '',
+              audio_base64: 'UklGRmQzAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YUAzAAAA' + 'A'.repeat(17492),
+              mime_type: 'audio/wav',
+              duration_ms: 820,
+            });
           case 'bot.memory_tool_call':
             return reply({ op: 'memory.tool_output', content: 'memory ok', is_error: false });
           case 'computer.doctor': {

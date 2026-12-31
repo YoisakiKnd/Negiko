@@ -509,6 +509,21 @@ export function Composer(props: { bot: Resident }) {
   const goalOpen = signal(false);
   const goalCondition = signal('');
   const goalRounds = signal('3');
+  const voiceRecording = signal(false);
+  const triggerVoiceDictation = () => {
+    if (voiceRecording()) return;
+    voiceRecording.set(true);
+    void bot.w
+      .requestLocal({ op: 'voice.record_clip', duration_secs: 5 })
+      .then((r) => {
+        if (r.op === 'voice.transcribed' && r.text.trim()) {
+          const prev = bot.prompt();
+          bot.prompt.set(prev ? `${prev} ${r.text.trim()}` : r.text.trim());
+        }
+      })
+      .catch((e) => bot.w.fail(e))
+      .finally(() => voiceRecording.set(false));
+  };
   const add = (name: string, block: Block) =>
     bot.attachments.update((l) => [...l, { name, block }]);
   const addFile = async (file: File, name = file.name) => {
@@ -780,6 +795,24 @@ export function Composer(props: { bot: Resident }) {
           </View>
         </If>
         <Pop bot={bot} kind="atSign" id="Mention file" title={t('composer.mentionFile')} />
+        <View
+          role="button"
+          testID="composer-voice-btn"
+          accessibilityLabel={t('voice.dictateBtn')}
+          onPress={triggerVoiceDictation}
+          hoverStyle={{ backgroundColor: colors().hover }}
+          style={{
+            width: 26,
+            height: 26,
+            borderRadius: 7,
+            backgroundColor: voiceRecording() ? colors().soft : 'transparent',
+            alignItems: 'center',
+            justifyContent: 'center',
+            cursor: 'pointer',
+          }}
+        >
+          <Icon name="mic" size={14} color={voiceRecording() ? colors().jade : colors().secondary} />
+        </View>
         <Popover
           open={goalOpen()}
           onOpenChange={(e) => goalOpen.set(e.open)}

@@ -734,6 +734,131 @@ export type PendingApprovalSummary = {
   created_at_ms: number;
 };
 
+export type MissionTaskStatus =
+  | 'pending'
+  | 'ready'
+  | 'running'
+  | 'verifying'
+  | 'review'
+  | 'merged'
+  | 'failed'
+  | 'skipped';
+
+export type MissionStatus = 'draft' | 'running' | 'paused' | 'completed' | 'failed';
+
+export type MissionTask = {
+  id: string;
+  title: string;
+  prompt: string;
+  agent: string;
+  depends_on: string[];
+  status: MissionTaskStatus;
+  isolate_worktree: boolean;
+  branch?: string | null;
+  worktree_path?: string | null;
+  session_id?: string | null;
+  diff_additions: number;
+  diff_deletions: number;
+  changed_files: string[];
+  verify_command?: string | null;
+  verify_passed?: boolean | null;
+  verify_output: string;
+  error?: string | null;
+  summary_text: string;
+  duration_ms: number;
+};
+
+export type MissionBoard = {
+  id: string;
+  title: string;
+  goal: string;
+  workspace_dir: string;
+  base_branch?: string | null;
+  max_parallel: number;
+  status: MissionStatus;
+  tasks: MissionTask[];
+  created_at_ms: number;
+  updated_at_ms: number;
+};
+
+export type SshDaemonStatus = {
+  ssh_host_id: string;
+  os: string;
+  arch: string;
+  negikod_installed: boolean;
+  negikod_path?: string | null;
+  negikod_version?: string | null;
+  daemon_running: boolean;
+  hub_connected: boolean;
+  detail: string;
+};
+
+export type PreviewFileMatch = { path: string; line: number; snippet: string };
+
+export type PickedElementContext = {
+  tag: string;
+  element_id?: string | null;
+  classes: string[];
+  text: string;
+  dom_path: string;
+  rect?: ComputerRect | null;
+  matched_files: PreviewFileMatch[];
+  prompt_snippet: string;
+};
+
+export type ImChannelKind = 'telegram' | 'discord' | 'feishu' | 'webhook';
+
+export type ImChannelProfile = {
+  id: string;
+  name: string;
+  kind: ImChannelKind;
+  enabled: boolean;
+  token_secret?: string | null;
+  webhook_url?: string | null;
+  api_base?: string | null;
+  allowed_senders: string[];
+  default_chat_id?: string | null;
+  target_kind: 'bot' | 'room' | 'cron_only';
+  target_provider_id?: string | null;
+  target_model?: string | null;
+  system_prompt?: string | null;
+  notify_cron: boolean;
+  notify_approvals: boolean;
+  connected: boolean;
+  last_error?: string | null;
+  messages_handled: number;
+};
+
+export type VoiceSttDriver = 'local_whisper' | 'openai_compatible';
+export type VoiceTtsDriver = 'system_native' | 'openai_compatible';
+
+export type VoiceConfig = {
+  stt_enabled: boolean;
+  tts_enabled: boolean;
+  auto_read_replies: boolean;
+  stt_driver: VoiceSttDriver;
+  tts_driver: VoiceTtsDriver;
+  stt_provider_id?: string | null;
+  stt_model: string;
+  stt_language: string;
+  local_whisper_bin?: string | null;
+  local_whisper_model_path?: string | null;
+  tts_provider_id?: string | null;
+  tts_model: string;
+  tts_voice: string;
+  tts_rate: number;
+};
+
+export type VoiceDoctorReport = {
+  local_whisper_available: boolean;
+  local_whisper_path?: string | null;
+  system_tts_available: boolean;
+  system_tts_engine: string;
+  system_voices: string[];
+  recorder_available: boolean;
+  recorder_engine?: string | null;
+};
+
 export type NodeConfig = {
   op: 'local.config_state';
   agents: AgentDefinition[];
@@ -842,4 +967,20 @@ export type StudioOp =
   | ({ op: 'mobile.state' } & MobileState)
   | ({ op: 'mobile.pair_ticket' } & MobilePairTicket)
   | ({ op: 'mobile.pair_claimed' } & MobilePairClaimed)
-  | { op: 'mobile.approvals_state'; items: PendingApprovalSummary[] };
+  | { op: 'mobile.approvals_state'; items: PendingApprovalSummary[] }
+  | { op: 'missions.entries'; missions: MissionBoard[] }
+  | { op: 'missions.updated'; mission: MissionBoard }
+  | { op: 'missions.event'; mission: MissionBoard }
+  | { op: 'ssh.daemon_status'; status: SshDaemonStatus }
+  | { op: 'preview.element_resolved'; context: PickedElementContext }
+  | { op: 'channels.entries'; channels: ImChannelProfile[] }
+  | { op: 'channels.test_result'; channel_id: string; ok: boolean; detail: string; latency_ms: number }
+  | { op: 'voice.state'; config: VoiceConfig; doctor: VoiceDoctorReport }
+  | { op: 'voice.transcribed'; text: string; duration_ms: number; driver: string }
+  | {
+      op: 'voice.synthesized';
+      file_url: string;
+      audio_base64: string;
+      mime_type: string;
+      duration_ms: number;
+    };

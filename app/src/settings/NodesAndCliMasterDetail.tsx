@@ -11,10 +11,11 @@ import {
   type NodeConfig,
   type Policy,
   type RecipeDefinition,
+  type SshDaemonStatus,
   type SshHostProfile,
 } from '../types';
 import type { Workspace } from '../workspace';
-import { Action, Field, Flag, Segments, label, row, wrap } from '../components/kit';
+import { Action, Field, Flag, SectionBlock, Segments, label, row, wrap } from '../components/kit';
 import {
   CapabilityTestCard,
   ChipField,
@@ -164,6 +165,10 @@ export function NodesAndCliMasterDetail(props: { w: Workspace }) {
   const sshJump = signal('');
   const sshForwards = signal('');
   const sshDefaultDir = signal('');
+  const sshDaemonStatus = signal<SshDaemonStatus | null>(null);
+  const sshDaemonBusy = signal(false);
+  const sshDaemonError = signal('');
+  const installMethod = signal('start_existing');
 
   // CLI / Recipe / MCP form state
   const defId = signal('');
@@ -246,6 +251,9 @@ export function NodesAndCliMasterDetail(props: { w: Workspace }) {
     sshJump.set('');
     sshForwards.set('');
     sshDefaultDir.set('');
+    sshDaemonStatus.set(null);
+    sshDaemonError.set('');
+    installMethod.set('start_existing');
   };
 
   const applyMcpPreset = (preset: McpPreset) => {
@@ -395,6 +403,9 @@ export function NodesAndCliMasterDetail(props: { w: Workspace }) {
         sshJump.set(found.jump_host ?? '');
         sshForwards.set((found.local_forwards ?? []).join(', '));
         sshDefaultDir.set(found.default_dir ?? '');
+        sshDaemonStatus.set(null);
+        sshDaemonError.set('');
+        installMethod.set('start_existing');
       }
       return;
     }
@@ -982,6 +993,115 @@ export function NodesAndCliMasterDetail(props: { w: Workspace }) {
                 <FilledField id="p1-ssh-jump" label={t('ssh.jumpHost')} value={sshJump()} onChange={(v) => sshJump.set(v)} />
                 <FilledField id="p1-ssh-fwd" label={t('ssh.localForwards')} value={sshForwards()} onChange={(v) => sshForwards.set(v)} />
               </If>
+
+              <SectionBlock title={t('sshDaemon.section')} id="ssh-daemon-upgrade-section">
+                <View style={{ ...wrap, gap: 6 }}>
+                  <Action
+                    size="xs"
+                    variant="subtle"
+                    id="ssh-probe-daemon-btn"
+                    text={t('sshDaemon.probeBtn')}
+                    disabled={sshDaemonBusy() || targetNodeId() !== 'local' || !(sshId().trim() || sshHost().trim())}
+                    on={() => {
+                      const hid = sshId().trim() || sshHost().trim();
+                      if (!hid) return;
+                      sshDaemonBusy.set(true);
+                      sshDaemonError.set('');
+                      void w
+                        .requestLocal({ op: 'ssh.daemon_probe', ssh_host_id: hid })
+                        .then((r) => {
+                          if (r.op === 'ssh.daemon_status') sshDaemonStatus.set(r.status);
+                        })
+                        .catch((e) => sshDaemonError.set(e instanceof Error ? e.message : String(e)))
+                        .finally(() => sshDaemonBusy.set(false));
+                    }}
+                  />
+                  <Action
+                    size="xs"
+                    primary
+                    id="ssh-deploy-daemon-btn"
+                    text={t('sshDaemon.deployBtn')}
+                    disabled={sshDaemonBusy() || targetNodeId() !== 'local' || !(sshId().trim() || sshHost().trim())}
+                    on={() => {
+                      const hid = sshId().trim() || sshHost().trim();
+                      if (!hid) return;
+                      sshDaemonBusy.set(true);
+                      sshDaemonError.set('');
+                      void w
+                        .requestLocal({
+                          op: 'ssh.daemon_deploy',
+                          ssh_host_id: hid,
+                          install_method: sshDaemonStatus()?.ssh_host_id === hid ? installMethod() : 'start_existing',
+                        })
+                        .then((r) => {
+                          if (r.op === 'ssh.daemon_status') sshDaemonStatus.set(r.status);
+                        })
+                        .catch((e) => sshDaemonError.set(e instanceof Error ? e.message : String(e)))
+                        .finally(() => sshDaemonBusy.set(false));
+                    }}
+                  />
+                </View>
+                <If when={sshDaemonError()}>
+                  <Text style={{ fontSize: 11.5, color: colors().danger }}>{sshDaemonError()}</Text>
+                </If>
+                <If when={sshDaemonStatus()}>
+                  {(st) => (
+                    <View
+                      testID="ssh-daemon-status"
+                      style={{
+                        gap: 4,
+                        paddingTop: 6,
+                        borderTopWidth: 1,
+                        borderColor: colors().line,
+                      }}
+                    >
+                      <View style={{ ...wrap, gap: 8 }}>
+                        <Text
+                          style={{
+                            fontFamily: 'monospace',
+                            fontSize: 11.5,
+                            fontWeight: 600,
+                            color: colors().ink,
+                          }}
+                        >
+                          {`${st().os}/${st().arch}`}
+                        </Text>
+                        <Text
+                          style={{
+                            fontFamily: 'monospace',
+                            fontSize: 11.5,
+                            color: colors().secondary,
+                          }}
+                        >
+                          {st().negikod_installed
+                            ? 'negikod ' + (st().negikod_version?.replace(/^negikod /, '') || st().negikod_path || '')
+                            : t('sshDaemon.notInstalled')}
+                        </Text>
+                        <Text
+                          style={{
+                            fontSize: 11,
+                            fontWeight: 600,
+                            color: st().daemon_running ? colors().jade : colors().amber,
+                          }}
+                        >
+                          {st().daemon_running ? t('sshDaemon.running') : t('sshDaemon.stopped')}
+                        </Text>
+                      </View>
+                      <Text style={{ fontSize: 11.5, color: colors().secondary }}>{st().detail}</Text>
+                      <If when={!st().negikod_installed}>
+                        <Segments
+                          size="xs"
+                          items={['start_existing', 'cargo_install', 'release_script']}
+                          labels={{ start_existing: 'negikod start', cargo_install: 'cargo install', release_script: 'install-negikod.sh' }}
+                          testIDs={{ cargo_install: 'ssh-install-cargo', release_script: 'ssh-install-release' }}
+                          value={installMethod()}
+                          set={(method) => installMethod.set(method)}
+                        />
+                      </If>
+                    </View>
+                  )}
+                </If>
+              </SectionBlock>
             </View>
           </If>
 

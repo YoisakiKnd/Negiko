@@ -137,7 +137,22 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
   const mention = signal(false),
     slashOpen = signal(false),
     planOpen = signal(true),
-    merging = signal('');
+    merging = signal(''),
+    acpVoiceRecording = signal(false);
+  const triggerAcpVoice = () => {
+    if (acpVoiceRecording()) return;
+    acpVoiceRecording.set(true);
+    void s.w
+      .requestLocal({ op: 'voice.record_clip', duration_secs: 5 })
+      .then((r) => {
+        if (r.op === 'voice.transcribed' && r.text.trim()) {
+          const prev = p.input();
+          p.input.set(prev ? `${prev} ${r.text.trim()}` : r.text.trim());
+        }
+      })
+      .catch((e) => s.w.fail(e))
+      .finally(() => acpVoiceRecording.set(false));
+  };
 
   const state = () => p.sessionState();
   const driver = () => state()?.driver ?? p.driver() ?? 'acp';
@@ -721,6 +736,28 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
                     <Browser studio={s} pane={p} mention close={() => mention.set(false)} />
                   </If>
                 </Popover>
+                <View
+                  role="button"
+                  testID="acp-voice-btn"
+                  accessibilityLabel={t('voice.dictateBtn')}
+                  onPress={triggerAcpVoice}
+                  hoverStyle={{ backgroundColor: colors().hover }}
+                  style={{
+                    width: 26,
+                    height: 26,
+                    borderRadius: 7,
+                    backgroundColor: acpVoiceRecording() ? colors().soft : 'transparent',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <Icon
+                    name="mic"
+                    size={14}
+                    color={acpVoiceRecording() ? colors().jade : colors().secondary}
+                  />
+                </View>
                 <If when={(state()?.slash_commands.length ?? 0) > 0}>
                   <View
                     role="button"

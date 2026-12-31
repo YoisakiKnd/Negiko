@@ -658,3 +658,13 @@ Bot 与 Studio 共享产物预览、引用、@ 提及和全局搜索。`resident
 `negiko-llm/src/router.rs` 按模型匹配密钥路由，并应用供应商超时。仅对 429/502/503/504 状态做有界重试；一旦交付正文或工具事件，不再回退重放。公开的 `PublicProviderInfo` 只带路由 ID 与模式，不含密钥。`assist.rs` 提供无工具的短请求，包括模型探测、目标判定和房间发言。
 
 `BotRoomView` 按 @ 提及或成员顺序发起回合。`rooms.*` 通过 `BotRoomRecord` 传递标题、成员、目标、轮数上限、预算、暂停状态与消息；`negiko-node/src/rooms.rs` 使用独立锁文件和原子替换保存 `bot_rooms.json`。模型调用与房间存储分离，消息使用 `author_*` 和 `created_at_ms`。
+
+## 13. v0.3 Pre-Alpha：Studio、消息与桌面集成
+
+`negiko-protocol/src/{v8_studio,v8_multimodal}.rs` 定义数据，`rpc.rs` 定义严格的 `ControlOp`。以下新增节点操作只接受本机客户端，不开放给 Hub 或云工作区租户。
+
+- **多智能体任务板**：`missions.rs` 将任务图原子保存至 `missions.json`（无配置目录时仅驻内存）。模型不可用时按目标分句生成 DAG；检查依赖后以 1–6 路并行调度 CLI。独立 Git worktree 汇入上游提交，验证命令限制在任务目录内、最长 120 秒。`missions.event` 推送进度和差异统计，用户审阅后再合并到当前工作区。
+- **SSH 常驻节点**：`ssh_upgrade.rs` 探测远端平台、二进制与用户进程。默认仅启动已有 `negikod`；缺失时由用户选择 Cargo 安装或预置的 `~/.negiko/install-negikod.sh`。优先使用 systemd 用户服务，否则以 `nohup` 启动。凭据从本机密钥库解析，经 SSH 标准输入传输，不拼入命令行。
+- **指哪改哪**：`LivePreviewPane.tsx` 从 WebView 提取点击元素，`preview_inspect.rs` 在许可工作区内按源码位置、ID、样式类和文本排序，返回最多三处文件与行号；由用户选择是否将摘要插入 Agent 输入框。
+- **外部消息与语音**：`channels.rs` 用密钥库引用连接 Telegram、Discord、飞书及 Webhook，支持定时任务通知。Telegram 入站仅接受明确授权的发送者，空白名单拒绝全部。`voice.rs` 提供本地 Whisper 或兼容 API 听写、系统或云端语音合成及 `tts_cache` 缓存。
+- **桌面入口**：`negiko-computer/src/{linux,windows}.rs` 通过受控子进程接入 X11/XWayland、AT-SPI 或 Windows PowerShell，沿用应用授权与审批策略。`desktopShell.ts` 管理托盘、应用菜单、Dock 菜单和 `⌥Space` 快捷键，唤起 Quick Chat Spotlight；不支持桌面能力的平台跳过注册。

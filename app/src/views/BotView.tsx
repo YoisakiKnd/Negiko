@@ -729,6 +729,8 @@ function Stage(props: { w: Workspace; bot: Resident; models: () => void; edit: (
             {(m, i) => (
               <If when={m().role !== 'tool'}>
                 <StreamMessage
+                  w={w}
+                  msgIndex={i()}
                   message={m()}
                   detail={bot.details()[m().id]}
                   branch={
