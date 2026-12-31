@@ -6,10 +6,13 @@ import * as Native from 'negiko-native';
 import { Hub, Transport, hubOrigin, type Dial } from './Transport';
 import {
   type AccountUsage,
+  type ActivePortInfo,
+  type BotRoom,
   type Frame,
   type Choice,
   type LocalInfo,
   type Mode,
+  type NegikoSettings,
   type Policy,
   type Provider,
   type Session,
@@ -19,14 +22,99 @@ import {
   type WorkspaceNotice,
 } from './types';
 
-export type InspectorTab = 'Files' | 'Git & Worktrees' | 'Monitor' | 'Recipes';
+export type InspectorTab = 'Files' | 'Git & Worktrees' | 'Artifacts' | 'Monitor' | 'Recipes';
 export type SettingsCategory =
   | 'General'
+  | 'Chat & Studio'
+  | 'Appearance'
+  | 'Keybindings'
   | 'Providers'
+  | 'Nodes & CLI'
+  | 'Token Saver'
+  | 'BrowserUse'
+  | 'ComputerUse'
+  | 'Prompts & Skills'
+  | 'Memory'
+  | 'Search & Cron'
+  | 'Secrets & Data'
+  // Legacy aliases preserved for backward compatibility
   | 'Nodes'
   | 'CLI & Recipes'
   | 'Account'
   | 'Admin';
+
+export const DEFAULT_V7_SETTINGS: NegikoSettings = {
+  general: {
+    tool_model: null,
+    vision_enabled: false,
+    vision_model: null,
+    default_harness: 'codex',
+    startup_view: 'last',
+    keep_awake: false,
+  },
+  chat: {
+    send_key: 'enter',
+    fold_thinking: true,
+    tool_expand: 'commands_only',
+    copy_on_select: false,
+    auto_compact_pct: 80,
+    inflight_behavior: 'follow_up',
+    default_shell: '',
+    cursor_blink: true,
+    confirm_close_terminal: true,
+  },
+  toksave: {
+    enabled: true,
+    cli_folding: true,
+    ansi_scrub: true,
+    read_dedup: true,
+    skeleton_lines: 250,
+    strip_lockfile_diffs: true,
+    lazy_tool_schema: true,
+    prompt_cache_pin: true,
+    tool_token_budget: 4000,
+  },
+  memory: {
+    enabled: true,
+    auto_inject: true,
+  },
+  search: {
+    engine: 'duckduckgo',
+    api_key_secret: '',
+    searxng_url: '',
+  },
+  proxy: {
+    http_proxy: '',
+    socks5_proxy: '',
+    scope_llm: true,
+    scope_search: true,
+    scope_mcp: true,
+  },
+};
+
+export type KeybindingEntry = {
+  id: string;
+  labelKey: import('./i18n').MessageKey;
+  defaultCombo: string;
+};
+
+export const DEFAULT_KEYBINDINGS: KeybindingEntry[] = [
+  { id: 'command_palette', labelKey: 'keys.cmdPalette', defaultCombo: '⌘P' },
+  { id: 'open_settings', labelKey: 'keys.openSettings', defaultCombo: '⌘,' },
+  { id: 'global_search', labelKey: 'keys.globalSearch', defaultCombo: '⌘⇧F' },
+  { id: 'new_terminal', labelKey: 'keys.newTerminal', defaultCombo: '⌘T' },
+  { id: 'split_right', labelKey: 'keys.splitRight', defaultCombo: '⌘D' },
+  { id: 'split_down', labelKey: 'keys.splitDown', defaultCombo: '⌘⇧D' },
+  { id: 'zoom_pane', labelKey: 'keys.zoomPane', defaultCombo: '⌘⌥Z' },
+  { id: 'toggle_sidebar', labelKey: 'keys.toggleSidebar', defaultCombo: '⌘B' },
+  { id: 'toggle_inspector', labelKey: 'keys.toggleInspector', defaultCombo: '⌘J' },
+];
+
+export function normalizeSettingsCategory(cat: SettingsCategory): SettingsCategory {
+  if (cat === 'Nodes' || cat === 'CLI & Recipes') return 'Nodes & CLI';
+  if (cat === 'Account' || cat === 'Admin') return 'Secrets & Data';
+  return cat;
+}
 
 export type ToastItem = {
   id: string;
@@ -64,13 +152,17 @@ export type Detail = {
   tools: Record<string, Tool>;
   elapsed?: number;
   duration?: number;
+  ttftMs?: number;
+  tokensPerSec?: number;
+  savedTokens?: number;
   usage?: import('./types').Usage | null;
 };
-export type Draft = Detail & { reason: string; text: string; since?: number; model: string };
+export type Draft = Detail & { reason: string; text: string; since?: number; model: string; firstTokenAt?: number };
 export class Workspace {
   readonly view = signal<'Bot' | 'Studio'>('Bot');
   readonly settings = signal<SettingsCategory | null>(null);
   readonly commandPalette = signal(false);
+  readonly globalSearchOpen = signal(false);
   readonly sidebarVisible = signal(true);
   readonly studioInspector = signal(false);
   readonly studioInspectorTouched = signal(false);
@@ -78,6 +170,16 @@ export class Workspace {
   readonly monitorAlertsEnabled = signal(true);
   readonly monitorAlertThreshold = signal(90);
   readonly notifications = signal<WorkspaceNotice[]>([]);
+  readonly v7Settings = signal<NegikoSettings>(
+    JSON.parse(JSON.stringify(DEFAULT_V7_SETTINGS)) as NegikoSettings,
+  );
+  readonly keybindings = signal<Record<string, string>>({});
+  readonly pinnedBotIds = signal<string[]>([]);
+  readonly botRooms = signal<BotRoom[]>([]);
+  readonly activeRoom = signal<BotRoom | null>(null);
+  readonly activePorts = signal<ActivePortInfo[]>([]);
+  readonly activeArtifactId = signal<string | null>(null);
+  readonly botArtifactsOpen = signal(false);
   readonly commandAction = signal<{
     kind:
       | 'new-acp'
@@ -143,9 +245,177 @@ export class Workspace {
   clearNotifications() {
     this.notifications.set([]);
   }
-  openSettings() {
-    this.settings.set(this.mode() === 'Local' || this.account() ? 'Providers' : 'Account');
+  openSettings(category?: SettingsCategory) {
+    this.settings.set(
+      category ?? (this.mode() === 'Local' || this.account() ? 'Providers' : 'Secrets & Data'),
+    );
     void this.refreshTokenSavings();
+    void this.loadV7Settings();
+  }
+  activeNodeId(): string | null {
+    const localOnline = this.local.nodes().find((n) => n.online);
+    if (this.mode() === 'Local') return localOnline?.node_id ?? null;
+    return this.cloud.nodes().find((n) => n.online)?.node_id ?? localOnline?.node_id ?? null;
+  }
+  async requestNode(payload: object) {
+    const nodeId = this.activeNodeId();
+    if (!nodeId) throw Error('No online node available');
+    return this.studio.request(nodeId, payload);
+  }
+  async loadV7Settings() {
+    if (this.closed) return;
+    try {
+      const saved = await Storage.getItem('negiko.v7.settings');
+      if (saved) {
+        const parsed = JSON.parse(saved) as Partial<NegikoSettings>;
+        this.mergeV7Settings(parsed);
+      }
+    } catch {
+      /* ignore local settings parse error */
+    }
+    const nodeId = this.activeNodeId();
+    if (!nodeId) return;
+    try {
+      const r = await this.studio.request(nodeId, { op: 'settings.get' });
+      if (!this.closed && r.op === 'settings.state') {
+        this.mergeV7Settings(r.settings);
+      }
+    } catch {
+      /* Optional in older nodes */
+    }
+  }
+  private mergeV7Settings(patch: Partial<NegikoSettings>) {
+    const cur = this.v7Settings();
+    const next: NegikoSettings = {
+      general: { ...cur.general, ...(patch.general ?? {}) },
+      chat: { ...cur.chat, ...(patch.chat ?? {}) },
+      toksave: { ...cur.toksave, ...(patch.toksave ?? {}) },
+      memory: { ...cur.memory, ...(patch.memory ?? {}) },
+      search: { ...cur.search, ...(patch.search ?? {}) },
+      proxy: { ...cur.proxy, ...(patch.proxy ?? {}) },
+    };
+    this.v7Settings.set(next);
+    void Storage.setItem('negiko.v7.settings', JSON.stringify(next));
+  }
+  async patchV7Settings(patch: {
+    general?: Partial<NegikoSettings['general']>;
+    chat?: Partial<NegikoSettings['chat']>;
+    toksave?: Partial<NegikoSettings['toksave']>;
+    memory?: Partial<NegikoSettings['memory']>;
+    search?: Partial<NegikoSettings['search']>;
+    proxy?: Partial<NegikoSettings['proxy']>;
+  }) {
+    this.mergeV7Settings(patch as Partial<NegikoSettings>);
+    const nodeId = this.activeNodeId();
+    if (!nodeId) return;
+    try {
+      const r = await this.studio.request(nodeId, { op: 'settings.patch', patch });
+      if (!this.closed && r.op === 'settings.state') {
+        this.mergeV7Settings(r.settings);
+      }
+    } catch {
+      /* Gracefully keep local state if backend does not support settings.patch yet */
+    }
+  }
+  setKeybinding(id: string, combo: string) {
+    const next = { ...this.keybindings(), [id]: combo };
+    this.keybindings.set(next);
+    void Storage.setItem('negiko.keybindings', JSON.stringify(next));
+  }
+  resetKeybinding(id?: string) {
+    if (!id) {
+      this.keybindings.set({});
+      void Storage.removeItem('negiko.keybindings');
+      return;
+    }
+    const next = { ...this.keybindings() };
+    delete next[id];
+    this.keybindings.set(next);
+    void Storage.setItem('negiko.keybindings', JSON.stringify(next));
+  }
+  comboFor(id: string): string {
+    const custom = this.keybindings()[id];
+    if (custom) return custom;
+    return DEFAULT_KEYBINDINGS.find((k) => k.id === id)?.defaultCombo ?? '';
+  }
+  togglePinBot(botId: string) {
+    const cur = this.pinnedBotIds();
+    const next = cur.includes(botId) ? cur.filter((x) => x !== botId) : [botId, ...cur];
+    this.pinnedBotIds.set(next);
+    void Storage.setItem('negiko.pinned.bots', JSON.stringify(next));
+  }
+  async refreshBotRooms() {
+    if (this.closed) return;
+    try {
+      const saved = await Storage.getItem('negiko.bot.rooms');
+      if (saved && !this.botRooms().length) {
+        this.botRooms.set(JSON.parse(saved) as BotRoom[]);
+      }
+    } catch {
+      /* ignore */
+    }
+    const nodeId = this.activeNodeId();
+    if (!nodeId) return;
+    try {
+      const r = await this.studio.request(nodeId, { op: 'rooms.list' });
+      if (!this.closed && (r.op === 'rooms.state' || r.op === 'rooms.entries')) {
+        this.botRooms.set(r.rooms);
+        void Storage.setItem('negiko.bot.rooms', JSON.stringify(r.rooms));
+      }
+    } catch {
+      /* Optional in older nodes */
+    }
+  }
+  async upsertBotRoom(room: BotRoom) {
+    const normalized: BotRoom = {
+      ...room,
+      name: room.name || room.title || 'Room',
+      title: room.title || room.name || 'Room',
+    };
+    const list = this.botRooms();
+    const idx = list.findIndex((r) => r.id === normalized.id);
+    const next = idx >= 0 ? list.map((r) => (r.id === normalized.id ? normalized : r)) : [normalized, ...list];
+    this.botRooms.set(next);
+    if (this.activeRoom()?.id === normalized.id) this.activeRoom.set(normalized);
+    void Storage.setItem('negiko.bot.rooms', JSON.stringify(next));
+    const nodeId = this.activeNodeId();
+    if (!nodeId) return;
+    try {
+      const r = await this.studio.request(nodeId, { op: 'rooms.upsert', room: normalized });
+      if (!this.closed && (r.op === 'rooms.state' || r.op === 'rooms.entries')) {
+        this.botRooms.set(r.rooms);
+        const updated = r.rooms.find((x) => x.id === normalized.id);
+        if (updated && this.activeRoom()?.id === normalized.id) this.activeRoom.set(updated);
+      }
+    } catch {
+      /* keep local room state */
+    }
+  }
+  async deleteBotRoom(roomId: string) {
+    const next = this.botRooms().filter((r) => r.id !== roomId);
+    this.botRooms.set(next);
+    if (this.activeRoom()?.id === roomId) this.activeRoom.set(null);
+    void Storage.setItem('negiko.bot.rooms', JSON.stringify(next));
+    const nodeId = this.activeNodeId();
+    if (!nodeId) return;
+    try {
+      await this.studio.request(nodeId, { op: 'rooms.delete', room_id: roomId });
+    } catch {
+      /* ignore */
+    }
+  }
+  async refreshActivePorts() {
+    if (this.closed) return;
+    const nodeId = this.activeNodeId();
+    if (!nodeId) return;
+    try {
+      const r = await this.studio.request(nodeId, { op: 'probe.active_ports' });
+      if (!this.closed && (r.op === 'probe.active_ports_state' || r.op === 'probe.ports')) {
+        this.activePorts.set(r.ports);
+      }
+    } catch {
+      /* optional */
+    }
   }
   readonly notice = signal('');
 
@@ -200,6 +470,20 @@ export class Workspace {
   async init() {
     if (this.closed) return;
     if (this.startupError) this.fail(this.startupError);
+    try {
+      const [kbRaw, pinsRaw, settingsRaw, roomsRaw] = await Promise.all([
+        Storage.getItem('negiko.keybindings'),
+        Storage.getItem('negiko.pinned.bots'),
+        Storage.getItem('negiko.v7.settings'),
+        Storage.getItem('negiko.bot.rooms'),
+      ]);
+      if (kbRaw) this.keybindings.set(JSON.parse(kbRaw));
+      if (pinsRaw) this.pinnedBotIds.set(JSON.parse(pinsRaw));
+      if (settingsRaw) this.mergeV7Settings(JSON.parse(settingsRaw));
+      if (roomsRaw) this.botRooms.set(JSON.parse(roomsRaw));
+    } catch {
+      /* ignore storage restore errors */
+    }
     if (!Native.Protocol.isNativeHost()) {
       const page = UrlScheme.url();
       if (page) this.origin.set(new URL(page).origin);
@@ -576,7 +860,11 @@ export class Workspace {
     if (p.op === 'node.presence') {
       if (mode === 'Local') this.refreshLocal();
       if (mode === this.mode()) for (const bot of this.bots()) if (!bot.node()) bot.lost(mode);
-      if (p.nodes.some((n) => n.online)) void this.refreshTokenSavings();
+      if (p.nodes.some((n) => n.online)) {
+        void this.refreshTokenSavings();
+        void this.loadV7Settings();
+        void this.refreshBotRooms();
+      }
     }
     if (p.op === 'ssh.auth_prompt') {
       this.sshAuthPrompt.set({

@@ -3,11 +3,12 @@ import { source } from './Composer';
 import { colors } from '../theme';
 import { appLocale, t } from '../i18n';
 import type { Tool } from '../workspace';
-import { DiffView, TextView } from 'nsh/base';
+import { DiffView, Popover, TextView } from 'nsh/base';
 import type { Message } from '../types';
 import type { Detail, Draft } from '../workspace';
 import { Icon, type Glyph } from './icons';
-import { Action, row, wrap, label } from './kit';
+import { Action, card, row, wrap, label } from './kit';
+import { extractArtifactsFromText } from './ArtifactsPane';
 
 const COMMAND_TOOL_KINDS = new Set([
   'execute',
@@ -375,6 +376,8 @@ export function StreamMessage(p: {
   dispatch?: () => void;
   edit?: () => void;
   regenerate?: () => void;
+  onQuote?: (text: string) => void;
+  onPreviewArtifact?: (artifactId: string) => void;
 }) {
   const user = () => p.message?.role === 'user';
   const blocks = () => p.message?.blocks ?? [];
@@ -408,7 +411,17 @@ export function StreamMessage(p: {
         );
   };
   const expanded = signal<boolean | null>(null),
+    usageOpen = signal(false),
     clock = signal(Date.now());
+  const msgArtifacts = () =>
+    !user() && answer() ? extractArtifactsFromText(answer(), p.message?.id || 'draft') : [];
+  const cacheHitPct = () => {
+    const u = detail()?.usage;
+    if (!u) return 0;
+    const read = u.cache_read_input_tokens ?? 0;
+    const total = read + (u.cache_creation_input_tokens ?? 0) + u.input_tokens;
+    return total > 0 ? Math.round((read / total) * 100) : 0;
+  };
   const thinking = () => !!p.draft && !p.completed && !answer();
   effect(() => {
     if (!thinking() || !reason()) return;
@@ -620,6 +633,25 @@ export function StreamMessage(p: {
               on={() => p.regenerate?.()}
             />
           </If>
+          <If when={p.onQuote && !user() && answer().trim()}>
+            <Action
+              size="xs"
+              icon="quote"
+              id={'quote-' + p.message?.id}
+              text={t('msg.quote')}
+              on={() => p.onQuote?.(answer().slice(0, 280))}
+            />
+          </If>
+          <If when={p.onPreviewArtifact && msgArtifacts().length > 0}>
+            <Action
+              size="xs"
+              variant="subtle"
+              icon="layers"
+              id={'preview-artifact-' + msgArtifacts()[0].id}
+              text={t('artifacts.previewBtn')}
+              on={() => p.onPreviewArtifact?.(msgArtifacts()[0].id)}
+            />
+          </If>
           <If when={p.dispatch}>
             <Action
               size="xs"
@@ -630,23 +662,83 @@ export function StreamMessage(p: {
             />
           </If>
           <If when={detail()?.duration !== undefined}>
-            <Text
-              style={{
-                fontSize: 11,
-                color: colors().muted,
-                fontVariant: ['tabular-nums'],
-                marginLeft: 4,
+            <Popover
+              open={usageOpen()}
+              onOpenChange={(e) => usageOpen.set(e.open)}
+              placement="top"
+              popupStyle={{
+                ...card,
+                width: 268,
+                padding: 10,
+                gap: 6,
+                borderColor: colors().lineStrong,
+                boxShadow: colors().shadowMd,
               }}
+              trigger={
+                <View
+                  role="button"
+                  testID={'turn-usage-trigger-' + (p.message?.id || 'draft')}
+                  hoverStyle={{ opacity: 0.85 }}
+                  style={{ marginLeft: 4, cursor: 'pointer' }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 11,
+                      color: colors().muted,
+                      fontVariant: ['tabular-nums'],
+                    }}
+                  >
+                    {detail()?.usage
+                      ? t('msg.usageStats', {
+                          in: detail()!.usage!.input_tokens,
+                          out: detail()!.usage!.output_tokens,
+                          think: detail()!.usage!.reasoning_tokens,
+                          sec: ((detail()?.duration ?? 0) / 1000).toFixed(1),
+                        })
+                      : t('msg.durationOnly', { sec: ((detail()?.duration ?? 0) / 1000).toFixed(1) })}
+                  </Text>
+                </View>
+              }
             >
-              {detail()?.usage
-                ? t('msg.usageStats', {
-                    in: detail()!.usage!.input_tokens,
-                    out: detail()!.usage!.output_tokens,
-                    think: detail()!.usage!.reasoning_tokens,
-                    sec: ((detail()?.duration ?? 0) / 1000).toFixed(1),
-                  })
-                : t('msg.durationOnly', { sec: ((detail()?.duration ?? 0) / 1000).toFixed(1) })}
-            </Text>
+              <View testID="turn-usage-popover" style={{ gap: 5 }}>
+                <View style={row}>
+                  <Text style={{ flex: 1, fontSize: 11.5, color: colors().muted }}>{t('telemetry.ttft')}</Text>
+                  <Text style={{ fontFamily: 'monospace', fontSize: 11.5, fontWeight: 600, color: colors().jade }}>
+                    {detail()?.ttftMs != null ? `${detail()!.ttftMs} ms` : '—'}
+                  </Text>
+                </View>
+                <View style={row}>
+                  <Text style={{ flex: 1, fontSize: 11.5, color: colors().muted }}>{t('telemetry.tps')}</Text>
+                  <Text style={{ fontFamily: 'monospace', fontSize: 11.5, fontWeight: 600, color: colors().ink }}>
+                    {detail()?.tokensPerSec != null ? `${detail()!.tokensPerSec} tok/s` : '—'}
+                  </Text>
+                </View>
+                <If when={detail()?.usage}>
+                  {(u) => (
+                    <View style={{ gap: 4 }}>
+                      <View style={row}>
+                        <Text style={{ flex: 1, fontSize: 11.5, color: colors().muted }}>{t('telemetry.tokens')}</Text>
+                        <Text style={{ fontFamily: 'monospace', fontSize: 11, color: colors().ink }}>
+                          {`${u().input_tokens} / ${u().output_tokens} / ${u().reasoning_tokens}`}
+                        </Text>
+                      </View>
+                      <View style={row}>
+                        <Text style={{ flex: 1, fontSize: 11.5, color: colors().muted }}>{t('telemetry.cacheRate')}</Text>
+                        <Text style={{ fontFamily: 'monospace', fontSize: 11.5, fontWeight: 600, color: colors().jade }}>
+                          {`${cacheHitPct()}%`}
+                        </Text>
+                      </View>
+                      <View style={row}>
+                        <Text style={{ flex: 1, fontSize: 11.5, color: colors().muted }}>{t('telemetry.savedTokens')}</Text>
+                        <Text style={{ fontFamily: 'monospace', fontSize: 11.5, fontWeight: 600, color: colors().jade }}>
+                          {String(detail()?.savedTokens ?? u().saved_input_tokens ?? 0)}
+                        </Text>
+                      </View>
+                    </View>
+                  )}
+                </If>
+              </View>
+            </Popover>
           </If>
         </View>
       </If>

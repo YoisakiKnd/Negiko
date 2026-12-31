@@ -120,7 +120,7 @@ export function CompactNavPrefix(props: { w: Workspace }) {
         icon="settings"
         id="Settings"
         text={t('nav.settings')}
-        on={() => w.settings.set(w.host && !w.account() ? 'Providers' : 'Account')}
+        on={() => w.openSettings(w.host && !w.account() ? 'Providers' : 'Secrets & Data')}
       />
       <View style={{ ...row, gap: 4 }}>
         <View
@@ -191,7 +191,7 @@ export function SidebarFooter(props: {
           icon="settings"
           id="Settings"
           text={t('nav.settings')}
-          on={() => w.settings.set(w.host && !w.account() ? 'Providers' : 'Account')}
+          on={() => w.openSettings(w.host && !w.account() ? 'Providers' : 'Secrets & Data')}
         />
         <View
           style={{
@@ -237,7 +237,7 @@ export function SidebarFooter(props: {
             testID="Cloud"
             accessibilityLabel={t('nav.cloud')}
             onPress={() => {
-              if (!w.account()) w.settings.set('Account');
+              if (!w.account()) w.openSettings('Secrets & Data');
               else if (w.mode() !== 'Cloud') void w.run(() => w.switchMode('Cloud'));
             }}
             style={{
@@ -305,7 +305,7 @@ export function SidebarFooter(props: {
             role="button"
             testID="sidebar-toksave-pill"
             accessibilityLabel={savedLabel()}
-            onPress={() => w.settings.set('General')}
+            onPress={() => w.openSettings('Token Saver')}
             hoverStyle={{ backgroundColor: colors().hover }}
             style={{
               ...row,

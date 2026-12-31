@@ -5,7 +5,7 @@ import { Picker, signal, Image, Scroll, Text, View, type ScrollRef } from 'nsh';
 import { Input, Popover, Progress } from 'nsh/base';
 import type { Pane, Studio } from '../studio';
 import { Action, card, label, wrap, row } from './kit';
-import { imageBlock, source, Browser } from './Composer';
+import { imageBlock, source, Browser, WindowCaptureButton } from './Composer';
 import { Icon } from './icons';
 import type { Block, CliConfigOption, PromptDelivery, SubagentReport } from '../types';
 import { StreamMessage, Patch } from './StreamMessage';
@@ -681,6 +681,12 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
                 >
                   <Icon name="image" size={14} color={colors().secondary} />
                 </View>
+                <WindowCaptureButton
+                  w={s.w}
+                  onAttach={(name, block) =>
+                    p.attachments.update((list) => [...list, { name, block }])
+                  }
+                />
                 <Popover
                   open={mention()}
                   onOpenChange={(e) => mention.set(e.open)}
@@ -875,7 +881,14 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
               >
                 <View style={{ ...row, gap: 6, marginRight: 4 }}>
                   <If when={state()?.context_percent != null}>
-                    <View style={{ ...row, gap: 5 }}>
+                    <View
+                      role="button"
+                      testID="context-gauge-pill"
+                      onPress={() => {
+                        if (canCompact() && !p.running()) s.compact(p);
+                      }}
+                      style={{ ...row, gap: 5, cursor: canCompact() ? 'pointer' : 'default' }}
+                    >
                       <Progress
                         value={Math.round(state()?.context_percent ?? 0)}
                         accessibilityLabel={t('acp.ctxAria')}

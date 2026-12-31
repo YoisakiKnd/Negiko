@@ -1,9 +1,9 @@
-import { cleanup, effect, keymap, signal, Scroll, Text, View, type ScrollRef } from 'nsh';
+import { cleanup, Clipboard, effect, keymap, signal, Scroll, Text, View, type ScrollRef } from 'nsh';
 import { Input, Command, Popover, ResizablePanel, ResizablePanelGroup } from 'nsh/base';
 import type { Workspace } from '../workspace';
-import { colors } from '../theme';
+import { chatMaxWidth, colors } from '../theme';
 import { t, tDecisionLabel } from '../i18n';
-import type { Resident } from '../resident';
+import { textOf, type Resident } from '../resident';
 import { Action, Field, Sheet, card, label, row, wrap } from '../components/kit';
 import { Icon } from '../components/icons';
 import { CompactNavPrefix, SidebarFooter, SidebarHeader, useTitleBar } from '../components/Chrome';
@@ -12,6 +12,8 @@ import { WorkspacePicker } from '../components/WorkspacePicker';
 import { leaf } from '../sessions';
 import { BotEditor } from '../components/BotEditor';
 import { Composer, Browser } from '../components/Composer';
+import { ArtifactsPane, extractArtifactsFromText } from '../components/ArtifactsPane';
+import { BotRoomView, CreateRoomSheet } from '../components/BotRoomView';
 
 function DispatchSheet(props: { w: Workspace; through: number; close: () => void }) {
   const { w, through, close } = props;
@@ -132,14 +134,45 @@ function Avatar(p: { bot: Resident; size?: number }) {
   );
 }
 
-function Roster(props: { w: Workspace; create: () => void; hide: () => void }) {
-  const { w, create, hide } = props;
+function Roster(props: {
+  w: Workspace;
+  create: () => void;
+  createRoom: () => void;
+  hide: () => void;
+}) {
+  const { w, create, createRoom, hide } = props;
   const query = signal('');
+  const sortedBots = () => {
+    const pinned = w.pinnedBotIds();
+    const list = w
+      .bots()
+      .filter((b) =>
+        (
+          b.spec().name +
+          ' ' +
+          b.spec().workspace_dir +
+          ' ' +
+          b.spec().model +
+          ' ' +
+          b.spec().agent
+        )
+          .toLowerCase()
+          .includes(query().toLowerCase()),
+      );
+    return [...list].sort((a, b) => {
+      const aWait = a.approval() ? 1 : 0;
+      const bWait = b.approval() ? 1 : 0;
+      if (aWait !== bWait) return bWait - aWait;
+      const aPin = pinned.includes(a.spec().id) ? 1 : 0;
+      const bPin = pinned.includes(b.spec().id) ? 1 : 0;
+      return bPin - aPin;
+    });
+  };
   return (
     <View style={{ flex: 1, backgroundColor: colors().sidebar }}>
       <SidebarHeader w={w} />
       <View style={{ flex: 1, minHeight: 0, paddingHorizontal: 10, paddingTop: 10, gap: 8 }}>
-        <View style={{ ...row, paddingHorizontal: 2 }}>
+        <View style={{ ...row, paddingHorizontal: 2, gap: 4 }}>
           <Text
             style={{
               color: colors().muted,
@@ -151,6 +184,14 @@ function Roster(props: { w: Workspace; create: () => void; hide: () => void }) {
           >
             {t('bot.rosterTitle')}
           </Text>
+          <Action
+            size="xs"
+            variant="ghost"
+            icon="users"
+            id="new-bot-room-btn"
+            text={t('bot.newRoom')}
+            on={createRoom}
+          />
           <Action size="xs" variant="subtle" icon="plus" id="+ New Bot" text={t('bot.newBot')} on={create} />
         </View>
         <View
@@ -183,32 +224,67 @@ function Roster(props: { w: Workspace; create: () => void; hide: () => void }) {
           />
         </View>
         <Scroll style={{ flex: 1 }} contentStyle={{ gap: 3, paddingBottom: 10 }}>
-          <Each
-            of={w
-              .bots()
-              .filter((b) =>
-                (
-                  b.spec().name +
-                  ' ' +
-                  b.spec().workspace_dir +
-                  ' ' +
-                  b.spec().model +
-                  ' ' +
-                  b.spec().agent
-                )
-                  .toLowerCase()
-                  .includes(query().toLowerCase()),
-              )}
-            key={(b) => b.spec().id}
-          >
+          <If when={w.botRooms().length > 0}>
+            <View style={{ gap: 2, paddingBottom: 6 }}>
+              <Text
+                style={{
+                  fontSize: 10.5,
+                  fontWeight: 700,
+                  color: colors().muted,
+                  paddingHorizontal: 6,
+                  paddingVertical: 2,
+                }}
+              >
+                {t('bot.roomsSection')}
+              </Text>
+              <Each of={w.botRooms()} key={(r) => r.id}>
+                {(rm) => {
+                  const active = () => w.activeRoom()?.id === rm().id;
+                  return (
+                    <View
+                      role="button"
+                      testID={'bot-room-row-' + rm().id}
+                      onPress={() => {
+                        hide();
+                        w.activeRoom.set(rm());
+                      }}
+                      hoverStyle={{ backgroundColor: active() ? colors().activeRow : colors().hover }}
+                      style={{
+                        ...row,
+                        paddingHorizontal: 9,
+                        paddingVertical: 7,
+                        borderRadius: 9,
+                        gap: 8,
+                        backgroundColor: active() ? colors().activeRow : 'transparent',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <Icon name="users" size={14} color={colors().jade} />
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text style={{ fontSize: 12.5, fontWeight: 600, color: colors().ink, numberOfLines: 1 }}>
+                          {rm().title ?? rm().name ?? 'Room'}
+                        </Text>
+                        <Text style={{ fontSize: 10.5, color: colors().muted, numberOfLines: 1 }}>
+                          {`${rm().bot_ids.length} Bots · ${rm().goal}`}
+                        </Text>
+                      </View>
+                    </View>
+                  );
+                }}
+              </Each>
+            </View>
+          </If>
+          <Each of={sortedBots()} key={(b) => b.spec().id}>
             {(b) => {
-              const selected = () => w.selected() === b();
+              const selected = () => !w.activeRoom() && w.selected() === b();
+              const pinned = () => w.pinnedBotIds().includes(b().spec().id);
               return (
                 <View
                   role="button"
                   accessibilityLabel={b().spec().name}
                   onPress={() => {
                     hide();
+                    w.activeRoom.set(null);
                     void w.run(() => w.select(b()));
                   }}
                   hoverStyle={{ backgroundColor: selected() ? colors().activeRow : colors().hover }}
@@ -219,6 +295,8 @@ function Roster(props: { w: Workspace; create: () => void; hide: () => void }) {
                     flexDirection: 'row',
                     gap: 9,
                     backgroundColor: selected() ? colors().activeRow : 'transparent',
+                    borderWidth: b().approval() ? 1 : 0,
+                    borderColor: b().approval() ? colors().amber : 'transparent',
                     cursor: 'pointer',
                     transitionProperty: 'colors',
                     transitionDuration: 120,
@@ -239,6 +317,9 @@ function Roster(props: { w: Workspace; create: () => void; hide: () => void }) {
                       >
                         {b().spec().name}
                       </Text>
+                      <If when={pinned()}>
+                        <Icon name="star" size={11} color={colors().amber} />
+                      </If>
                       <Text
                         style={{
                           fontSize: 10.5,
@@ -356,6 +437,12 @@ function Stage(props: { w: Workspace; bot: Resident; models: () => void; edit: (
     normalizeTopicTitle(
       bot.topics().find((item) => item.id === bot.activeTopicId())?.title || bot.thread().title,
     );
+  const botArtifacts = () =>
+    bot
+      .thread()
+      .messages.filter((m) => m.role === 'assistant')
+      .flatMap((m) => extractArtifactsFromText(textOf(m), m.id));
+  const isPinned = () => w.pinnedBotIds().includes(bot.spec().id);
 
   return (
     <View style={{ flex: 1, minWidth: 0, backgroundColor: colors().canvas }}>
@@ -531,6 +618,37 @@ function Stage(props: { w: Workspace; bot: Resident; models: () => void; edit: (
         <Action
           size="xs"
           compact
+          icon="star"
+          id="pin-bot-btn"
+          active={isPinned()}
+          text={isPinned() ? t('bot.unpinBot') : t('bot.pinBot')}
+          on={() => w.togglePinBot(bot.spec().id)}
+        />
+        <Action
+          size="xs"
+          compact
+          icon="download"
+          id="export-markdown-btn"
+          text={t('bot.exportMd')}
+          on={() => {
+            void Clipboard.writeText(bot.exportMarkdown());
+            w.pushToast({ title: t('bot.exportedMd'), tone: 'success' });
+          }}
+        />
+        <If when={botArtifacts().length > 0}>
+          <Action
+            size="xs"
+            variant="subtle"
+            icon="layers"
+            id="bot-artifacts-toggle"
+            active={w.botArtifactsOpen()}
+            text={`${t('inspector.tab.artifacts')} (${botArtifacts().length})`}
+            on={() => w.botArtifactsOpen.set(!w.botArtifactsOpen())}
+          />
+        </If>
+        <Action
+          size="xs"
+          compact
           icon="trash"
           id="Clear context"
           text={t('bot.clearContext')}
@@ -553,6 +671,7 @@ function Stage(props: { w: Workspace; bot: Resident; models: () => void; edit: (
         />
       </View>
 
+      <View style={{ flex: 1, minHeight: 0, flexDirection: 'row' }}>
       <Scroll
         ref={(r) => {
           scroller = r;
@@ -562,7 +681,7 @@ function Stage(props: { w: Workspace; bot: Resident; models: () => void; edit: (
       >
         <View
           onLayout={() => scroller?.scrollToEnd({ animated: false })}
-          style={{ gap: 16, width: '100%', maxWidth: 780, minWidth: 0, alignSelf: 'center' }}
+          style={{ gap: 16, width: '100%', maxWidth: chatMaxWidth() ?? 780, minWidth: 0, alignSelf: 'center' }}
         >
           <If when={!bot.thread().messages.length}>
             <View style={{ alignItems: 'center', gap: 12, paddingTop: 72 }}>
@@ -631,6 +750,13 @@ function Stage(props: { w: Workspace; bot: Resident; models: () => void; edit: (
                       ? () => bot.regenerate(i())
                       : undefined
                   }
+                  onQuote={(quoteText) =>
+                    bot.quote.set({ author: bot.spec().name, text: quoteText })
+                  }
+                  onPreviewArtifact={(artId) => {
+                    w.activeArtifactId.set(artId);
+                    w.botArtifactsOpen.set(true);
+                  }}
                   dispatch={() => dispatch.set(i())}
                 />
               </If>
@@ -639,6 +765,25 @@ function Stage(props: { w: Workspace; bot: Resident; models: () => void; edit: (
           <If when={bot.draft()}>{(d) => <StreamMessage draft={d()} />}</If>
         </View>
       </Scroll>
+      <If when={w.botArtifactsOpen() && botArtifacts().length > 0}>
+        <View
+          style={{
+            width: 340,
+            borderLeftWidth: 1,
+            borderColor: colors().line,
+            backgroundColor: colors().sidebar,
+            padding: 10,
+          }}
+        >
+          <ArtifactsPane
+            w={w}
+            artifacts={botArtifacts()}
+            workspaceDir={bot.spec().workspace_dir}
+            nodeId={bot.spec().node_id}
+          />
+        </View>
+      </If>
+      </View>
 
       <View style={{ paddingHorizontal: 16, paddingBottom: 14, paddingTop: 4, gap: 10 }}>
         <If when={bot.approval()}>
@@ -703,6 +848,7 @@ export function BotView(props: { w: Workspace }) {
   const { w } = props;
   const tb = useTitleBar();
   const editing = signal<Resident | 'new' | null>(null),
+    creatingRoom = signal(false),
     palette = signal(false),
     compact = signal(false),
     show = signal(false);
@@ -794,10 +940,25 @@ export function BotView(props: { w: Workspace }) {
           visible={(!compact() && w.sidebarVisible()) || show()}
         >
           <If when={(!compact() && w.sidebarVisible()) || show()}>
-            <Roster w={w} create={create} hide={() => show.set(false)} />
+            <Roster
+              w={w}
+              create={create}
+              createRoom={() => creatingRoom.set(true)}
+              hide={() => show.set(false)}
+            />
           </If>
         </ResizablePanel>
         <ResizablePanel minSize={260} visible={!compact() || !show()}>
+          <If
+            when={!w.activeRoom()}
+            else={
+              <BotRoomView
+                w={w}
+                room={w.activeRoom()!}
+                onLeave={() => w.activeRoom.set(null)}
+              />
+            }
+          >
           <If when={!w.selected()}>
             <View style={{ flex: 1, minWidth: 0, backgroundColor: colors().canvas }}>
               <If when={!compact()}>
@@ -897,8 +1058,12 @@ export function BotView(props: { w: Workspace }) {
               />
             )}
           </Each>
+          </If>
         </ResizablePanel>
       </ResizablePanelGroup>
+      <If when={creatingRoom()}>
+        <CreateRoomSheet w={w} close={() => creatingRoom.set(false)} />
+      </If>
       <If when={editing()}>
         {(v) => (
           <BotEditor

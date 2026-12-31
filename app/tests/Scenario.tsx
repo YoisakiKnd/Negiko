@@ -86,6 +86,110 @@ const dial: Dial = async (url) => {
     askpassPty = '';
   const askpassPromptId = uuid();
   const prompts = new Set<string>();
+  let v7Settings = {
+    general: {
+      tool_model: null as string | null,
+      vision_enabled: false,
+      vision_model: null as string | null,
+      default_harness: 'codex',
+      startup_view: 'last',
+      keep_awake: false,
+    },
+    chat: {
+      send_key: 'enter',
+      fold_thinking: true,
+      tool_expand: 'commands_only',
+      copy_on_select: false,
+      auto_compact_pct: 80,
+      inflight_behavior: 'follow_up',
+      default_shell: '/bin/zsh',
+      cursor_blink: true,
+      confirm_close_terminal: true,
+    },
+    toksave: {
+      enabled: true,
+      cli_folding: true,
+      ansi_scrub: true,
+      read_dedup: true,
+      skeleton_lines: 250,
+      strip_lockfile_diffs: true,
+      lazy_tool_schema: true,
+      prompt_cache_pin: true,
+      tool_token_budget: 4000,
+    },
+    memory: { enabled: true, auto_inject: true },
+    search: { engine: 'duckduckgo', api_key_secret: '', searxng_url: '' },
+    proxy: { http_proxy: '', socks5_proxy: '', scope_llm: true, scope_search: true, scope_mcp: true },
+  };
+  let browserCfg = {
+    driver: 'extension_relay',
+    cdp_browser_path: '',
+    cdp_headless: false,
+    cdp_viewport_width: 1280,
+    cdp_viewport_height: 800,
+    allowed_local_ports: [3000, 5173, 8080],
+    strict_high_risk: true,
+    webp_quality: 72,
+    relay_port: 19450,
+  };
+  let browserRelayToken = 'ngk_relay_init_123456';
+  let computerCfg = {
+    ask_before_new_app: true,
+    strict_high_risk: true,
+    action_logging: true,
+  };
+  let approvedApps = [
+    { bundle_id: 'com.apple.Notes', name: 'Notes', last_used_ms: Date.now() - 60000 },
+  ];
+  let skillsList = [
+    {
+      id: 'rust-review',
+      name: 'rust-review',
+      description: 'Audit Rust crates for safety and perf',
+      source: 'personal',
+      path: '~/.agents/skills/rust-review/SKILL.md',
+      enabled: true,
+      content: '# Rust Review Skill\nCheck unwrap(), locks, and async cancellation.',
+    },
+  ];
+  let promptTemplates = [
+    {
+      id: 'tpl-arch',
+      name: 'Architecture Review',
+      category: 'Engineering',
+      content: 'Focus on boundaries, failure modes, and wire contracts.',
+      updated_at_ms: Date.now(),
+    },
+  ];
+  let memoryItems = [
+    {
+      id: 'mem-1',
+      content: 'Always use strict zero-conflict frontend/backend boundaries.',
+      tags: ['architecture'],
+      workspace: '/work',
+      created_at_ms: Date.now() - 3600000,
+      updated_at_ms: Date.now() - 3600000,
+    },
+  ];
+  let cronJobs = [
+    {
+      id: 'cron-1',
+      name: 'Morning Health Check',
+      schedule: '0 9 * * *',
+      enabled: true,
+      target_kind: 'bot',
+      target_id: 'resident',
+      prompt: 'Summarize git status and open tests',
+      last_run_ms: null as number | null,
+      last_status: null as string | null,
+    },
+  ];
+  let secretsList = [{ name: 'OPENAI_API_KEY', description: 'Primary key', updated_at_ms: Date.now() }];
+  let botRooms: Record<string, unknown>[] = [];
+  let goalVerdictCalls = 0;
+  let tokenSavingsReset = false;
+  const mockPngBase64 =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
   const queue: Wire[] = [];
   let resolve: ((s: Wire | null) => void) | undefined;
   function emit(id: string, payload: object, target_node_id?: string) {
@@ -203,25 +307,418 @@ const dial: Dial = async (url) => {
         p.op.startsWith('token.') ||
         p.op.startsWith('browser.') ||
         p.op.startsWith('computer.') ||
+        p.op.startsWith('settings.') ||
+        p.op.startsWith('skills.') ||
+        p.op.startsWith('prompts.') ||
+        p.op.startsWith('memory.') ||
+        p.op.startsWith('search.') ||
+        p.op.startsWith('cron.') ||
+        p.op.startsWith('secrets.') ||
+        p.op.startsWith('probe.') ||
+        p.op.startsWith('ai.') ||
+        p.op.startsWith('rooms.') ||
         p.op === 'bot.browser_tool_call' ||
-        p.op === 'bot.computer_tool_call'
+        p.op === 'bot.computer_tool_call' ||
+        p.op === 'bot.memory_tool_call'
       ) {
         if (!localMode && target !== 'n1') throw Error('Missing target node');
         switch (p.op) {
-          case 'token.savings_query':
+          case 'settings.get':
+            return reply({ op: 'settings.state', settings: v7Settings });
+          case 'settings.patch': {
+            const patch = p.patch ?? {};
+            v7Settings = {
+              general: { ...v7Settings.general, ...(patch.general ?? {}) },
+              chat: { ...v7Settings.chat, ...(patch.chat ?? {}) },
+              toksave: { ...v7Settings.toksave, ...(patch.toksave ?? {}) },
+              memory: { ...v7Settings.memory, ...(patch.memory ?? {}) },
+              search: { ...v7Settings.search, ...(patch.search ?? {}) },
+              proxy: { ...v7Settings.proxy, ...(patch.proxy ?? {}) },
+            };
+            return reply({ op: 'settings.state', settings: v7Settings });
+          }
+          case 'token.savings_reset':
+            tokenSavingsReset = true;
             return reply({
               op: 'token.savings_state',
               snapshot: {
-                raw_tool_tokens: 4800,
-                compressed_tool_tokens: 1200,
-                saved_tool_tokens: 3600,
-                dedup_hits: 3,
-                lazy_schema_saved_tokens: 1400,
-                provider_cache_read_tokens: 9000,
-                provider_cache_write_tokens: 1000,
-                provider_uncached_input_tokens: 2000,
+                raw_tool_tokens: 0,
+                compressed_tool_tokens: 0,
+                saved_tool_tokens: 0,
+                dedup_hits: 0,
+                lazy_schema_saved_tokens: 0,
+                provider_cache_read_tokens: 0,
+                provider_cache_write_tokens: 0,
+                provider_uncached_input_tokens: 0,
+                by_source: [],
+                recent: [],
               },
             });
+          case 'token.preview_compress': {
+            const rawText = String(p.content ?? p.text ?? '');
+            const rawTokens = Math.max(40, Math.round(rawText.length / 3));
+            const compressedTokens = Math.max(10, Math.round(rawTokens * 0.25));
+            return reply({
+              op: 'token.preview_compressed',
+              raw_tokens: rawTokens,
+              compressed_tokens: compressedTokens,
+              saved_tokens: rawTokens - compressedTokens,
+              saved_percent: Math.round(((rawTokens - compressedTokens) / rawTokens) * 100),
+              duration_us: 145,
+              elapsed_us: 145,
+              compressed: `[toksave folded] ${rawText.split('\n')[0]} (folded verbose lines)`,
+              compressed_text: `[toksave folded] ${rawText.split('\n')[0]} (folded verbose lines)`,
+            });
+          }
+          case 'token.savings_query':
+            return reply({
+              op: 'token.savings_state',
+              snapshot: tokenSavingsReset
+                ? {
+                    raw_tool_tokens: 0,
+                    compressed_tool_tokens: 0,
+                    saved_tool_tokens: 0,
+                    dedup_hits: 0,
+                    lazy_schema_saved_tokens: 0,
+                    provider_cache_read_tokens: 0,
+                    provider_cache_write_tokens: 0,
+                    provider_uncached_input_tokens: 0,
+                    by_source: [],
+                    recent: [],
+                  }
+                : {
+                    raw_tool_tokens: 4800,
+                    compressed_tool_tokens: 1200,
+                    saved_tool_tokens: 3600,
+                    dedup_hits: 3,
+                    lazy_schema_saved_tokens: 1400,
+                    provider_cache_read_tokens: 9000,
+                    provider_cache_write_tokens: 1000,
+                    provider_uncached_input_tokens: 2000,
+                    by_source: [
+                      { source: 'cargo test', raw_tokens: 2800, compressed_tokens: 600, saved_tokens: 2200, count: 4 },
+                      { source: 'read_file', raw_tokens: 2000, compressed_tokens: 600, saved_tokens: 1400, count: 6 },
+                    ],
+                    recent: [
+                      {
+                        id: 'rec-1',
+                        source: 'cargo test',
+                        timestamp_ms: Date.now() - 5000,
+                        raw_tokens: 1400,
+                        compressed_tokens: 300,
+                        saved_percent: 79,
+                        elapsed_us: 210,
+                      },
+                    ],
+                  },
+            });
+          case 'browser.config_get':
+            return reply({
+              op: 'browser.config_state',
+              config: browserCfg,
+              relay: {
+                connected: true,
+                browser_name: 'Chrome',
+                extension_version: '1.0.0',
+                extension_dir: '~/Negiko/browser-extension',
+                port: browserCfg.relay_port,
+              },
+            });
+          case 'browser.config_set':
+            browserCfg = { ...browserCfg, ...(p.config ?? {}) };
+            return reply({
+              op: 'browser.config_state',
+              config: browserCfg,
+              relay: {
+                connected: true,
+                browser_name: 'Chrome',
+                extension_version: '1.0.0',
+                extension_dir: '~/Negiko/browser-extension',
+                port: browserCfg.relay_port,
+              },
+            });
+          case 'browser.relay_export':
+            return reply({
+              op: 'browser.relay_exported',
+              extension_dir: '~/Negiko/browser-extension',
+              ok: true,
+            });
+          case 'browser.relay_launch':
+            return reply({
+              op: 'browser.relay_launched',
+              browser_name: 'Chrome',
+              extension_dir: '~/Negiko/browser-extension',
+            });
+          case 'browser.relay_token':
+            return reply({
+              op: 'browser.relay_token_state',
+              token: browserRelayToken,
+              port: browserCfg.relay_port,
+            });
+          case 'browser.relay_rotate_token':
+            browserRelayToken = 'ngk_relay_rotated_999999';
+            return reply({
+              op: 'browser.relay_token_state',
+              token: browserRelayToken,
+              port: browserCfg.relay_port,
+            });
+          case 'computer.config_get':
+            return reply({
+              op: 'computer.config_state',
+              config: computerCfg,
+              approved_apps: approvedApps,
+            });
+          case 'computer.config_set':
+            computerCfg = { ...computerCfg, ...(p.config ?? {}) };
+            return reply({
+              op: 'computer.config_state',
+              config: computerCfg,
+              approved_apps: approvedApps,
+            });
+          case 'computer.open_privacy':
+            return reply({ op: 'ack' });
+          case 'computer.approval_grant':
+            approvedApps = [
+              ...approvedApps.filter((a) => a.bundle_id !== p.bundle_id),
+              {
+                bundle_id: p.bundle_id,
+                name: p.app_name || p.name || p.bundle_id,
+                last_used_ms: Date.now(),
+              },
+            ];
+            return reply({
+              op: 'computer.config_state',
+              config: computerCfg,
+              approved_apps: approvedApps,
+            });
+          case 'computer.approval_revoke':
+            approvedApps = approvedApps.filter((a) => a.bundle_id !== p.bundle_id);
+            return reply({
+              op: 'computer.config_state',
+              config: computerCfg,
+              approved_apps: approvedApps,
+            });
+          case 'computer.action_log_query':
+            return reply({
+              op: 'computer.action_log_state',
+              entries: [
+                {
+                  id: 'log-1',
+                  timestamp_ms: Date.now() - 15000,
+                  app_name: 'Notes',
+                  bundle_id: 'com.apple.Notes',
+                  action: 'click',
+                  target: '@c2 Save',
+                  outcome: 'ok',
+                },
+              ],
+            });
+          case 'computer.list_apps':
+            return reply({
+              op: 'computer.output',
+              session_id: null,
+              output: {
+                text: '',
+                delta: false,
+                completed_steps: 0,
+                raw_ax_tokens: 0,
+                emitted_tokens: 0,
+                ax_coverage_score: 1,
+                apps: [
+                  {
+                    pid: 4242,
+                    bundle_id: 'com.apple.Notes',
+                    name: 'Notes',
+                    frontmost: false,
+                    windows: [
+                      { window_id: 7001, title: 'Sprint Plan', bounds: { x: 0, y: 0, w: 800, h: 600 }, onscreen: true },
+                    ],
+                  },
+                ],
+              },
+            });
+          case 'computer.capture_window_quick':
+            return reply({
+              op: 'computer.window_captured',
+              png_base64: mockPngBase64,
+              title: 'Sprint Plan',
+              app_name: 'Notes',
+              width: 800,
+              height: 600,
+            });
+          case 'skills.list':
+            return reply({ op: 'skills.state', skills: skillsList });
+          case 'skills.read': {
+            const sk = skillsList.find((x) => x.id === p.id);
+            return reply({ op: 'skills.content', id: p.id, content: sk?.content || '# Skill' });
+          }
+          case 'skills.toggle':
+            skillsList = skillsList.map((x) => (x.id === p.id ? { ...x, enabled: !!p.enabled } : x));
+            return reply({ op: 'skills.state', skills: skillsList });
+          case 'skills.upsert':
+            skillsList = [
+              ...skillsList.filter((x) => x.id !== p.skill.id),
+              { path: `~/.agents/skills/${p.skill.id}/SKILL.md`, ...p.skill },
+            ];
+            return reply({ op: 'skills.state', skills: skillsList });
+          case 'skills.delete':
+            skillsList = skillsList.filter((x) => x.id !== p.id);
+            return reply({ op: 'skills.state', skills: skillsList });
+          case 'prompts.list':
+            return reply({ op: 'prompts.state', prompts: promptTemplates });
+          case 'prompts.upsert':
+            promptTemplates = [
+              ...promptTemplates.filter((x) => x.id !== p.prompt.id),
+              { ...p.prompt, updated_at_ms: Date.now() },
+            ];
+            return reply({ op: 'prompts.state', prompts: promptTemplates });
+          case 'prompts.delete':
+            promptTemplates = promptTemplates.filter((x) => x.id !== p.id);
+            return reply({ op: 'prompts.state', prompts: promptTemplates });
+          case 'memory.list': {
+            const q = String(p.query ?? '').toLowerCase();
+            return reply({
+              op: 'memory.state',
+              items: q
+                ? memoryItems.filter((m) => m.content.toLowerCase().includes(q))
+                : memoryItems,
+            });
+          }
+          case 'memory.upsert':
+            memoryItems = [
+              {
+                ...p.item,
+                created_at_ms: Date.now(),
+                updated_at_ms: Date.now(),
+              },
+              ...memoryItems.filter((m) => m.id !== p.item.id),
+            ];
+            return reply({ op: 'memory.state', items: memoryItems });
+          case 'memory.delete':
+            memoryItems = memoryItems.filter((m) => m.id !== p.id);
+            return reply({ op: 'memory.state', items: memoryItems });
+          case 'memory.clear':
+            memoryItems = [];
+            return reply({ op: 'memory.state', items: [] });
+          case 'search.global': {
+            const q = String(p.query ?? '').toLowerCase();
+            return reply({
+              op: 'search.results',
+              hits: [
+                {
+                  id: 'hit-studio-1',
+                  kind: 'studio',
+                  title: 'Studio Session · ' + q,
+                  snippet: `Matched "${p.query}" in FTS5 cross-session index`,
+                  target_id: 's1',
+                  timestamp_ms: Date.now(),
+                  workspace: '/work',
+                },
+              ],
+            });
+          }
+          case 'cron.list':
+            return reply({ op: 'cron.state', jobs: cronJobs });
+          case 'cron.upsert':
+            cronJobs = [...cronJobs.filter((j) => j.id !== p.job.id), p.job];
+            return reply({ op: 'cron.state', jobs: cronJobs });
+          case 'cron.delete':
+            cronJobs = cronJobs.filter((j) => j.id !== p.id);
+            return reply({ op: 'cron.state', jobs: cronJobs });
+          case 'cron.run_now':
+            return reply({ op: 'cron.ran', id: p.id, status: 'ok', output: 'Triggered' });
+          case 'secrets.list':
+            return reply({ op: 'secrets.state', secrets: secretsList });
+          case 'secrets.set':
+            secretsList = [
+              ...secretsList.filter((s) => s.name !== p.name),
+              { name: p.name, description: p.description ?? null, updated_at_ms: Date.now() },
+            ];
+            return reply({ op: 'secrets.state', secrets: secretsList });
+          case 'secrets.delete':
+            secretsList = secretsList.filter((s) => s.name !== p.name);
+            return reply({ op: 'secrets.state', secrets: secretsList });
+          case 'probe.cli_agent':
+            return reply({
+              op: 'probe.result',
+              ok: true,
+              latency_ms: 18,
+              summary: 'CLI ready · v2.1.0',
+              binary_path: '/usr/local/bin/' + (p.command || 'codex'),
+              version: '2.1.0',
+              models: ['gpt-5.4', 'claude-sonnet-4'],
+            });
+          case 'probe.ssh_host':
+            return reply({
+              op: 'probe.result',
+              ok: true,
+              latency_ms: 24,
+              summary: 'SSH handshake ok (24ms)',
+              detail: 'Linux gpu-box 6.8.0 · SFTP ready',
+            });
+          case 'probe.web_search':
+            return reply({
+              op: 'probe.result',
+              ok: true,
+              latency_ms: 92,
+              summary: `Engine ${p.engine || 'duckduckgo'} returned 3 hits`,
+              detail: '• Negiko v7 Architecture (https://negiko.dev)',
+            });
+          case 'probe.active_ports':
+            return reply({
+              op: 'probe.active_ports_state',
+              ports: [{ port: 5173, pid: 8821, process: 'vite', url: 'http://localhost:5173' }],
+            });
+          case 'ai.assist': {
+            if (p.kind === 'git_commit_message') {
+              return reply({
+                op: 'ai.assist_result',
+                text: 'feat(v7): update lib.rs with clean commit summary',
+                latency_ms: 45,
+                model: 'gpt-4o-mini',
+                ok: true,
+              });
+            }
+            if (p.kind === 'goal_verdict') {
+              goalVerdictCalls++;
+              const achieved = goalVerdictCalls >= 2;
+              return reply({
+                op: 'ai.assist_result',
+                text: achieved ? 'achieved' : 'continue',
+                achieved,
+                reason: achieved ? 'All tests passed' : 'One more round needed',
+                ok: true,
+              });
+            }
+            if (p.kind === 'provider_probe') {
+              return reply({
+                op: 'ai.assist_result',
+                text: 'Pong from provider capability probe!',
+                ttft_ms: 38,
+                latency_ms: 64,
+                ok: true,
+              });
+            }
+            if (p.kind === 'room_turn') {
+              return reply({
+                op: 'ai.assist_result',
+                text: `[${p.bot_name}] Concurred on "${p.prompt}"`,
+                latency_ms: 30,
+                ok: true,
+              });
+            }
+            return reply({ op: 'ai.assist_result', text: 'ok', ok: true });
+          }
+          case 'rooms.list':
+            return reply({ op: 'rooms.state', rooms: botRooms });
+          case 'rooms.upsert':
+            botRooms = [p.room, ...botRooms.filter((r) => r.id !== p.room.id)];
+            return reply({ op: 'rooms.state', rooms: botRooms });
+          case 'rooms.delete':
+            botRooms = botRooms.filter((r) => r.id !== p.room_id);
+            return reply({ op: 'rooms.state', rooms: botRooms });
+          case 'bot.memory_tool_call':
+            return reply({ op: 'bot.memory_tool_result', content: 'memory ok', is_error: false });
           case 'computer.doctor': {
             doctorCalls++;
             return reply({
@@ -1208,6 +1705,25 @@ const dial: Dial = async (url) => {
           throw Error('Attachment replay failed');
         event({ kind: 'text_delta', text: 'Received 4 attachments' });
         return event({ kind: 'turn_completed', stop_reason: 'end_turn' });
+      }
+      if (instruction === 'artifact-demo') {
+        event({
+          kind: 'text_delta',
+          text:
+            'Here is a visual summary:\n\n```csv\nMetric,Before,After\nTokens,4800,1200\nLatency,240ms,45ms\n```\n\n```mermaid\nflowchart LR\n  User --> Negiko\n  Negiko --> Engine\n```\n',
+        });
+        return event({
+          kind: 'turn_completed',
+          stop_reason: 'end_turn',
+          usage: {
+            saved_input_tokens: 900,
+            input_tokens: 150,
+            output_tokens: 80,
+            reasoning_tokens: 0,
+            cache_read_input_tokens: 120,
+            cache_creation_input_tokens: 0,
+          },
+        });
       }
       if (instruction === 'v6-browser-and-computer') {
         const toolNames = (p.tools ?? []).map((t: { name: string }) => t.name);
