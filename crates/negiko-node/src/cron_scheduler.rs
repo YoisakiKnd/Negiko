@@ -251,6 +251,8 @@ impl NodeHandle {
                 .collect(),
         );
         save(&path, &jobs)?;
+        drop(_lock);
+        self.notify_cron(&job.name, success);
         Ok(Op::CronEntries { jobs })
     }
     async fn execute_job(&self, job: &Job) -> Result<(bool, String)> {
