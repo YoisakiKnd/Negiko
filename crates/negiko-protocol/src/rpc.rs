@@ -2,8 +2,9 @@
 //! by session UUID. Security policy announcements originate at the node only.
 use crate::{
     AgentDriver, CanonicalMessage, ContentBlock, GitCommitEntry, GitStashAction, GitStashEntry,
-    GitSyncAction, McpServerDefinition, McpToolSpec, MonitorData, PromptDelivery, SshHostProfile,
-    StudioSessionRecord, SubagentReport, UnifiedEvent, WebSearchResult, WorktreeInfo,
+    GitSyncAction, McpServerDefinition, McpToolSpec, MissionBoard, MonitorData,
+    PickedElementContext, PromptDelivery, SshDaemonStatus, SshHostProfile, StudioSessionRecord,
+    SubagentReport, UnifiedEvent, WebSearchResult, WorktreeInfo,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -1019,6 +1020,82 @@ pub enum ControlOp {
     },
     #[serde(rename = "subagent.completed")]
     SubagentCompleted { report: Box<SubagentReport> },
+    #[serde(rename = "missions.list")]
+    MissionsList {
+        #[serde(default)]
+        workspace_dir: Option<String>,
+    },
+    #[serde(rename = "missions.entries")]
+    MissionsEntries { missions: Vec<MissionBoard> },
+    #[serde(rename = "missions.plan_ai")]
+    MissionsPlanAi {
+        workspace_dir: String,
+        goal: String,
+        #[serde(default)]
+        provider_id: Option<String>,
+        #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        preferred_agents: Vec<String>,
+    },
+    #[serde(rename = "missions.upsert")]
+    MissionsUpsert { mission: Box<MissionBoard> },
+    #[serde(rename = "missions.updated")]
+    MissionsUpdated { mission: Box<MissionBoard> },
+    #[serde(rename = "missions.event")]
+    MissionsEvent { mission: Box<MissionBoard> },
+    #[serde(rename = "missions.delete")]
+    MissionsDelete {
+        mission_id: String,
+        #[serde(default)]
+        cleanup_worktrees: bool,
+    },
+    #[serde(rename = "missions.start")]
+    MissionsStart { mission_id: String },
+    #[serde(rename = "missions.pause")]
+    MissionsPause { mission_id: String },
+    #[serde(rename = "missions.task_retry")]
+    MissionsTaskRetry { mission_id: String, task_id: String },
+    #[serde(rename = "missions.task_merge")]
+    MissionsTaskMerge {
+        mission_id: String,
+        task_id: String,
+        #[serde(default)]
+        remove_worktree: bool,
+    },
+    #[serde(rename = "ssh.daemon_probe")]
+    SshDaemonProbe { ssh_host_id: String },
+    #[serde(rename = "ssh.daemon_deploy")]
+    SshDaemonDeploy {
+        ssh_host_id: String,
+        #[serde(default)]
+        hub_url: Option<String>,
+        #[serde(default)]
+        node_token_secret: Option<String>,
+        #[serde(default)]
+        install_method: Option<String>,
+    },
+    #[serde(rename = "ssh.daemon_status")]
+    SshDaemonStatusReply { status: SshDaemonStatus },
+    #[serde(rename = "preview.resolve_element")]
+    PreviewResolveElement {
+        workspace_dir: String,
+        tag: String,
+        #[serde(default)]
+        element_id: Option<String>,
+        #[serde(default)]
+        classes: Vec<String>,
+        #[serde(default)]
+        text: String,
+        #[serde(default)]
+        dom_path: String,
+        #[serde(default)]
+        rect: Option<crate::ComputerRect>,
+        #[serde(default)]
+        data_source: Option<String>,
+    },
+    #[serde(rename = "preview.element_resolved")]
+    PreviewElementResolved { context: PickedElementContext },
     #[serde(rename = "local.open_app")]
     LocalOpenApp {
         app: String,

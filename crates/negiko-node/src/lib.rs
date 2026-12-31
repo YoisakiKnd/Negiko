@@ -20,11 +20,13 @@ mod definitions;
 mod git_ops;
 mod mcp;
 mod memory_fts;
+mod missions;
 mod mobile_lan;
 pub mod mobile_pairing;
 mod orchestrator;
 mod pi_host;
 mod pi_tools;
+mod preview_inspect;
 mod probes;
 mod pty_foreground;
 mod sandbox;
@@ -32,6 +34,7 @@ mod search_engines;
 mod secrets_vault;
 mod settings_store;
 mod skills_manager;
+mod ssh_upgrade;
 mod studio;
 mod transport;
 use anyhow::{Context, Result, bail, ensure};
@@ -179,6 +182,7 @@ struct Core {
     cloud_workspace: bool,
     mobile: Mutex<mobile_pairing::Mobile>,
     intel: settings_store::Intelligence,
+    missions: missions::Missions,
     computers: computer::ComputerSessionManager,
     browsers: browser::BrowserSessionManager,
     mcp: mcp::Clients,
@@ -298,6 +302,7 @@ impl NodeHandle {
             cloud_workspace,
             mobile: Mutex::new(mobile_pairing::Mobile::load(&config)?),
             mcp: mcp::Clients::new(intel.vault.clone()),
+            missions: missions::Missions::load(&config)?,
             intel,
             computers: computer::ComputerSessionManager::new(
                 config
@@ -621,6 +626,25 @@ impl NodeHandle {
             );
         }
         let reply = match op {
+            Op::MissionsList { .. }
+            | Op::MissionsPlanAi { .. }
+            | Op::MissionsUpsert { .. }
+            | Op::MissionsDelete { .. }
+            | Op::MissionsStart { .. }
+            | Op::MissionsPause { .. }
+            | Op::MissionsTaskRetry { .. }
+            | Op::MissionsTaskMerge { .. } => {
+                ensure!(origin == Origin::Local, "missions are local only");
+                self.mission_request(op).await?
+            }
+            Op::SshDaemonProbe { .. } | Op::SshDaemonDeploy { .. } => {
+                ensure!(origin == Origin::Local, "SSH deployment is local only");
+                self.ssh_upgrade(op).await?
+            }
+            Op::PreviewResolveElement { .. } => {
+                ensure!(origin == Origin::Local, "preview inspection is local only");
+                self.resolve_element(op).await?
+            }
             Op::MobileStatus
             | Op::MobileConfigSet { .. }
             | Op::MobilePairCreate

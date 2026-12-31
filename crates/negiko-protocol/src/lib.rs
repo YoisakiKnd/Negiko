@@ -19,6 +19,7 @@ pub mod thread;
 pub mod v7_collab;
 pub mod v7_engines;
 pub mod v7_intelligence;
+pub mod v8_studio;
 
 pub use binary::*;
 pub use cli::*;
@@ -32,3 +33,4 @@ pub use thread::*;
 pub use v7_collab::*;
 pub use v7_engines::*;
 pub use v7_intelligence::*;
+pub use v8_studio::*;

@@ -40,6 +40,14 @@ pub(super) fn background_request(origin: Origin, op: &Op) -> bool {
                 | Op::MobileDecide { .. }
                 | Op::MobilePendingApprovals
                 | Op::AiAssist { .. }
+                | Op::MissionsPlanAi { .. }
+                | Op::MissionsStart { .. }
+                | Op::MissionsDelete { .. }
+                | Op::MissionsTaskRetry { .. }
+                | Op::MissionsTaskMerge { .. }
+                | Op::SshDaemonProbe { .. }
+                | Op::SshDaemonDeploy { .. }
+                | Op::PreviewResolveElement { .. }
                 | Op::TokenSavingsReset
                 | Op::TokenPreviewCompress { .. }
                 | Op::ComputerConfigGet
