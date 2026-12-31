@@ -41,6 +41,9 @@ const paths = {
     'M15 3h6v6M10 14L21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6',
   arrowUp: 'M12 19V5M5 12l7-7 7 7',
   arrowDown: 'M12 5v14M19 12l-7 7-7-7',
+  arrowLeft: 'M19 12H5M12 19l-7-7 7-7',
+  filePlus:
+    'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6ZM14 2v6h6M12 18v-6M9 15h6',
   minus: 'M5 12h14',
   rotateCcw: 'M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5',
   archive: 'M3 4h18v4H3V4ZM5 8v11a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8M10 12h4',

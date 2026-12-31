@@ -754,14 +754,14 @@ export class Resident {
         this.draft.set({ ...d, text: d.text + e.text, elapsed });
         break;
       case 'tool_call_started':
-        this.setTool(e.call_id, { name: e.title || e.name, status: 'Calling' });
+        this.setTool(e.call_id, { kind: e.name, name: e.title || e.name, status: 'Calling' });
         break;
       case 'tool_call_status':
         this.setTool(e.call_id, { status: e.status, preview: e.output_preview });
         break;
       case 'tool_call_args_delta':
         this.setTool(e.call_id, {
-          preview: ((d.tools[e.call_id]?.preview ?? '') + e.args_chunk).slice(0, 4096),
+          args: ((d.tools[e.call_id]?.args ?? '') + e.args_chunk).slice(0, 4096),
         });
         break;
       case 'turn_completed': {

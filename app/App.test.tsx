@@ -258,14 +258,14 @@ test('Shared stream, reasoning, tools, personal model replay and Studio handoff'
   await app.press('codex');
   await app.type('dispatch-note', 'Add tests');
   await app.press('dispatch-confirm');
-  expect(app.texts()).toContain('codex · Build Mac');
+  await app.waitFor('acp-input');
+  expect(app.texts()).toContain('1 · Sketch plan');
   await app.waitFor('Allow once');
   expect(app.texts()).toContain('Quick approve');
   await app.waitFor('workspace-diff');
   expect(app.layout('workspace-diff')!.height > 50).toBe(true);
   expect(app.texts()).toContain('before');
   expect(app.texts()).toContain('after');
-  expect(app.texts()).toContain('lib.rs:8');
   const brief = app.texts().join(' ');
   expect(brief).toContain('# Workspace task: Sketch plan');
   expect(brief).toContain('Refine plan');
@@ -874,11 +874,9 @@ test('Studio v2 ACP sends image, text file and searchable workspace mention, rev
   await app.waitFor('Verified attachment blocks');
   await app.waitFor('workspace-diff');
   await app.waitFor('Quick approve');
-  await app.press('IDE: VS Code');
-  await app.press('lib.rs:8');
   await app.press('Quick approve');
   await app.waitUntil(() => app.texts().join(' ').includes('Changes applied'));
-  await app.press('Close ACP');
+  await runCmd(app, 'close-pane');
   await app.waitFor('ACP closed');
   expect(app.storage()[studioKey]).not.toContain('local context');
   await app.press('Remove');
@@ -1191,7 +1189,7 @@ test('Stage 3 Studio WorkspaceInspector Files Editor/Save, Git Diff/Stage/Commit
   await app.waitUntil(() => app.texts().join(' ').includes('Merged worktree'));
 
   // Sub-agent dispatch with worktree isolation + completion report rollup
-  await app.press('+ Sub-session');
+  await runCmd(app, 'subsession');
   await app.press('Isolate in new Git Worktree');
   await app.type('launch-worktree-name', 'sub-iso');
   await app.type('subagent-prompt', 'build module');
@@ -2008,4 +2006,77 @@ test('VS Code Source Control (empty repo init, branch popover, commits, stash, d
   await app.waitFor('Confirm discard lib.rs');
   await app.press('Confirm discard lib.rs');
   await app.waitFor('工作区干净，暂无未提交更改');
+});
+
+test('UI craft polish: centered CommandPalette overlay, quiet file-read vs expandable command tools, and hierarchical File Explorer tree', async () => {
+  await using app = await signedIn('macos', { 'negiko.locale': 'zh-CN' }, 1280);
+  await app.press('Close');
+  await app.press('Studio');
+
+  // 1. CommandPalette renders centered on 1280px desktop (never shrunk at top-left)
+  await app.press('command-palette-btn');
+  await app.waitFor('global-command-palette');
+  const palRect = app.layout('global-command-palette')!;
+  expect(palRect.width).toBeGreaterThanOrEqual(500);
+  expect(palRect.x).toBeGreaterThan(200);
+  await app.keyboard.press('escape');
+  await app.waitUntil(() => !app.layout('global-command-palette'));
+
+  // 2. Start codex in zh-CN -> verify quiet file-read trace vs expandable shell command card,
+  // localized composer ghost dropdowns, and zero IDE: VS Code row or teal ACP badge
+  await app.press('+ ACP Agent');
+  await app.press('codex');
+  await app.press('启动智能体');
+  await app.waitFor('acp-input');
+  expect(app.texts()).toContain('思考 · 高');
+  expect(app.texts()).toContain('模式 · 默认');
+  expect(app.texts()).not.toContain('ACP');
+
+  await app.type('acp-input', 'tool-trace-demo');
+  await app.press('Prompt');
+  await app.waitUntil(() => app.texts().join(' ').includes('全部检查已完成'));
+
+  // File read renders as quiet 1-line trace without dumping raw file body or IDE: VS Code row
+  await app.waitFor('tool-trace-row');
+  expect(app.texts().join(' ')).toContain('读取 README.md');
+  expect(app.texts().join(' ')).not.toContain('SECRET_RAW_FILE_BODY_SHOULD_NOT_EXPAND');
+  expect(app.texts().join(' ')).not.toContain('IDE: VS Code');
+
+  // Shell execution renders dark command card and expands stdout only when clicked
+  await app.waitFor('tool-command-card');
+  expect(app.texts().join(' ')).toContain('$ cargo test --workspace');
+  expect(app.texts().join(' ')).toContain('完成');
+  expect(app.layout('tool-command-output')).toBeNull();
+  await app.press('tool-command-header');
+  await app.waitFor('tool-command-output');
+  expect(app.texts().join(' ')).toContain('test result: ok. 42 passed');
+
+  // 3. Hierarchical File Explorer Tree + Full-Height Editor (zero per-row red trash icons)
+  await app.press('toggle-inspector');
+  await app.waitFor('inspector-file-tree');
+  await app.waitFor('tree-row-projects');
+  await app.waitFor('tree-row-lib.rs');
+  expect(app.layout('Delete lib.rs')).toBeNull();
+  expect(app.layout('Delete projects')).toBeNull();
+
+  // Expanding 'projects' keeps root 'lib.rs' visible alongside nested 'app-a'
+  await app.press('tree-row-projects');
+  await app.waitFor('tree-row-app-a');
+  expect(app.layout('tree-row-lib.rs')).not.toBeNull();
+  expect(app.layout('tree-row-app-a')).not.toBeNull();
+
+  // Collapse all hides nested children
+  await app.press('collapse-all-files');
+  await app.waitUntil(() => !app.layout('tree-row-app-a'));
+
+  // Opening a file switches to full-height editor view, saves, and returns via back-to-file-tree
+  await app.press('tree-row-lib.rs');
+  await app.waitFor('inspector-file-viewer');
+  await app.waitFor('inspector-editor');
+  expect(app.layout('inspector-editor')!.height).toBeGreaterThanOrEqual(160);
+  await app.press('Save file');
+  await app.waitUntil(() => app.texts().join(' ').includes('已保存'));
+  await app.press('back-to-file-tree');
+  await app.waitFor('inspector-file-tree');
+  await app.waitFor('tree-row-lib.rs');
 });

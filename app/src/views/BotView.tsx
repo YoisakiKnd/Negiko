@@ -506,13 +506,28 @@ function Stage(props: { w: Workspace; bot: Resident; models: () => void; edit: (
           on={() => browse.set(true)}
         />
         <View style={{ flex: 1 }} />
-        <Action
-          size="xs"
-          variant="ghost"
-          id="command-palette-btn"
-          text="⌘P"
-          on={() => w.commandPalette.set(true)}
-        />
+        <View
+          role="button"
+          testID="command-palette-btn"
+          accessibilityLabel={t('palette.trigger')}
+          onPress={() => w.commandPalette.set(true)}
+          hoverStyle={{ backgroundColor: colors().hover, borderColor: colors().lineStrong }}
+          style={{
+            ...row,
+            height: 26,
+            paddingHorizontal: 8,
+            gap: 5,
+            borderRadius: 7,
+            borderCurve: 'continuous',
+            backgroundColor: colors().subtle,
+            borderWidth: 1,
+            borderColor: colors().line,
+            cursor: 'pointer',
+          }}
+        >
+          <Icon name="search" size={12} color={colors().muted} />
+          <Text style={{ fontFamily: 'monospace', fontSize: 11, color: colors().secondary }}>⌘P</Text>
+        </View>
         <Action
           size="xs"
           compact
@@ -542,12 +557,12 @@ function Stage(props: { w: Workspace; bot: Resident; models: () => void; edit: (
         ref={(r) => {
           scroller = r;
         }}
-        style={{ flex: 1 }}
-        contentStyle={{ alignItems: 'center', paddingHorizontal: 20 }}
+        style={{ flex: 1, minWidth: 0 }}
+        contentStyle={{ width: '100%', minWidth: 0, paddingHorizontal: 24, paddingVertical: 18 }}
       >
         <View
           onLayout={() => scroller?.scrollToEnd({ animated: false })}
-          style={{ gap: 18, width: '100%', maxWidth: 820, paddingVertical: 22 }}
+          style={{ gap: 16, width: '100%', maxWidth: 780, minWidth: 0, alignSelf: 'center' }}
         >
           <If when={!bot.thread().messages.length}>
             <View style={{ alignItems: 'center', gap: 12, paddingTop: 72 }}>
@@ -798,13 +813,30 @@ export function BotView(props: { w: Workspace }) {
                   }}
                 >
                   <View style={{ flex: 1 }} />
-                  <Action
-                    size="xs"
-                    variant="ghost"
-                    id="command-palette-btn"
-                    text="⌘P"
-                    on={() => w.commandPalette.set(true)}
-                  />
+                  <View
+                    role="button"
+                    testID="command-palette-btn"
+                    accessibilityLabel={t('palette.trigger')}
+                    onPress={() => w.commandPalette.set(true)}
+                    hoverStyle={{ backgroundColor: colors().hover, borderColor: colors().lineStrong }}
+                    style={{
+                      ...row,
+                      height: 26,
+                      paddingHorizontal: 8,
+                      gap: 5,
+                      borderRadius: 7,
+                      borderCurve: 'continuous',
+                      backgroundColor: colors().subtle,
+                      borderWidth: 1,
+                      borderColor: colors().line,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <Icon name="search" size={12} color={colors().muted} />
+                    <Text style={{ fontFamily: 'monospace', fontSize: 11, color: colors().secondary }}>
+                      ⌘P
+                    </Text>
+                  </View>
                 </View>
               </If>
               <View

@@ -49,7 +49,15 @@ function overlaps(a: string, b: string) {
   return first === '/' || second === '/' || first.startsWith(second) || second.startsWith(first);
 }
 const rosterKey = 'negiko.local.bots';
-export type Tool = { name: string; status: string; preview?: string; diff?: string; path?: string };
+export type Tool = {
+  name: string;
+  kind?: string;
+  status: string;
+  args?: string;
+  preview?: string;
+  diff?: string;
+  path?: string;
+};
 export type Detail = {
   tools: Record<string, Tool>;
   elapsed?: number;

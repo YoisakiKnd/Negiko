@@ -283,6 +283,7 @@ export class Turn {
     const locs: Record<string, FileLocation[]> = {};
     for (const item of t.tools ?? []) {
       tools[item.call_id] = {
+        kind: item.name,
         name: item.title || item.name,
         status: item.status,
         preview: item.output_preview ?? undefined,
@@ -2127,7 +2128,14 @@ export class Studio {
       case 'tool_call_started':
         turn.data.set({
           ...d,
-          tools: { ...d.tools, [e.call_id]: { name: e.title || e.name, status: 'pending' } },
+          tools: {
+            ...d.tools,
+            [e.call_id]: {
+              kind: e.name,
+              name: e.title || e.name,
+              status: 'pending',
+            },
+          },
         });
         break;
       case 'tool_call_args_delta': {
@@ -2137,25 +2145,28 @@ export class Studio {
             ...d,
             tools: {
               ...d.tools,
-              [e.call_id]: { ...item, preview: ((item.preview ?? '') + e.args_chunk).slice(0, 4096) },
+              [e.call_id]: { ...item, args: ((item.args ?? '') + e.args_chunk).slice(0, 4096) },
             },
           });
         break;
       }
-      case 'tool_call_status':
+      case 'tool_call_status': {
+        const prev = d.tools[e.call_id];
         turn.data.set({
           ...d,
           tools: {
             ...d.tools,
             [e.call_id]: {
-              name: d.tools[e.call_id]?.name || e.call_id,
+              ...prev,
+              name: prev?.name || e.call_id,
               status: e.status,
-              preview: e.output_preview,
+              preview: e.output_preview ?? prev?.preview,
             },
           },
         });
         if (e.locations?.length) turn.locations.set({ ...turn.locations(), [e.call_id]: e.locations });
         break;
+      }
       case 'diff_generated':
         turn.diffs.update((list) => [...list, e]);
         break;

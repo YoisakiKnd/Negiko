@@ -1,5 +1,5 @@
 import { cleanup, effect, signal, Scroll, Text, View } from 'nsh';
-import { Editor, Input, Popover } from 'nsh/base';
+import { ContextMenu, Editor, Input, Popover } from 'nsh/base';
 import { colors } from '../theme';
 import { appLocale, t, type MessageKey } from '../i18n';
 import { joinPath, type Pane, type Studio } from '../studio';
@@ -106,6 +106,99 @@ async function sha256Hex(text: string): Promise<string | null> {
   }
 }
 
+const BINARY_EXTS = new Set([
+  'zip',
+  'tar',
+  'gz',
+  'tgz',
+  'bz2',
+  'xz',
+  '7z',
+  'rar',
+  'png',
+  'jpg',
+  'jpeg',
+  'webp',
+  'gif',
+  'ico',
+  'icns',
+  'bmp',
+  'pdf',
+  'wasm',
+  'bin',
+  'dylib',
+  'so',
+  'dll',
+  'exe',
+  'app',
+  'dmg',
+  'pkg',
+  'mp3',
+  'mp4',
+  'mov',
+  'wav',
+  'flac',
+  'ttf',
+  'otf',
+  'woff',
+  'woff2',
+]);
+
+const DIMMED_DIRS = new Set([
+  '.git',
+  'node_modules',
+  'target',
+  '.nsh',
+  'dist',
+  'build',
+  '.next',
+  '__pycache__',
+  '.venv',
+]);
+
+function fileExt(path: string): string {
+  const base = leaf(path);
+  const dot = base.lastIndexOf('.');
+  return dot > 0 ? base.slice(dot + 1).toLowerCase() : '';
+}
+
+function isBinaryPath(path: string): boolean {
+  return BINARY_EXTS.has(fileExt(path));
+}
+
+function fileIconColor(name: string): string {
+  const ext = fileExt(name);
+  if (ext === 'ts' || ext === 'tsx' || ext === 'js' || ext === 'jsx' || ext === 'mjs' || ext === 'cjs')
+    return '#60A5FA';
+  if (ext === 'rs') return '#F59E0B';
+  if (ext === 'md' || ext === 'mdx') return '#2DD4BF';
+  if (ext === 'json' || ext === 'jsonc' || ext === 'toml' || ext === 'yaml' || ext === 'yml')
+    return '#EAB308';
+  if (BINARY_EXTS.has(ext)) return colors().muted;
+  return colors().secondary;
+}
+
+function sortFileEntries(list: FileEntry[]): FileEntry[] {
+  return [...list].sort((a, b) => {
+    if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1;
+    return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+  });
+}
+
+function parentPathOf(path: string): string {
+  const slash = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
+  if (slash <= 0) return '/';
+  return path.slice(0, slash);
+}
+
+type TreeRow = {
+  entry: FileEntry;
+  fullPath: string;
+  parentDir: string;
+  depth: number;
+  expanded: boolean;
+};
+
 export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: () => void }) {
   const { studio: s, pane: p, close } = props;
   const tb = useTitleBar();
@@ -116,17 +209,21 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
     monitorError = signal(''),
     monitorLoading = signal(false);
 
-  // Files tab state
-  const dir = signal(p.cwd),
-    entries = signal<FileEntry[]>([]),
+  // Files tab state (hierarchical multi-level expandable tree + full-height editor)
+  const rootDir = signal(p.cwd),
+    treeMap = signal<Record<string, FileEntry[]>>({}),
+    expandedDirs = signal<Record<string, boolean>>({}),
+    creating = signal<{ kind: 'file' | 'folder'; parentDir: string } | null>(null),
+    pendingDelete = signal<{ path: string; name: string; parentDir: string } | null>(null),
+    renamingTarget = signal<{ path: string; parentDir: string } | null>(null),
     selectedPath = signal(''),
+    selectedBinary = signal(false),
     editorText = signal(''),
     expectedSha = signal<string | null>(null),
     dirty = signal(false),
     saving = signal(false),
     newName = signal(''),
     renameTo = signal(''),
-    renaming = signal(false),
     statusMsg = signal('');
 
   // Git & Source Control tab state
@@ -152,27 +249,77 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
     busy = signal(false);
 
   const isSsh = () => !!p.sshHostId;
-  const loadDir = (path: string) => {
-    dir.set(path);
+  const loadTreeDir = (dirPath: string, isRoot = false) => {
     const req = p.sshHostId
-      ? { op: 'sftp.list_dir', ssh_host_id: p.sshHostId, path }
-      : { op: 'local.fs_tree', path };
+      ? { op: 'sftp.list_dir', ssh_host_id: p.sshHostId, path: dirPath }
+      : { op: 'local.fs_tree', path: dirPath };
     void s
       .request(p.node, req)
       .then((r) => {
-        if (r.op === 'sftp.entries' && dir() === path) {
-          if (r.path) dir.set(r.path);
-          entries.set(r.entries);
-        } else if (r.op === 'local.fs_entries' && dir() === path) {
-          entries.set(r.entries);
+        if (disposed) return;
+        if (r.op === 'sftp.entries') {
+          const key = isRoot && r.path ? r.path : dirPath;
+          if (isRoot && r.path) rootDir.set(r.path);
+          treeMap.set({ ...treeMap(), [key]: sortFileEntries(r.entries) });
+        } else if (r.op === 'local.fs_entries') {
+          treeMap.set({ ...treeMap(), [dirPath]: sortFileEntries(r.entries) });
         }
       })
       .catch(s.fail);
   };
 
+  const toggleDir = (dirPath: string) => {
+    const cur = expandedDirs();
+    const next = !cur[dirPath];
+    expandedDirs.set({ ...cur, [dirPath]: next });
+    if (next && !treeMap()[dirPath]) loadTreeDir(dirPath);
+  };
+
+  const collapseAllDirs = () => {
+    expandedDirs.set({});
+  };
+
+  const refreshFileTree = () => {
+    const root = rootDir();
+    loadTreeDir(root, true);
+    const exp = expandedDirs();
+    for (const dirPath of Object.keys(exp)) {
+      if (exp[dirPath] && dirPath !== root) loadTreeDir(dirPath);
+    }
+  };
+
+  const visibleTreeRows = (): TreeRow[] => {
+    const map = treeMap();
+    const exp = expandedDirs();
+    const rows: TreeRow[] = [];
+    const walk = (dirPath: string, depth: number) => {
+      if (depth > 12) return;
+      const list = map[dirPath];
+      if (!list) return;
+      for (const entry of list) {
+        const fullPath = joinPath(dirPath, entry.name);
+        const expanded = entry.is_dir && !!exp[fullPath];
+        rows.push({ entry, fullPath, parentDir: dirPath, depth, expanded });
+        if (expanded) walk(fullPath, depth + 1);
+      }
+    };
+    walk(rootDir(), 0);
+    return rows;
+  };
+
   const openFile = (path: string) => {
     statusMsg.set('');
-    renaming.set(false);
+    renamingTarget.set(null);
+    pendingDelete.set(null);
+    creating.set(null);
+    if (isBinaryPath(path)) {
+      selectedPath.set(path);
+      selectedBinary.set(true);
+      editorText.set('');
+      dirty.set(false);
+      expectedSha.set(null);
+      return;
+    }
     const req = p.sshHostId
       ? { op: 'sftp.read_file', ssh_host_id: p.sshHostId, path, max_bytes: 262144 }
       : { op: 'local.fs_read', path, max_bytes: 262144 };
@@ -181,6 +328,14 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
       .then(async (r) => {
         if (r.op === 'local.fs_content') {
           selectedPath.set(path);
+          if (r.content.includes('\0')) {
+            selectedBinary.set(true);
+            editorText.set('');
+            dirty.set(false);
+            expectedSha.set(null);
+            return;
+          }
+          selectedBinary.set(false);
           editorText.set(r.content);
           dirty.set(false);
           expectedSha.set(r.truncated ? null : await sha256Hex(r.content));
@@ -191,7 +346,7 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
 
   const saveFile = () => {
     const path = selectedPath();
-    if (!path || saving()) return;
+    if (!path || saving() || selectedBinary()) return;
     saving.set(true);
     statusMsg.set('');
     const req = p.sshHostId
@@ -225,79 +380,105 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
       .finally(() => saving.set(false));
   };
 
-  const createFile = () => {
-    const name = newName().trim();
-    if (!name) return;
-    const path = joinPath(dir(), name);
-    const req = p.sshHostId
-      ? { op: 'sftp.write_file', ssh_host_id: p.sshHostId, path, content: '' }
-      : { op: 'local.fs_save', path, content: '', expected_sha256: 'absent' };
-    void s
-      .request(p.node, req)
-      .then((r) => {
-        if (r.op === 'local.fs_saved') {
-          newName.set('');
-          loadDir(dir());
-          selectedPath.set(path);
-          editorText.set('');
-          expectedSha.set(r.sha256);
-          dirty.set(false);
-          s.refreshGit(p);
-        }
-      })
-      .catch(s.fail);
+  const startCreate = (kind: 'file' | 'folder', parentDir = rootDir()) => {
+    pendingDelete.set(null);
+    renamingTarget.set(null);
+    if (parentDir !== rootDir() && !expandedDirs()[parentDir]) {
+      expandedDirs.set({ ...expandedDirs(), [parentDir]: true });
+      if (!treeMap()[parentDir]) loadTreeDir(parentDir);
+    }
+    creating.set({ kind, parentDir });
+    newName.set('');
   };
 
-  const createFolder = () => {
+  const submitCreate = () => {
+    const target = creating();
     const name = newName().trim();
-    if (!name) return;
-    const path = joinPath(dir(), name);
-    const req = p.sshHostId
-      ? { op: 'sftp.mkdir', ssh_host_id: p.sshHostId, path }
-      : { op: 'local.mkdir', path };
-    void s
-      .request(p.node, req)
-      .then(() => {
-        newName.set('');
-        loadDir(dir());
-      })
-      .catch(s.fail);
+    if (!target || !name) return;
+    const path = joinPath(target.parentDir, name);
+    if (target.kind === 'file') {
+      const req = p.sshHostId
+        ? { op: 'sftp.write_file', ssh_host_id: p.sshHostId, path, content: '' }
+        : { op: 'local.fs_save', path, content: '', expected_sha256: 'absent' };
+      void s
+        .request(p.node, req)
+        .then((r) => {
+          if (r.op === 'local.fs_saved') {
+            creating.set(null);
+            newName.set('');
+            loadTreeDir(target.parentDir, target.parentDir === rootDir());
+            selectedPath.set(path);
+            selectedBinary.set(false);
+            editorText.set('');
+            expectedSha.set(r.sha256);
+            dirty.set(false);
+            s.refreshGit(p);
+          }
+        })
+        .catch(s.fail);
+    } else {
+      const req = p.sshHostId
+        ? { op: 'sftp.mkdir', ssh_host_id: p.sshHostId, path }
+        : { op: 'local.mkdir', path };
+      void s
+        .request(p.node, req)
+        .then(() => {
+          creating.set(null);
+          newName.set('');
+          loadTreeDir(target.parentDir, target.parentDir === rootDir());
+        })
+        .catch(s.fail);
+    }
+  };
+
+  const startRename = (path: string, parentDir: string) => {
+    creating.set(null);
+    pendingDelete.set(null);
+    renameTo.set(leaf(path));
+    renamingTarget.set({ path, parentDir });
   };
 
   const doRename = () => {
-    const from = selectedPath(),
-      name = renameTo().trim();
-    if (!from || !name) return;
-    const slash = Math.max(from.lastIndexOf('/'), from.lastIndexOf('\\'));
-    const to = joinPath(from.slice(0, slash), name);
+    const target = renamingTarget();
+    const name = renameTo().trim();
+    if (!target || !name) return;
+    const to = joinPath(target.parentDir, name);
     const req = p.sshHostId
-      ? { op: 'sftp.rename', ssh_host_id: p.sshHostId, from_path: from, to_path: to }
-      : { op: 'local.fs_rename', from_path: from, to_path: to };
+      ? { op: 'sftp.rename', ssh_host_id: p.sshHostId, from_path: target.path, to_path: to }
+      : { op: 'local.fs_rename', from_path: target.path, to_path: to };
     void s
       .request(p.node, req)
       .then(() => {
-        selectedPath.set(to);
-        renaming.set(false);
+        if (selectedPath() === target.path) selectedPath.set(to);
+        renamingTarget.set(null);
         renameTo.set('');
-        loadDir(dir());
+        loadTreeDir(target.parentDir, target.parentDir === rootDir());
         s.refreshGit(p);
       })
       .catch(s.fail);
   };
 
-  const doDelete = (path: string) => {
+  const confirmDelete = () => {
+    const pending = pendingDelete();
+    if (!pending) return;
     const req = p.sshHostId
-      ? { op: 'sftp.remove', ssh_host_id: p.sshHostId, path }
-      : { op: 'local.fs_delete', path };
+      ? { op: 'sftp.remove', ssh_host_id: p.sshHostId, path: pending.path }
+      : { op: 'local.fs_delete', path: pending.path };
     void s
       .request(p.node, req)
       .then(() => {
-        if (selectedPath() === path) {
+        if (
+          selectedPath() === pending.path ||
+          selectedPath().startsWith(pending.path + '/') ||
+          selectedPath().startsWith(pending.path + '\\')
+        ) {
           selectedPath.set('');
+          selectedBinary.set(false);
           editorText.set('');
           expectedSha.set(null);
         }
-        loadDir(dir());
+        pendingDelete.set(null);
+        loadTreeDir(pending.parentDir, pending.parentDir === rootDir());
         s.refreshGit(p);
       })
       .catch(s.fail);
@@ -677,7 +858,7 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
     stopMonitorPolling();
     if (current === 'Files') {
       queueMicrotask(() => {
-        if (!disposed && tab() === 'Files') loadDir(p.cwd);
+        if (!disposed && tab() === 'Files') loadTreeDir(rootDir(), true);
       });
     } else if (current === 'Git & Worktrees') {
       queueMicrotask(() => {
@@ -698,8 +879,6 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
     }
   });
 
-  const parentDir = () =>
-    dir().slice(0, Math.max(p.cwd.length, dir().lastIndexOf('/'), dir().lastIndexOf('\\')));
   const machine = () => s.w.nodes.find((n) => n.node_id === p.node);
   const git = () => p.git();
   const isNotGitRepo = () =>
@@ -817,109 +996,166 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
         />
 
         <If when={tab() === 'Files'}>
-          <View style={{ flex: 1, minHeight: 0, gap: 6 }}>
-            <View style={{ ...row, gap: 4 }}>
-              <Text style={{ fontSize: 11, color: colors().muted, flex: 1, numberOfLines: 1 }}>
-                {dir()}
-              </Text>
-              <If when={dir() !== p.cwd}>
-                <Action size="xs" id="Up" text={t('inspector.up')} on={() => loadDir(parentDir())} />
-              </If>
-              <Action
-                size="xs"
-                compact
-                icon="refresh"
-                id="Refresh files"
-                text={t('inspector.refreshFiles')}
-                on={() => loadDir(dir())}
-              />
-            </View>
-            <View style={{ ...row, gap: 4 }}>
-              <Input
-                testID="inspector-new-name"
-                placeholder={t('inspector.newNamePlaceholder')}
-                value={newName()}
-                onChange={(e) => newName.set(e.value)}
-                style={compactInputStyle()}
-              />
-              <Action size="xs" variant="subtle" id="+ File" text={t('inspector.addFile')} on={createFile} />
-              <Action
-                size="xs"
-                variant="subtle"
-                id="+ Folder"
-                text={t('inspector.addFolder')}
-                on={createFolder}
-              />
-            </View>
-            <Scroll
-              style={{ maxHeight: selectedPath() ? 150 : undefined, flex: selectedPath() ? 0 : 1 }}
-            >
-              <View style={{ gap: 1 }}>
-                <Each of={entries()} key={(e) => e.name}>
-                  {(entry) => (
-                    <View style={{ ...row, gap: 2, minHeight: 28 }}>
-                      <View style={{ flex: 1 }}>
-                        <Action
-                          size="xs"
-                          active={selectedPath() === joinPath(dir(), entry().name)}
-                          icon={entry().is_dir ? 'folder' : 'fileText'}
-                          text={entry().name}
-                          on={() => {
-                            const target = joinPath(dir(), entry().name);
-                            if (entry().is_dir) loadDir(target);
-                            else openFile(target);
-                          }}
-                        />
-                      </View>
-                      <Action
-                        size="xs"
-                        compact
-                        danger
-                        icon="trash"
-                        id={'Delete ' + entry().name}
-                        text={t('inspector.deleteEntry', { name: entry().name })}
-                        on={() => doDelete(joinPath(dir(), entry().name))}
-                      />
-                    </View>
-                  )}
-                </Each>
-              </View>
-            </Scroll>
-            <If when={selectedPath()}>
-              <View style={{ flex: 1, minHeight: 160, gap: 6 }}>
-                <View style={{ ...wrap, gap: 4 }}>
-                  <Text style={{ fontSize: 11.5, color: colors().secondary, flex: 1, numberOfLines: 1 }}>
-                    {leaf(selectedPath()) +
-                      (dirty() ? ' •' : '') +
-                      (statusMsg() ? ' · ' + statusMsg() : '')}
+          <If
+            when={selectedPath()}
+            else={
+              <View testID="inspector-file-tree" style={{ flex: 1, minHeight: 0, gap: 4 }}>
+                {/* Sleek VS Code Explorer Header */}
+                <View
+                  style={{
+                    ...row,
+                    height: 26,
+                    paddingHorizontal: 4,
+                    gap: 2,
+                    borderBottomWidth: 1,
+                    borderColor: colors().line,
+                  }}
+                >
+                  <Text
+                    style={{
+                      flex: 1,
+                      fontSize: 11,
+                      fontWeight: 700,
+                      letterSpacing: 0.4,
+                      color: colors().secondary,
+                      numberOfLines: 1,
+                    }}
+                  >
+                    {leaf(rootDir()).toUpperCase()}
                   </Text>
                   <Action
                     size="xs"
-                    primary
-                    id="Save file"
-                    text={saving() ? t('inspector.saving') : t('inspector.saveFile')}
-                    disabled={saving()}
-                    on={saveFile}
+                    variant="ghost"
+                    compact
+                    icon="filePlus"
+                    id="+ File"
+                    text={t('inspector.addFile')}
+                    on={() => startCreate('file', rootDir())}
                   />
                   <Action
                     size="xs"
-                    variant="subtle"
-                    id="Rename file"
-                    text={t('inspector.renameFile')}
-                    on={() => {
-                      renameTo.set(leaf(selectedPath()));
-                      renaming.set(!renaming());
-                    }}
+                    variant="ghost"
+                    compact
+                    icon="folderPlus"
+                    id="+ Folder"
+                    text={t('inspector.addFolder')}
+                    on={() => startCreate('folder', rootDir())}
+                  />
+                  <Action
+                    size="xs"
+                    variant="ghost"
+                    compact
+                    icon="minimize"
+                    id="collapse-all-files"
+                    text={t('inspector.collapseAll')}
+                    on={collapseAllDirs}
+                  />
+                  <Action
+                    size="xs"
+                    variant="ghost"
+                    compact
+                    icon="refresh"
+                    id="Refresh files"
+                    text={t('inspector.refreshFiles')}
+                    on={refreshFileTree}
                   />
                 </View>
-                <If when={renaming()}>
-                  <View style={{ ...row, gap: 4 }}>
+
+                {/* Inline New File / New Folder Input (shown only when creating) */}
+                <If when={creating()}>
+                  <View
+                    testID="inspector-create-bar"
+                    style={{
+                      ...row,
+                      gap: 4,
+                      paddingHorizontal: 4,
+                      paddingVertical: 3,
+                      borderRadius: 7,
+                      backgroundColor: colors().card,
+                      borderWidth: 1,
+                      borderColor: colors().lineStrong,
+                    }}
+                  >
+                    <Icon
+                      name={creating()?.kind === 'folder' ? 'folderPlus' : 'filePlus'}
+                      size={13}
+                      color={colors().jade}
+                    />
+                    <Input
+                      testID="inspector-new-name"
+                      autoFocus
+                      placeholder={
+                        creating()?.kind === 'folder'
+                          ? t('inspector.newFolderInline')
+                          : t('inspector.newFileInline')
+                      }
+                      value={newName()}
+                      onChange={(e) => newName.set(e.value)}
+                      onSubmit={submitCreate}
+                      style={{
+                        flex: 1,
+                        height: 24,
+                        fontSize: 12,
+                        paddingHorizontal: 6,
+                        borderRadius: 5,
+                        color: colors().ink,
+                        placeholderColor: colors().muted,
+                        backgroundColor: colors().subtle,
+                      }}
+                    />
+                    <Action
+                      size="xs"
+                      primary
+                      compact
+                      icon="check"
+                      id="confirm-create-entry"
+                      text={t('common.save')}
+                      on={submitCreate}
+                    />
+                    <Action
+                      size="xs"
+                      variant="ghost"
+                      compact
+                      icon="close"
+                      id="cancel-create-entry"
+                      text={t('common.cancel')}
+                      on={() => {
+                        creating.set(null);
+                        newName.set('');
+                      }}
+                    />
+                  </View>
+                </If>
+
+                {/* Inline Rename Input (triggered from context menu in tree view) */}
+                <If when={renamingTarget()}>
+                  <View
+                    style={{
+                      ...row,
+                      gap: 4,
+                      paddingHorizontal: 4,
+                      paddingVertical: 3,
+                      borderRadius: 7,
+                      backgroundColor: colors().card,
+                      borderWidth: 1,
+                      borderColor: colors().lineStrong,
+                    }}
+                  >
                     <Input
                       testID="inspector-rename-input"
+                      autoFocus
                       value={renameTo()}
                       onChange={(e) => renameTo.set(e.value)}
                       onSubmit={doRename}
-                      style={compactInputStyle()}
+                      style={{
+                        flex: 1,
+                        height: 24,
+                        fontSize: 12,
+                        paddingHorizontal: 6,
+                        borderRadius: 5,
+                        color: colors().ink,
+                        backgroundColor: colors().subtle,
+                      }}
                     />
                     <Action
                       size="xs"
@@ -928,32 +1164,402 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
                       text={t('inspector.applyRename')}
                       on={doRename}
                     />
+                    <Action
+                      size="xs"
+                      variant="ghost"
+                      compact
+                      icon="close"
+                      id="cancel-rename"
+                      text={t('common.cancel')}
+                      on={() => {
+                        renamingTarget.set(null);
+                        renameTo.set('');
+                      }}
+                    />
                   </View>
                 </If>
-                <Editor
-                  testID="inspector-editor"
-                  value={editorText()}
-                  language={selectedPath().split('.').at(-1) ?? 'txt'}
-                  lineNumbers
-                  highlighting
-                  softWrap
-                  onChange={(e) => {
-                    editorText.set(e.value);
-                    dirty.set(true);
+
+                {/* Delete Confirmation Bar */}
+                <If when={pendingDelete()}>
+                  <View
+                    testID="confirm-delete-bar"
+                    style={{
+                      ...row,
+                      gap: 6,
+                      paddingHorizontal: 8,
+                      paddingVertical: 6,
+                      borderRadius: 8,
+                      backgroundColor: colors().dangerSoft,
+                      borderWidth: 1,
+                      borderColor: colors().danger,
+                    }}
+                  >
+                    <Text
+                      style={{
+                        flex: 1,
+                        fontSize: 11.5,
+                        fontWeight: 500,
+                        color: colors().ink,
+                        numberOfLines: 1,
+                      }}
+                    >
+                      {t('inspector.confirmDeleteTitle', { name: pendingDelete()?.name ?? '' })}
+                    </Text>
+                    <Action
+                      size="xs"
+                      variant="ghost"
+                      id="Cancel delete"
+                      text={t('common.cancel')}
+                      on={() => pendingDelete.set(null)}
+                    />
+                    <Action
+                      size="xs"
+                      danger
+                      id="Confirm delete"
+                      text={t('inspector.confirmDeleteBtn')}
+                      on={confirmDelete}
+                    />
+                  </View>
+                </If>
+
+                {/* Multi-Level Hierarchical Tree */}
+                <Scroll style={{ flex: 1, minHeight: 0 }} contentStyle={{ paddingVertical: 2 }}>
+                  <If
+                    when={visibleTreeRows().length > 0}
+                    else={
+                      <Text style={{ fontSize: 11.5, color: colors().muted, padding: 10 }}>
+                        {t('inspector.emptyDir')}
+                      </Text>
+                    }
+                  >
+                    <Each of={visibleTreeRows()} key={(r) => r.fullPath}>
+                      {(item) => {
+                        const rowMenuOpen = signal(false);
+                        const isDimmed = () =>
+                          item().entry.is_dir && DIMMED_DIRS.has(item().entry.name);
+                        return (
+                          <ContextMenu
+                            open={rowMenuOpen()}
+                            onOpenChange={(e) => rowMenuOpen.set(e.open)}
+                            popupStyle={{
+                              ...card,
+                              padding: 5,
+                              gap: 2,
+                              width: 176,
+                              borderColor: colors().lineStrong,
+                              boxShadow: colors().shadowMd,
+                            }}
+                            trigger={
+                              <View
+                                role="button"
+                                testID={'tree-row-' + item().entry.name}
+                                accessibilityLabel={item().entry.name}
+                                onPress={() => {
+                                  const cur = item();
+                                  if (cur.entry.is_dir) toggleDir(cur.fullPath);
+                                  else openFile(cur.fullPath);
+                                }}
+                                hoverStyle={{ backgroundColor: colors().hover }}
+                                style={{
+                                  ...row,
+                                  position: 'relative',
+                                  height: 24,
+                                  paddingLeft: 8 + item().depth * 13,
+                                  paddingRight: 8,
+                                  gap: 5,
+                                  borderRadius: 5,
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                <If when={item().depth > 0}>
+                                  <Each
+                                    of={Array.from({ length: item().depth }, (_, idx) => idx)}
+                                    key={(idx) => String(idx)}
+                                  >
+                                    {(idx) => (
+                                      <View
+                                        style={{
+                                          position: 'absolute',
+                                          top: 0,
+                                          bottom: 0,
+                                          left: 13 + idx() * 13,
+                                          width: 1,
+                                          backgroundColor: colors().line,
+                                        }}
+                                      />
+                                    )}
+                                  </Each>
+                                </If>
+                                <If
+                                  when={item().entry.is_dir}
+                                  else={<View style={{ width: 11 }} />}
+                                >
+                                  <Icon
+                                    name={item().expanded ? 'chevronDown' : 'chevronRight'}
+                                    size={11}
+                                    color={colors().muted}
+                                  />
+                                </If>
+                                <Icon
+                                  name={
+                                    item().entry.is_dir
+                                      ? item().expanded
+                                        ? 'folderOpen'
+                                        : 'folder'
+                                      : 'fileText'
+                                  }
+                                  size={13}
+                                  color={
+                                    item().entry.is_dir
+                                      ? isDimmed()
+                                        ? colors().muted
+                                        : colors().secondary
+                                      : fileIconColor(item().entry.name)
+                                  }
+                                />
+                                <Text
+                                  style={{
+                                    flex: 1,
+                                    fontSize: 12.5,
+                                    fontWeight: item().entry.is_dir ? 500 : 400,
+                                    color: isDimmed() ? colors().muted : colors().ink,
+                                    numberOfLines: 1,
+                                  }}
+                                >
+                                  {item().entry.name}
+                                </Text>
+                              </View>
+                            }
+                          >
+                            <If
+                              when={item().entry.is_dir}
+                              else={
+                                <Action
+                                  size="xs"
+                                  icon="fileText"
+                                  text={t('git.openFile')}
+                                  on={() => {
+                                    rowMenuOpen.set(false);
+                                    openFile(item().fullPath);
+                                  }}
+                                />
+                              }
+                            >
+                              <Action
+                                size="xs"
+                                icon="filePlus"
+                                text={t('inspector.addFile')}
+                                on={() => {
+                                  rowMenuOpen.set(false);
+                                  startCreate('file', item().fullPath);
+                                }}
+                              />
+                              <Action
+                                size="xs"
+                                icon="folderPlus"
+                                text={t('inspector.addFolder')}
+                                on={() => {
+                                  rowMenuOpen.set(false);
+                                  startCreate('folder', item().fullPath);
+                                }}
+                              />
+                            </If>
+                            <Action
+                              size="xs"
+                              icon="edit"
+                              text={t('inspector.renameFile')}
+                              on={() => {
+                                rowMenuOpen.set(false);
+                                startRename(item().fullPath, item().parentDir);
+                              }}
+                            />
+                            <If when={!isSsh()}>
+                              <Action
+                                size="xs"
+                                icon="folder"
+                                text={t('inspector.revealInFinder')}
+                                on={() => {
+                                  rowMenuOpen.set(false);
+                                  s.openApp(p, 'finder');
+                                }}
+                              />
+                            </If>
+                            <If when={item().entry.name !== '.git'}>
+                              <View
+                                style={{
+                                  height: 1,
+                                  backgroundColor: colors().line,
+                                  marginVertical: 2,
+                                }}
+                              />
+                              <Action
+                                size="xs"
+                                danger
+                                icon="trash"
+                                id={'Delete ' + item().entry.name}
+                                text={t('inspector.deleteEntry', { name: item().entry.name })}
+                                on={() => {
+                                  rowMenuOpen.set(false);
+                                  pendingDelete.set({
+                                    path: item().fullPath,
+                                    name: item().entry.name,
+                                    parentDir: item().parentDir,
+                                  });
+                                }}
+                              />
+                            </If>
+                          </ContextMenu>
+                        );
+                      }}
+                    </Each>
+                  </If>
+                </Scroll>
+              </View>
+            }
+          >
+            {/* Full-Height File Viewer / Code Editor View */}
+            <View testID="inspector-file-viewer" style={{ flex: 1, minHeight: 0, gap: 6 }}>
+              <View
+                style={{
+                  ...row,
+                  height: 30,
+                  gap: 4,
+                  paddingBottom: 4,
+                  borderBottomWidth: 1,
+                  borderColor: colors().line,
+                }}
+              >
+                <Action
+                  size="xs"
+                  variant="ghost"
+                  icon="arrowLeft"
+                  id="back-to-file-tree"
+                  text={t('inspector.backToTree')}
+                  on={() => {
+                    selectedPath.set('');
+                    selectedBinary.set(false);
+                    renamingTarget.set(null);
                     statusMsg.set('');
                   }}
+                />
+                <Text
                   style={{
+                    fontSize: 12,
+                    fontWeight: 600,
+                    color: colors().ink,
                     flex: 1,
-                    minHeight: 130,
-                    borderRadius: 9,
-                    borderWidth: 1,
-                    borderColor: colors().lineStrong,
-                    backgroundColor: colors().canvas,
+                    numberOfLines: 1,
+                  }}
+                >
+                  {leaf(selectedPath()) +
+                    (dirty() ? ' •' : '') +
+                    (statusMsg() ? ' · ' + statusMsg() : '')}
+                </Text>
+                <Action
+                  size="xs"
+                  variant="ghost"
+                  compact
+                  icon="edit"
+                  id="Rename file"
+                  text={t('inspector.renameFile')}
+                  on={() => {
+                    if (renamingTarget()?.path === selectedPath()) {
+                      renamingTarget.set(null);
+                    } else {
+                      startRename(selectedPath(), parentPathOf(selectedPath()));
+                    }
                   }}
                 />
+                <If when={!selectedBinary()}>
+                  <Action
+                    size="xs"
+                    primary
+                    id="Save file"
+                    text={saving() ? t('inspector.saving') : t('inspector.saveFile')}
+                    disabled={saving()}
+                    on={saveFile}
+                  />
+                </If>
               </View>
-            </If>
-          </View>
+
+              <If when={renamingTarget()?.path === selectedPath()}>
+                <View style={{ ...row, gap: 4 }}>
+                  <Input
+                    testID="inspector-rename-input"
+                    autoFocus
+                    value={renameTo()}
+                    onChange={(e) => renameTo.set(e.value)}
+                    onSubmit={doRename}
+                    style={compactInputStyle()}
+                  />
+                  <Action
+                    size="xs"
+                    primary
+                    id="Apply rename"
+                    text={t('inspector.applyRename')}
+                    on={doRename}
+                  />
+                </View>
+              </If>
+
+              <If
+                when={selectedBinary()}
+                else={
+                  <Editor
+                    testID="inspector-editor"
+                    value={editorText()}
+                    language={fileExt(selectedPath()) || 'txt'}
+                    lineNumbers
+                    highlighting
+                    softWrap
+                    onChange={(e) => {
+                      editorText.set(e.value);
+                      dirty.set(true);
+                      statusMsg.set('');
+                    }}
+                    style={{
+                      flex: 1,
+                      minHeight: 160,
+                      borderRadius: 8,
+                      borderWidth: 1,
+                      borderColor: colors().lineStrong,
+                      backgroundColor: colors().canvas,
+                    }}
+                  />
+                }
+              >
+                <View
+                  testID="binary-file-notice"
+                  style={{
+                    flex: 1,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 8,
+                    padding: 20,
+                    borderRadius: 10,
+                    borderWidth: 1,
+                    borderColor: colors().line,
+                    backgroundColor: colors().card,
+                  }}
+                >
+                  <Icon name="archive" size={24} color={colors().muted} />
+                  <Text
+                    style={{
+                      fontSize: 12.5,
+                      fontWeight: 600,
+                      color: colors().secondary,
+                      textAlign: 'center',
+                    }}
+                  >
+                    {t('inspector.binaryUnsupported')}
+                  </Text>
+                  <Text style={{ fontSize: 11, color: colors().muted, textAlign: 'center' }}>
+                    {leaf(selectedPath())}
+                  </Text>
+                </View>
+              </If>
+            </View>
+          </If>
         </If>
 
         <If when={tab() === 'Git & Worktrees'}>

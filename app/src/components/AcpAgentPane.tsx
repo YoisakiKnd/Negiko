@@ -1,6 +1,6 @@
 import { leaf } from '../sessions';
 import { colors } from '../theme';
-import { t, tDecision } from '../i18n';
+import { appLocale, t, tDecision } from '../i18n';
 import { Picker, signal, Image, Scroll, Text, View, type ScrollRef } from 'nsh';
 import { Input, Popover, Progress } from 'nsh/base';
 import type { Pane, Studio } from '../studio';
@@ -16,6 +16,37 @@ function isModeConfig(opt: CliConfigOption): boolean {
   return opt.name.trim().toLowerCase() === 'mode';
 }
 
+function localizeThinkingValue(raw: string): string {
+  if (appLocale() !== 'zh-CN') return raw;
+  const map: Record<string, string> = {
+    minimal: '极简',
+    low: '低',
+    medium: '中',
+    med: '中',
+    high: '高',
+    xhigh: '极高',
+    default: '默认',
+    auto: '自动',
+    off: '关闭',
+    none: '无',
+  };
+  return map[raw.trim().toLowerCase()] ?? raw;
+}
+
+function localizeModeValue(raw: string): string {
+  if (appLocale() !== 'zh-CN') return raw;
+  const map: Record<string, string> = {
+    default: '默认',
+    auto: '自动',
+    plan: '规划',
+    code: '代码',
+    act: '执行',
+    architect: '架构',
+    ask: '问答',
+  };
+  return map[raw.trim().toLowerCase()] ?? raw;
+}
+
 function ChoiceMenu(p: {
   id: string;
   title: string;
@@ -26,7 +57,12 @@ function ChoiceMenu(p: {
 }) {
   const open = signal(false);
   const displayLabel = () => p.items.find((item) => item.id === p.current)?.label || p.current;
-  const triggerText = () => (p.showTitle ? p.title + ': ' + displayLabel() : displayLabel());
+  const triggerText = () => {
+    if (!p.showTitle) return displayLabel();
+    return appLocale() === 'zh-CN'
+      ? `${p.title} · ${displayLabel()}`
+      : `${p.title}: ${displayLabel()}`;
+  };
   return (
     <Popover
       open={open()}
@@ -49,14 +85,13 @@ function ChoiceMenu(p: {
           hoverStyle={{ backgroundColor: colors().hover }}
           style={{
             ...row,
-            height: 24,
-            gap: 4,
+            height: 26,
+            gap: 3,
             paddingHorizontal: 7,
             borderRadius: 6,
             borderCurve: 'continuous',
-            backgroundColor: colors().subtle,
-            borderWidth: 1,
-            borderColor: colors().line,
+            backgroundColor: 'transparent',
+            borderWidth: 0,
             cursor: 'pointer',
             transitionProperty: 'colors',
             transitionDuration: 120,
@@ -64,9 +99,9 @@ function ChoiceMenu(p: {
         >
           <Text
             style={{
-              fontSize: 11,
+              fontSize: 11.5,
               fontWeight: 500,
-              color: colors().ink,
+              color: colors().secondary,
               numberOfLines: 1,
               fontSmoothing: 'antialiased',
             }}
@@ -102,7 +137,6 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
   const mention = signal(false),
     slashOpen = signal(false),
     planOpen = signal(true),
-    editor = signal('VS Code'),
     merging = signal('');
 
   const state = () => p.sessionState();
@@ -269,16 +303,15 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
         ref={(r) => {
           scroller = r;
         }}
-        style={{ flex: 1 }}
-        contentStyle={{ alignItems: 'center' }}
+        style={{ flex: 1, minWidth: 0 }}
+        contentStyle={{ width: '100%', minWidth: 0, paddingHorizontal: 24, paddingVertical: 18 }}
       >
         <View
           style={{
-            maxWidth: 840,
             width: '100%',
+            maxWidth: 780,
+            minWidth: 0,
             alignSelf: 'center',
-            paddingHorizontal: 20,
-            paddingVertical: 16,
             gap: 16,
           }}
           onLayout={() => scroller?.scrollToEnd({ animated: false })}
@@ -288,7 +321,7 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
           </If>
           <Each of={p.turns()}>
             {(turn) => (
-              <View style={{ gap: 12 }}>
+              <View style={{ gap: 12, minWidth: 0 }}>
                 <View
                   selectable
                   style={{
@@ -326,35 +359,6 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
                   </Text>
                 </View>
                 <StreamMessage draft={turn().data()} completed={turn().done()} />
-                <If when={Object.keys(turn().locations()).length}>
-                  <View style={{ ...wrap, gap: 4 }}>
-                    <Action
-                      size="xs"
-                      variant="subtle"
-                      text={'IDE: ' + editor()}
-                      on={() =>
-                        editor.set(
-                          editor() === 'VS Code' ? 'Cursor' : editor() === 'Cursor' ? 'Zed' : 'VS Code',
-                        )
-                      }
-                    />
-                    <Each of={Object.values(turn().locations()).flat()}>
-                      {(location) => (
-                        <Action
-                          size="xs"
-                          variant="subtle"
-                          icon="fileText"
-                          text={
-                            location().line
-                              ? leaf(location().path) + ':' + location().line
-                              : t('acp.openFile', { name: leaf(location().path) })
-                          }
-                          on={() => s.openApp(p, editor().toLowerCase().replace(' ', ''), location())}
-                        />
-                      )}
-                    </Each>
-                  </View>
-                </If>
                 <Each of={turn().diffs()}>
                   {(diff) => (
                     <View
@@ -559,11 +563,11 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
       <If when={!p.closed() || canResume()}>
         <View
           style={{
-            maxWidth: 840,
+            maxWidth: 800,
             width: '100%',
             alignSelf: 'center',
-            paddingHorizontal: 16,
-            paddingBottom: 12,
+            paddingHorizontal: 20,
+            paddingBottom: 14,
             paddingTop: 4,
           }}
         >
@@ -571,12 +575,12 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
             focusWithinStyle={{ borderColor: colors().focusRing }}
             style={{
               backgroundColor: colors().card,
-              borderRadius: 14,
+              borderRadius: 15,
               borderCurve: 'continuous',
               borderWidth: 1,
               borderColor: colors().lineStrong,
               boxShadow: colors().shadowMd,
-              paddingHorizontal: 12,
+              paddingHorizontal: 14,
               paddingTop: 10,
               paddingBottom: 8,
               gap: 6,
@@ -624,7 +628,7 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
               onSubmit={() => submit(p.running() && isPi() ? 'steer' : 'immediate')}
               style={{
                 height: 48,
-                paddingHorizontal: 4,
+                paddingHorizontal: 2,
                 paddingVertical: 4,
                 fontSize: 14,
                 color: colors().ink,
@@ -637,36 +641,46 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
               testID="cli-control-bar"
               style={{
                 ...wrap,
-                gap: 4,
+                minHeight: 28,
+                gap: 3,
                 alignItems: 'center',
               }}
             >
               <If when={!p.closed()}>
-                <Action
-                  size="xs"
-                  compact
-                  icon="image"
-                  id="Attach Image"
-                  text={t('composer.attachImage')}
-                  on={() => void attach(true)}
-                />
-                <Action
-                  size="xs"
-                  compact
-                  icon="paperclip"
-                  id="Attach File"
-                  text={t('composer.attachFile')}
-                  on={() => void attach(false)}
-                />
-                <If when={(state()?.slash_commands.length ?? 0) > 0}>
-                  <Action
-                    size="xs"
-                    text="/"
-                    id="slash-commands-btn"
-                    active={slashOpen()}
-                    on={() => slashOpen.set(!slashOpen())}
-                  />
-                </If>
+                <View
+                  role="button"
+                  testID="Attach File"
+                  accessibilityLabel={t('composer.attachFile')}
+                  onPress={() => void attach(false)}
+                  hoverStyle={{ backgroundColor: colors().hover }}
+                  style={{
+                    width: 26,
+                    height: 26,
+                    borderRadius: 7,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <Icon name="paperclip" size={14} color={colors().secondary} />
+                </View>
+                <View
+                  role="button"
+                  testID="Attach Image"
+                  accessibilityLabel={t('composer.attachImage')}
+                  onPress={() => void attach(true)}
+                  hoverStyle={{ backgroundColor: colors().hover }}
+                  style={{
+                    width: 26,
+                    height: 26,
+                    borderRadius: 7,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <Icon name="image" size={14} color={colors().secondary} />
+                </View>
                 <Popover
                   open={mention()}
                   onOpenChange={(e) => mention.set(e.open)}
@@ -685,9 +699,11 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
                       accessibilityLabel={t('composer.mentionFile')}
                       hoverStyle={{ backgroundColor: colors().hover }}
                       style={{
-                        paddingHorizontal: 5,
-                        paddingVertical: 4,
-                        borderRadius: 6,
+                        width: 26,
+                        height: 26,
+                        borderRadius: 7,
+                        alignItems: 'center',
+                        justifyContent: 'center',
                         cursor: 'pointer',
                       }}
                     >
@@ -699,6 +715,35 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
                     <Browser studio={s} pane={p} mention close={() => mention.set(false)} />
                   </If>
                 </Popover>
+                <If when={(state()?.slash_commands.length ?? 0) > 0}>
+                  <View
+                    role="button"
+                    testID="slash-commands-btn"
+                    accessibilityLabel="/"
+                    onPress={() => slashOpen.set(!slashOpen())}
+                    hoverStyle={{ backgroundColor: colors().hover }}
+                    style={{
+                      width: 26,
+                      height: 26,
+                      borderRadius: 7,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      backgroundColor: slashOpen() ? colors().activeRow : 'transparent',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <Text
+                      style={{
+                        fontFamily: 'monospace',
+                        fontSize: 13,
+                        fontWeight: 600,
+                        color: slashOpen() ? colors().ink : colors().secondary,
+                      }}
+                    >
+                      /
+                    </Text>
+                  </View>
+                </If>
 
                 <If when={state() || p.driver()}>
                   <View
@@ -706,22 +751,21 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
                       width: 1,
                       height: 14,
                       backgroundColor: colors().line,
-                      marginHorizontal: 2,
+                      marginHorizontal: 3,
                     }}
                   />
-                  <Text
-                    style={{
-                      fontSize: 10,
-                      fontWeight: 600,
-                      color: isPi() ? '#E5A8FF' : colors().jade,
-                      backgroundColor: colors().soft,
-                      paddingHorizontal: 6,
-                      paddingVertical: 3,
-                      borderRadius: 5,
-                    }}
-                  >
-                    {isPi() ? 'Pi' : 'ACP'}
-                  </Text>
+                  <If when={isPi()}>
+                    <Text
+                      style={{
+                        fontSize: 10.5,
+                        fontWeight: 600,
+                        color: colors().muted,
+                        paddingHorizontal: 4,
+                      }}
+                    >
+                      Pi
+                    </Text>
+                  </If>
                   <If when={(state()?.available_models.length ?? 0) > 0}>
                     <ChoiceMenu
                       id="cli-model-picker"
@@ -744,7 +788,7 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
                       current={state()?.thinking_level || 'default'}
                       items={(state()?.available_thinking_levels ?? []).map((lvl) => ({
                         id: lvl,
-                        label: lvl,
+                        label: localizeThinkingValue(lvl),
                       }))}
                       onPick={(level) => s.setThinking(p, level)}
                     />
@@ -761,7 +805,7 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
                             current={cfg().current_value}
                             items={cfg().options.map((o) => ({
                               id: o.id,
-                              label: o.name || o.id,
+                              label: localizeModeValue(o.name || o.id),
                               detail: o.description,
                             }))}
                             onPick={(val) => s.setConfig(p, cfg().id, val)}
@@ -777,7 +821,7 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
                       current={state()?.current_mode || state()?.available_modes[0]?.id || 'default'}
                       items={(state()?.available_modes ?? []).map((m) => ({
                         id: m.id,
-                        label: m.name || m.id,
+                        label: localizeModeValue(m.name || m.id),
                         detail: m.description,
                       }))}
                       onPick={(modeId) => s.setMode(p, modeId)}
@@ -800,13 +844,26 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
                     )}
                   </Each>
                   <If when={canCompact()}>
-                    <Action
-                      size="xs"
-                      id="Compact"
-                      text={t('acp.compact')}
-                      disabled={p.running()}
-                      on={() => s.compact(p)}
-                    />
+                    <View
+                      role="button"
+                      testID="Compact"
+                      accessibilityLabel={t('acp.compact')}
+                      onPress={() => {
+                        if (!p.running()) s.compact(p);
+                      }}
+                      hoverStyle={p.running() ? undefined : { backgroundColor: colors().hover }}
+                      style={{
+                        width: 26,
+                        height: 26,
+                        borderRadius: 7,
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        opacity: p.running() ? 0.4 : 1,
+                        cursor: p.running() ? 'not-allowed' : 'pointer',
+                      }}
+                    >
+                      <Icon name="minimize" size={13.5} color={colors().secondary} />
+                    </View>
                   </If>
                 </If>
               </If>
@@ -869,14 +926,37 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
                   <If
                     when={p.running()}
                     else={
-                      <Action
-                        size="xs"
-                        icon="arrowUp"
-                        id="Prompt"
-                        text={t('acp.prompt')}
-                        primary
-                        on={() => submit('immediate')}
-                      />
+                      <View
+                        role="button"
+                        testID="Prompt"
+                        accessibilityLabel={t('acp.prompt')}
+                        onPress={() => submit('immediate')}
+                        hoverStyle={{ opacity: 0.9 }}
+                        style={{
+                          width: 28,
+                          height: 28,
+                          borderRadius: 14,
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          backgroundColor:
+                            p.input().trim() || p.attachments().length > 0
+                              ? colors().accent
+                              : colors().subtle,
+                          cursor: 'pointer',
+                          transitionProperty: 'colors, opacity',
+                          transitionDuration: 120,
+                        }}
+                      >
+                        <Icon
+                          name="arrowUp"
+                          size={14}
+                          color={
+                            p.input().trim() || p.attachments().length > 0
+                              ? '#FFFFFF'
+                              : colors().muted
+                          }
+                        />
+                      </View>
                     }
                   >
                     <If when={isPi()}>
@@ -895,28 +975,52 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
                         on={() => submit('follow_up')}
                       />
                     </If>
-                    <Action
-                      size="xs"
-                      id="Cancel"
-                      text={t('acp.cancel')}
-                      danger
-                      on={() => s.cancel(p)}
-                    />
+                    <View
+                      role="button"
+                      testID="Cancel"
+                      accessibilityLabel={t('acp.cancel')}
+                      onPress={() => s.cancel(p)}
+                      hoverStyle={{ opacity: 0.85 }}
+                      style={{
+                        width: 28,
+                        height: 28,
+                        borderRadius: 14,
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        backgroundColor: colors().dangerSoft,
+                        borderWidth: 1,
+                        borderColor: colors().danger,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <Icon name="stop" size={12} color={colors().danger} />
+                    </View>
                   </If>
                 }
               >
-                <Action
-                  size="xs"
-                  id="acp-resume-submit"
-                  icon="arrowUp"
-                  text={s.launching() ? t('acp.resuming') : t('studio.resume')}
-                  primary
-                  disabled={s.launching()}
-                  on={() => {
+                <View
+                  role="button"
+                  testID="acp-resume-submit"
+                  accessibilityLabel={s.launching() ? t('acp.resuming') : t('studio.resume')}
+                  onPress={() => {
+                    if (s.launching()) return;
                     if (p.input().trim()) submit('immediate');
                     else void s.resume(p).catch(s.fail);
                   }}
-                />
+                  hoverStyle={{ opacity: 0.9 }}
+                  style={{
+                    width: 28,
+                    height: 28,
+                    borderRadius: 14,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    backgroundColor: colors().accent,
+                    opacity: s.launching() ? 0.5 : 1,
+                    cursor: s.launching() ? 'not-allowed' : 'pointer',
+                  }}
+                >
+                  <Icon name="arrowUp" size={14} color="#FFFFFF" />
+                </View>
               </If>
             </View>
           </View>

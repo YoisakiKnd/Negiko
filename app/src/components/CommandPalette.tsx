@@ -451,175 +451,180 @@ export function CommandPalette(props: { w: Workspace; close: () => void }) {
   });
 
   return (
-    <Overlay onCancel={close}>
+    <Overlay
+      onCancel={close}
+      style={{
+        top: 0,
+        bottom: 0,
+        left: 0,
+        right: 0,
+        backgroundColor: '#00000072',
+        backdropFilter: 'blur(6px)',
+        alignItems: 'center',
+        justifyContent: 'flex-start',
+        paddingTop: 68,
+        paddingHorizontal: 20,
+      }}
+    >
       <View
         onPress={close}
+        style={{ position: 'absolute', top: 0, bottom: 0, left: 0, right: 0 }}
+      />
+      <View
+        testID="global-command-palette"
         style={{
-          flex: 1,
-          backgroundColor: 'rgba(0,0,0,0.42)',
-          alignItems: 'center',
-          justifyContent: 'flex-start',
-          paddingTop: 64,
-          paddingHorizontal: 16,
+          width: 560,
+          maxWidth: '100%',
+          maxHeight: '72%',
+          backgroundColor: colors().card,
+          borderWidth: 1,
+          borderColor: colors().lineStrong,
+          borderRadius: 12,
+          borderCurve: 'continuous',
+          boxShadow: colors().shadowLg,
+          overflow: 'hidden',
         }}
       >
         <View
-          testID="global-command-palette"
-          onPress={() => {}}
           style={{
-            width: '100%',
-            maxWidth: 560,
-            maxHeight: '72%',
-            backgroundColor: colors().card,
-            borderWidth: 1,
-            borderColor: colors().lineStrong,
-            borderRadius: 13,
-            borderCurve: 'continuous',
-            boxShadow: colors().shadowLg,
-            overflow: 'hidden',
+            ...row,
+            height: 44,
+            paddingHorizontal: 14,
+            gap: 10,
+            borderBottomWidth: 1,
+            borderColor: colors().line,
           }}
         >
+          <Icon name="search" size={15} color={colors().secondary} />
+          <Input
+            testID="command-palette-input"
+            autoFocus
+            placeholder={t('palette.placeholder')}
+            value={query()}
+            onChange={(e) => {
+              query.set(e.value);
+              activeIdx.set(0);
+            }}
+            onSubmit={() => execute(filtered()[activeIdx()] ?? filtered()[0])}
+            style={{
+              flex: 1,
+              height: 36,
+              fontSize: 13.5,
+              color: colors().ink,
+              placeholderColor: colors().muted,
+            }}
+          />
           <View
             style={{
-              ...row,
-              height: 44,
-              paddingHorizontal: 14,
-              gap: 10,
-              borderBottomWidth: 1,
+              backgroundColor: colors().subtle,
+              borderWidth: 1,
               borderColor: colors().line,
+              borderRadius: 5,
+              paddingHorizontal: 6,
+              paddingVertical: 2,
             }}
           >
-            <Icon name="search" size={15} color={colors().jade} />
-            <Input
-              testID="command-palette-input"
-              autoFocus
-              placeholder={t('palette.placeholder')}
-              value={query()}
-              onChange={(e) => {
-                query.set(e.value);
-                activeIdx.set(0);
-              }}
-              onSubmit={() => execute(filtered()[activeIdx()] ?? filtered()[0])}
-              style={{
-                flex: 1,
-                height: 36,
-                fontSize: 13.5,
-                color: colors().ink,
-                placeholderColor: colors().muted,
-              }}
-            />
-            <View
-              style={{
-                backgroundColor: colors().subtle,
-                borderWidth: 1,
-                borderColor: colors().lineStrong,
-                borderRadius: 5,
-                paddingHorizontal: 6,
-                paddingVertical: 2,
-              }}
-            >
-              <Text style={{ fontFamily: 'monospace', fontSize: 10.5, color: colors().muted }}>
-                ESC
-              </Text>
-            </View>
+            <Text style={{ fontFamily: 'monospace', fontSize: 10.5, color: colors().muted }}>
+              ESC
+            </Text>
           </View>
+        </View>
 
-          <Scroll style={{ maxHeight: 380 }} contentStyle={{ padding: 6, gap: 6 }}>
-            <If
-              when={filtered().length > 0}
-              else={
-                <View style={{ paddingVertical: 24, alignItems: 'center' }}>
-                  <Text style={{ fontSize: 12.5, color: colors().muted }}>{t('palette.empty')}</Text>
-                </View>
-              }
-            >
-              <Each of={grouped()} key={(g) => g.name}>
-                {(group) => (
-                  <View style={{ gap: 2 }}>
-                    <Text
-                      style={{
-                        fontSize: 11,
-                        fontWeight: 600,
-                        color: colors().muted,
-                        paddingHorizontal: 10,
-                        paddingTop: 4,
-                        paddingBottom: 2,
-                      }}
-                    >
-                      {group().name}
-                    </Text>
-                    <Each of={group().items} key={(entry) => entry.item.id}>
-                      {(entry) => {
-                        const selected = () => entry().index === activeIdx();
-                        return (
-                          <View
-                            testID={'cmd-' + entry().item.id}
-                            role="button"
-                            accessibilityLabel={entry().item.label}
-                            onPress={() => execute(entry().item)}
-                            hoverStyle={{
-                              backgroundColor: selected() ? colors().activeRow : colors().hover,
-                            }}
+        <Scroll style={{ maxHeight: 360 }} contentStyle={{ padding: 6, paddingBottom: 10, gap: 4 }}>
+          <If
+            when={filtered().length > 0}
+            else={
+              <View style={{ paddingVertical: 24, alignItems: 'center' }}>
+                <Text style={{ fontSize: 12.5, color: colors().muted }}>{t('palette.empty')}</Text>
+              </View>
+            }
+          >
+            <Each of={grouped()} key={(g) => g.name}>
+              {(group) => (
+                <View style={{ gap: 2 }}>
+                  <Text
+                    style={{
+                      fontSize: 10.5,
+                      fontWeight: 600,
+                      color: colors().muted,
+                      paddingHorizontal: 10,
+                      paddingTop: 5,
+                      paddingBottom: 2,
+                    }}
+                  >
+                    {group().name}
+                  </Text>
+                  <Each of={group().items} key={(entry) => entry.item.id}>
+                    {(entry) => {
+                      const selected = () => entry().index === activeIdx();
+                      return (
+                        <View
+                          testID={'cmd-' + entry().item.id}
+                          role="button"
+                          accessibilityLabel={entry().item.label}
+                          onPress={() => execute(entry().item)}
+                          hoverStyle={{
+                            backgroundColor: selected() ? colors().activeRow : colors().hover,
+                          }}
+                          style={{
+                            ...row,
+                            height: 32,
+                            paddingHorizontal: 10,
+                            borderRadius: 7,
+                            borderCurve: 'continuous',
+                            gap: 9,
+                            backgroundColor: selected() ? colors().activeRow : 'transparent',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          <Icon
+                            name={entry().item.icon}
+                            size={14}
+                            color={selected() ? colors().jade : colors().secondary}
+                          />
+                          <Text
                             style={{
-                              ...row,
-                              height: 34,
-                              paddingHorizontal: 10,
-                              borderRadius: 8,
-                              borderCurve: 'continuous',
-                              gap: 9,
-                              backgroundColor: selected() ? colors().activeRow : 'transparent',
-                              cursor: 'pointer',
+                              flex: 1,
+                              fontSize: 13,
+                              fontWeight: selected() ? 600 : 400,
+                              color: colors().ink,
+                              numberOfLines: 1,
                             }}
                           >
-                            <Icon
-                              name={entry().item.icon}
-                              size={14}
-                              color={selected() ? colors().jade : colors().secondary}
-                            />
-                            <Text
+                            {entry().item.label}
+                          </Text>
+                          <If when={entry().item.shortcut}>
+                            <View
+                              testID={'cmd-key-' + entry().item.id}
                               style={{
-                                flex: 1,
-                                fontSize: 13,
-                                fontWeight: selected() ? 600 : 400,
-                                color: colors().ink,
-                                numberOfLines: 1,
+                                backgroundColor: '#FFFFFF0A',
+                                borderWidth: 1,
+                                borderColor: colors().line,
+                                borderRadius: 5,
+                                paddingHorizontal: 6,
+                                paddingVertical: 1.5,
                               }}
                             >
-                              {entry().item.label}
-                            </Text>
-                            <If when={entry().item.shortcut}>
-                              <View
-                                testID={'cmd-key-' + entry().item.id}
+                              <Text
                                 style={{
-                                  backgroundColor: colors().subtle,
-                                  borderWidth: 1,
-                                  borderColor: colors().lineStrong,
-                                  borderRadius: 5,
-                                  paddingHorizontal: 6,
-                                  paddingVertical: 2,
+                                  fontFamily: 'monospace',
+                                  fontSize: 10.5,
+                                  color: colors().secondary,
                                 }}
                               >
-                                <Text
-                                  style={{
-                                    fontFamily: 'monospace',
-                                    fontSize: 11,
-                                    color: colors().secondary,
-                                  }}
-                                >
-                                  {entry().item.shortcut}
-                                </Text>
-                              </View>
-                            </If>
-                          </View>
-                        );
-                      }}
-                    </Each>
-                  </View>
-                )}
-              </Each>
-            </If>
-          </Scroll>
-        </View>
+                                {entry().item.shortcut}
+                              </Text>
+                            </View>
+                          </If>
+                        </View>
+                      );
+                    }}
+                  </Each>
+                </View>
+              )}
+            </Each>
+          </If>
+        </Scroll>
       </View>
     </Overlay>
   );

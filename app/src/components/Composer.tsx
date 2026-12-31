@@ -217,7 +217,14 @@ function Pop(props: { bot: Resident; kind: Glyph; id: string; title: string }) {
           testID={id}
           accessibilityLabel={title}
           hoverStyle={{ backgroundColor: colors().hover }}
-          style={{ paddingHorizontal: 5, paddingVertical: 4, borderRadius: 6, cursor: 'pointer' }}
+          style={{
+            width: 26,
+            height: 26,
+            borderRadius: 7,
+            alignItems: 'center',
+            justifyContent: 'center',
+            cursor: 'pointer',
+          }}
         >
           <Icon name={kind} size={14} color={colors().secondary} />
         </View>
@@ -290,22 +297,23 @@ export function Composer(props: { bot: Resident }) {
         await addFile(f.file, f.relativePath || f.name);
       }
     });
+  const hasInput = () => !!bot.prompt().trim() || bot.attachments().length > 0;
   return (
     <View
       focusWithinStyle={{ borderColor: colors().focusRing }}
       style={{
         backgroundColor: colors().card,
-        borderRadius: 14,
+        borderRadius: 15,
         borderCurve: 'continuous',
         borderWidth: 1,
         borderColor: colors().lineStrong,
         boxShadow: colors().shadowMd,
-        paddingHorizontal: 12,
+        paddingHorizontal: 14,
         paddingTop: 10,
         paddingBottom: 8,
         gap: 6,
         width: '100%',
-        maxWidth: 820,
+        maxWidth: 780,
         alignSelf: 'center',
         transitionProperty: 'colors',
         transitionDuration: 120,
@@ -349,7 +357,7 @@ export function Composer(props: { bot: Resident }) {
         onChange={(e) => bot.prompt.set(e.value)}
         style={{
           height: 52,
-          paddingHorizontal: 4,
+          paddingHorizontal: 2,
           paddingVertical: 4,
           fontSize: 14.5,
           color: colors().ink,
@@ -357,40 +365,76 @@ export function Composer(props: { bot: Resident }) {
           fontSmoothing: 'antialiased',
         }}
       />
-      <View style={{ ...wrap, gap: 3, alignItems: 'center' }}>
-        <Action
-          size="xs"
-          compact
-          icon="paperclip"
-          id="Attach File"
-          text={t('composer.attachFile')}
-          on={() => attach('file')}
-        />
-        <Action
-          size="xs"
-          compact
-          icon="image"
-          id="Attach Image"
-          text={t('composer.attachImage')}
-          on={() => attach('image')}
-        />
-        <Action
-          size="xs"
-          compact
-          icon="copy"
-          id="Paste Image"
-          text={t('composer.pasteImage')}
-          on={() => attach('paste')}
-        />
+      <View style={{ ...wrap, minHeight: 28, gap: 3, alignItems: 'center' }}>
+        <View
+          role="button"
+          testID="Attach File"
+          accessibilityLabel={t('composer.attachFile')}
+          onPress={() => void attach('file')}
+          hoverStyle={{ backgroundColor: colors().hover }}
+          style={{
+            width: 26,
+            height: 26,
+            borderRadius: 7,
+            alignItems: 'center',
+            justifyContent: 'center',
+            cursor: 'pointer',
+          }}
+        >
+          <Icon name="paperclip" size={14} color={colors().secondary} />
+        </View>
+        <View
+          role="button"
+          testID="Attach Image"
+          accessibilityLabel={t('composer.attachImage')}
+          onPress={() => void attach('image')}
+          hoverStyle={{ backgroundColor: colors().hover }}
+          style={{
+            width: 26,
+            height: 26,
+            borderRadius: 7,
+            alignItems: 'center',
+            justifyContent: 'center',
+            cursor: 'pointer',
+          }}
+        >
+          <Icon name="image" size={14} color={colors().secondary} />
+        </View>
+        <View
+          role="button"
+          testID="Paste Image"
+          accessibilityLabel={t('composer.pasteImage')}
+          onPress={() => void attach('paste')}
+          hoverStyle={{ backgroundColor: colors().hover }}
+          style={{
+            width: 26,
+            height: 26,
+            borderRadius: 7,
+            alignItems: 'center',
+            justifyContent: 'center',
+            cursor: 'pointer',
+          }}
+        >
+          <Icon name="copy" size={14} color={colors().secondary} />
+        </View>
         <If when={platform.os !== 'ios' && platform.os !== 'android'}>
-          <Action
-            size="xs"
-            compact
-            icon="folderOpen"
-            id="Attach Folder"
-            text={t('composer.attachFolder')}
-            on={() => attach('folder')}
-          />
+          <View
+            role="button"
+            testID="Attach Folder"
+            accessibilityLabel={t('composer.attachFolder')}
+            onPress={() => void attach('folder')}
+            hoverStyle={{ backgroundColor: colors().hover }}
+            style={{
+              width: 26,
+              height: 26,
+              borderRadius: 7,
+              alignItems: 'center',
+              justifyContent: 'center',
+              cursor: 'pointer',
+            }}
+          >
+            <Icon name="folderOpen" size={14} color={colors().secondary} />
+          </View>
         </If>
         <Pop bot={bot} kind="atSign" id="Mention file" title={t('composer.mentionFile')} />
         <If when={!bot.running()}>
@@ -400,18 +444,51 @@ export function Composer(props: { bot: Resident }) {
         <If
           when={bot.running()}
           else={
-            <Action
-              size="xs"
-              primary
-              icon="arrowUp"
-              id="Send"
-              text={t('composer.send')}
-              disabled={bot.loading()}
-              on={() => bot.send()}
-            />
+            <View
+              role="button"
+              testID="Send"
+              accessibilityLabel={t('composer.send')}
+              onPress={() => {
+                if (!bot.loading()) bot.send();
+              }}
+              hoverStyle={bot.loading() ? undefined : { opacity: 0.9 }}
+              style={{
+                width: 28,
+                height: 28,
+                borderRadius: 14,
+                alignItems: 'center',
+                justifyContent: 'center',
+                backgroundColor: hasInput() ? colors().accent : colors().subtle,
+                opacity: bot.loading() ? 0.45 : 1,
+                cursor: bot.loading() ? 'not-allowed' : 'pointer',
+                transitionProperty: 'colors, opacity',
+                transitionDuration: 120,
+              }}
+            >
+              <Icon name="arrowUp" size={14} color={hasInput() ? '#FFFFFF' : colors().muted} />
+            </View>
           }
         >
-          <Action size="xs" danger icon="stop" id="Stop" text={t('composer.stop')} on={() => bot.stop()} />
+          <View
+            role="button"
+            testID="Stop"
+            accessibilityLabel={t('composer.stop')}
+            onPress={() => bot.stop()}
+            hoverStyle={{ opacity: 0.85 }}
+            style={{
+              width: 28,
+              height: 28,
+              borderRadius: 14,
+              alignItems: 'center',
+              justifyContent: 'center',
+              backgroundColor: colors().dangerSoft,
+              borderWidth: 1,
+              borderColor: colors().danger,
+              cursor: 'pointer',
+            }}
+          >
+            <Icon name="stop" size={12} color={colors().danger} />
+          </View>
         </If>
       </View>
     </View>

@@ -272,7 +272,7 @@ function Tile(props: Panels & { pane: Pane; inSplit: boolean; zoomed?: boolean }
     }
   });
   const hideTileHeader = () =>
-    p.kind === 'pty' && !props.inSplit && !p.closed() && !p.historical() && !editing();
+    !props.inSplit && !p.closed() && !p.historical() && !editing();
   const showArchivedPlaceholder = () =>
     p.historical() &&
     (p.kind === 'pty' || (!p.turns().length && !p.externalSessionId() && !p.loadingTranscript()));
@@ -606,8 +606,13 @@ function SplitTreeView(props: Panels & { node: () => SplitNode; inSplit: () => b
   );
 }
 
-function StudioTabBar(props: { s: Studio; onNewTab: () => void }) {
-  const { s, onNewTab } = props;
+function StudioTabBar(props: {
+  s: Studio;
+  onNewTab: () => void;
+  onSubsession: (p: Pane) => void;
+  onSplitHarness: (p: Pane) => void;
+}) {
+  const { s, onNewTab, onSubsession, onSplitHarness } = props;
   const renamingId = signal<string | null>(null);
   const renameDraft = signal('');
   const startRename = (tab: StudioTab, fallback: string) => {
@@ -803,6 +808,43 @@ function StudioTabBar(props: { s: Studio; onNewTab: () => void }) {
                   >
                     <Action
                       size="xs"
+                      icon="columns"
+                      text={t('studio.splitRight')}
+                      on={() => {
+                        tabMenuOpen.set(false);
+                        s.splitWithTerminal('horizontal', p());
+                      }}
+                    />
+                    <Action
+                      size="xs"
+                      icon="rows"
+                      text={t('studio.splitDown')}
+                      on={() => {
+                        tabMenuOpen.set(false);
+                        s.splitWithTerminal('vertical', p());
+                      }}
+                    />
+                    <Action
+                      size="xs"
+                      icon="harness"
+                      text={t('studio.splitHarness')}
+                      on={() => {
+                        tabMenuOpen.set(false);
+                        onSplitHarness(p());
+                      }}
+                    />
+                    <Action
+                      size="xs"
+                      icon="plus"
+                      text={t('studio.subsession')}
+                      on={() => {
+                        tabMenuOpen.set(false);
+                        onSubsession(p());
+                      }}
+                    />
+                    <View style={{ height: 1, backgroundColor: colors().line, marginVertical: 2 }} />
+                    <Action
+                      size="xs"
                       text={t('studio.renameTab')}
                       on={() => {
                         tabMenuOpen.set(false);
@@ -989,7 +1031,12 @@ export function StudioView(props: { w: Workspace }) {
                         </Text>
                       }
                     >
-                      <StudioTabBar s={s} onNewTab={newStudioTab} />
+                      <StudioTabBar
+                        s={s}
+                        onNewTab={newStudioTab}
+                        onSubsession={child}
+                        onSplitHarness={(pane) => splitLaunch(pane, 'vertical')}
+                      />
                     </If>
                   </If>
                   <Action
@@ -1013,13 +1060,30 @@ export function StudioView(props: { w: Workspace }) {
                   <If when={compact() || s.tabs().length === 0}>
                     <View style={{ flex: 1 }} />
                   </If>
-                  <Action
-                    size="xs"
-                    variant="ghost"
-                    id="command-palette-btn"
-                    text="⌘P"
-                    on={() => props.w.commandPalette.set(true)}
-                  />
+                  <View
+                    role="button"
+                    testID="command-palette-btn"
+                    accessibilityLabel={t('palette.trigger')}
+                    onPress={() => props.w.commandPalette.set(true)}
+                    hoverStyle={{ backgroundColor: colors().hover, borderColor: colors().lineStrong }}
+                    style={{
+                      ...row,
+                      height: 26,
+                      paddingHorizontal: 8,
+                      gap: 5,
+                      borderRadius: 7,
+                      borderCurve: 'continuous',
+                      backgroundColor: colors().subtle,
+                      borderWidth: 1,
+                      borderColor: colors().line,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <Icon name="search" size={12} color={colors().muted} />
+                    <Text style={{ fontFamily: 'monospace', fontSize: 11, color: colors().secondary }}>
+                      ⌘P
+                    </Text>
+                  </View>
                   <Action
                     size="xs"
                     text={t('studio.inspector')}
@@ -1186,55 +1250,60 @@ export function StudioView(props: { w: Workspace }) {
       </If>
       <If when={s.closeGuard()}>
         {(guard) => (
-          <Overlay onCancel={() => s.closeGuard.set(null)}>
+          <Overlay
+            onCancel={() => s.closeGuard.set(null)}
+            style={{
+              top: 0,
+              bottom: 0,
+              left: 0,
+              right: 0,
+              backgroundColor: '#00000075',
+              backdropFilter: 'blur(6px)',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: 20,
+            }}
+          >
             <View
               onPress={() => s.closeGuard.set(null)}
+              style={{ position: 'absolute', top: 0, bottom: 0, left: 0, right: 0 }}
+            />
+            <View
+              testID="close-guard-dialog"
               style={{
-                flex: 1,
-                backgroundColor: 'rgba(0,0,0,0.45)',
-                alignItems: 'center',
-                justifyContent: 'center',
-                padding: 20,
+                width: '100%',
+                maxWidth: 420,
+                backgroundColor: colors().card,
+                borderWidth: 1.5,
+                borderColor: colors().amber,
+                borderRadius: 13,
+                borderCurve: 'continuous',
+                boxShadow: colors().shadowLg,
+                padding: 18,
+                gap: 12,
               }}
             >
-              <View
-                testID="close-guard-dialog"
-                onPress={() => {}}
-                style={{
-                  width: '100%',
-                  maxWidth: 420,
-                  backgroundColor: colors().card,
-                  borderWidth: 1.5,
-                  borderColor: colors().amber,
-                  borderRadius: 13,
-                  borderCurve: 'continuous',
-                  boxShadow: colors().shadowLg,
-                  padding: 18,
-                  gap: 12,
-                }}
-              >
-                <Text style={{ fontSize: 15, fontWeight: 700, color: colors().amber }}>
-                  {t('closeGuard.title')}
-                </Text>
-                <Text style={{ fontSize: 13, color: colors().ink, lineHeight: 19 }}>
-                  {t('closeGuard.body', { program: guard().program })}
-                </Text>
-                <View style={{ ...row, justifyContent: 'flex-end', gap: 8 }}>
-                  <Action
-                    size="sm"
-                    variant="subtle"
-                    id="cancel-close-pane"
-                    text={t('closeGuard.cancel')}
-                    on={() => s.closeGuard.set(null)}
-                  />
-                  <Action
-                    size="sm"
-                    danger
-                    id="confirm-force-close"
-                    text={t('closeGuard.force')}
-                    on={() => s.forceCloseGuarded()}
-                  />
-                </View>
+              <Text style={{ fontSize: 15, fontWeight: 700, color: colors().amber }}>
+                {t('closeGuard.title')}
+              </Text>
+              <Text style={{ fontSize: 13, color: colors().ink, lineHeight: 19 }}>
+                {t('closeGuard.body', { program: guard().program })}
+              </Text>
+              <View style={{ ...row, justifyContent: 'flex-end', gap: 8 }}>
+                <Action
+                  size="sm"
+                  variant="subtle"
+                  id="cancel-close-pane"
+                  text={t('closeGuard.cancel')}
+                  on={() => s.closeGuard.set(null)}
+                />
+                <Action
+                  size="sm"
+                  danger
+                  id="confirm-force-close"
+                  text={t('closeGuard.force')}
+                  on={() => s.forceCloseGuarded()}
+                />
               </View>
             </View>
           </Overlay>

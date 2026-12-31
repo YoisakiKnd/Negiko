@@ -721,6 +721,41 @@ const dial: Dial = async (url) => {
               acp({ kind: 'text_delta', text: 'Agent in ' + actorCwd + ' · ' + prompts.size });
               return acp({ kind: 'turn_completed', stop_reason: 'end_turn' });
             }
+            if (prompt === 'tool-trace-demo') {
+              acp({
+                kind: 'tool_call_started',
+                call_id: 'read-1',
+                name: 'read',
+                title: 'File README.md',
+              });
+              acp({
+                kind: 'tool_call_status',
+                call_id: 'read-1',
+                status: 'completed',
+                output_preview: 'SECRET_RAW_FILE_BODY_SHOULD_NOT_EXPAND',
+                locations: [{ path: 'README.md', line: 1 }],
+              });
+              acp({
+                kind: 'tool_call_started',
+                call_id: 'cmd-1',
+                name: 'execute',
+                title: 'Run cargo test',
+              });
+              acp({
+                kind: 'tool_call_args_delta',
+                call_id: 'cmd-1',
+                args_chunk: '{"command":"cargo test --workspace"}',
+              });
+              acp({
+                kind: 'tool_call_status',
+                call_id: 'cmd-1',
+                status: 'completed',
+                output_preview: 'test result: ok. 42 passed',
+                locations: [],
+              });
+              acp({ kind: 'text_delta', text: '全部检查已完成。' });
+              return acp({ kind: 'turn_completed', stop_reason: 'end_turn' });
+            }
             if (prompt === 'Rich review') {
               const [, image, file, mention] = p.blocks;
               if (

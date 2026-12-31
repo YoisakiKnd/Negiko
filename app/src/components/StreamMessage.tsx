@@ -1,12 +1,135 @@
-import { signal, Text, View, effect, Clipboard, Image } from 'nsh';
+import { signal, Scroll, Text, View, effect, Clipboard, Image } from 'nsh';
 import { source } from './Composer';
 import { colors } from '../theme';
-import { t } from '../i18n';
+import { appLocale, t } from '../i18n';
 import type { Tool } from '../workspace';
 import { DiffView, TextView } from 'nsh/base';
 import type { Message } from '../types';
 import type { Detail, Draft } from '../workspace';
+import { Icon, type Glyph } from './icons';
 import { Action, row, wrap, label } from './kit';
+
+const COMMAND_TOOL_KINDS = new Set([
+  'execute',
+  'bash',
+  'sh',
+  'zsh',
+  'terminal',
+  'run_command',
+  'shell',
+  'cmd',
+  'exec',
+  'local.exec',
+]);
+
+export function isTerminalCommandTool(tool: Tool): boolean {
+  const kind = (tool.kind || '').trim().toLowerCase();
+  if (kind && COMMAND_TOOL_KINDS.has(kind)) return true;
+  const name = tool.name.trim();
+  const lower = name.toLowerCase();
+  if (COMMAND_TOOL_KINDS.has(lower)) return true;
+  return (
+    name.startsWith('`') ||
+    name.startsWith('$ ') ||
+    lower.startsWith('run ') ||
+    lower.startsWith('execute ') ||
+    lower.startsWith('command ')
+  );
+}
+
+export function extractCommandText(tool: Tool): string {
+  if (tool.args) {
+    try {
+      const parsed = JSON.parse(tool.args) as Record<string, unknown>;
+      const cmd = parsed.command ?? parsed.cmd ?? parsed.script;
+      if (typeof cmd === 'string' && cmd.trim()) return cmd.trim();
+    } catch {
+      /* Ignore partial or non-JSON args */
+    }
+  }
+  return tool.name.replace(/^`|`$/g, '').trim();
+}
+
+function tToolStatus(status: string): string {
+  const s = status.trim().toLowerCase();
+  if (s === 'running' || s === 'pending' || s === 'calling' || s === 'in_progress') {
+    return t('msg.toolRunning');
+  }
+  if (s === 'failed' || s === 'error' || s === 'denied') {
+    return t('msg.toolFailed');
+  }
+  if (s === 'completed' || s === 'done' || s === 'ok' || s === 'called') {
+    return t('msg.toolDone');
+  }
+  return status;
+}
+
+function isStatusRunning(status: string): boolean {
+  const s = status.trim().toLowerCase();
+  return s === 'running' || s === 'pending' || s === 'calling' || s === 'in_progress';
+}
+
+function isStatusFailed(status: string): boolean {
+  const s = status.trim().toLowerCase();
+  return s === 'failed' || s === 'error' || s === 'denied';
+}
+
+function traceIconFor(tool: Tool): Glyph {
+  const k = (tool.kind || tool.name).toLowerCase();
+  if (k.includes('search') || k.includes('grep') || k.includes('find')) return 'search';
+  if (k.includes('fetch') || k.includes('web') || k.includes('url')) return 'globe';
+  if (k.includes('write') || k.includes('edit') || k.includes('patch')) return 'edit';
+  if (k.includes('list') || k.includes('dir') || k.includes('tree')) return 'folder';
+  if (k.includes('read') || k.includes('file') || tool.path) return 'fileText';
+  return 'sparkles';
+}
+
+function parseArgField(tool: Tool, keys: string[]): string {
+  if (!tool.args) return '';
+  try {
+    const parsed = JSON.parse(tool.args) as Record<string, unknown>;
+    for (const k of keys) {
+      if (typeof parsed[k] === 'string' && parsed[k]!.toString().trim()) {
+        return String(parsed[k]).trim();
+      }
+    }
+  } catch {
+    /* Ignore non-JSON args */
+  }
+  return '';
+}
+
+function formatTraceLabel(tool: Tool): string {
+  if (appLocale() === 'en') {
+    return tool.name + ' · ' + tool.status;
+  }
+  const kind = (tool.kind || '').toLowerCase();
+  const rawName = tool.name.trim();
+  const argTarget =
+    tool.path || parseArgField(tool, ['path', 'file_path', 'file', 'query', 'pattern', 'url']);
+
+  if (kind === 'read' || kind === 'read_file' || /^file\s+/i.test(rawName)) {
+    const target = argTarget || rawName.replace(/^(file|read)\s+/i, '').trim() || rawName;
+    return t('msg.toolRead', { target });
+  }
+  if (kind === 'list' || kind === 'list_files' || kind === 'list_dir') {
+    const target = argTarget || rawName.replace(/^list\s+/i, '').trim() || '.';
+    return t('msg.toolList', { target });
+  }
+  if (kind.includes('search') || kind.includes('grep')) {
+    const target = argTarget || rawName.replace(/^(search|grep)\s+/i, '').trim() || rawName;
+    return t('msg.toolSearch', { target });
+  }
+  if (kind === 'edit' || kind === 'write' || kind === 'write_file') {
+    const target = argTarget || rawName.replace(/^(edit|write)\s+/i, '').trim() || rawName;
+    return t('msg.toolEdit', { target });
+  }
+  if (kind.includes('fetch') || kind.includes('web')) {
+    const target = argTarget || rawName;
+    return t('msg.toolFetch', { target });
+  }
+  return argTarget ? `${rawName} · ${argTarget}` : rawName;
+}
 
 export function Patch(p: { patch: string; path?: string }) {
   return (
@@ -23,50 +146,145 @@ export function Patch(p: { patch: string; path?: string }) {
   );
 }
 
-function ToolCard(p: { tool: Tool }) {
+function CommandToolCard(p: { tool: Tool }) {
   const open = signal(false);
+  const cmdText = () => extractCommandText(p.tool);
+  const statusColor = () =>
+    isStatusFailed(p.tool.status)
+      ? colors().danger
+      : isStatusRunning(p.tool.status)
+        ? colors().amber
+        : colors().muted;
+
   return (
     <View
+      testID="tool-command-card"
       style={{
-        backgroundColor: colors().subtle,
+        backgroundColor: '#121319',
         borderWidth: 1,
         borderColor: colors().line,
-        borderRadius: 8,
+        borderRadius: 9,
         borderCurve: 'continuous',
-        paddingHorizontal: 8,
-        paddingVertical: 5,
-        gap: 6,
+        overflow: 'hidden',
       }}
     >
-      <View style={{ ...row, gap: 6, minHeight: 20 }}>
-        <Action
-          size="xs"
-          icon={open() ? 'chevronDown' : 'chevronRight'}
-          text={p.tool.name + ' · ' + p.tool.status}
-          on={() => open.set(!open())}
-        />
-        <Text style={{ fontSize: 11.5, color: colors().muted, numberOfLines: 1, flexShrink: 1 }}>
-          {p.tool.path}
-        </Text>
-      </View>
-      <If when={open() && p.tool.preview}>
-        <View
-          selectable
+      <View
+        role="button"
+        testID="tool-command-header"
+        accessibilityLabel={cmdText()}
+        onPress={() => open.set(!open())}
+        hoverStyle={{ backgroundColor: '#FFFFFF08' }}
+        style={{
+          ...row,
+          height: 30,
+          paddingHorizontal: 10,
+          gap: 7,
+          cursor: 'pointer',
+        }}
+      >
+        <Icon name="terminal" size={12.5} color={colors().jade} />
+        <Text
           style={{
-            padding: 8,
-            borderRadius: 6,
-            backgroundColor: colors().canvas,
-            borderWidth: 1,
-            borderColor: colors().line,
+            fontFamily: 'monospace',
+            fontSize: 12,
+            color: colors().ink,
+            flex: 1,
+            numberOfLines: 1,
           }}
         >
-          <Text style={{ fontFamily: 'monospace', fontSize: 11.5, color: colors().secondary }}>
-            {p.tool.preview}
-          </Text>
-        </View>
+          {cmdText().startsWith('$') ? cmdText() : '$ ' + cmdText()}
+        </Text>
+        <Text style={{ fontSize: 11, color: statusColor(), fontWeight: 500 }}>
+          {tToolStatus(p.tool.status)}
+        </Text>
+        <Icon name={open() ? 'chevronDown' : 'chevronRight'} size={12} color={colors().muted} />
+      </View>
+      <If when={open()}>
+        <Scroll
+          style={{
+            maxHeight: 220,
+            backgroundColor: '#0D0E13',
+            borderTopWidth: 1,
+            borderColor: colors().line,
+          }}
+          contentStyle={{ padding: 10 }}
+        >
+          <View selectable>
+            <Text
+              testID="tool-command-output"
+              style={{
+                fontFamily: 'monospace',
+                fontSize: 11.5,
+                lineHeight: 17,
+                color: colors().secondary,
+              }}
+            >
+              {p.tool.preview || cmdText()}
+            </Text>
+          </View>
+        </Scroll>
       </If>
       <If when={p.tool.diff}>{(diff) => <Patch patch={diff()} path={p.tool.path} />}</If>
     </View>
+  );
+}
+
+function QuietToolTrace(p: { tool: Tool }) {
+  const running = () => isStatusRunning(p.tool.status);
+  const failed = () => isStatusFailed(p.tool.status);
+  return (
+    <View style={{ gap: 6, minWidth: 0 }}>
+      <View
+        testID="tool-trace-row"
+        style={{
+          ...row,
+          minHeight: 22,
+          paddingVertical: 1,
+          paddingHorizontal: 2,
+          gap: 6,
+          minWidth: 0,
+        }}
+      >
+        <Icon
+          name={traceIconFor(p.tool)}
+          size={12.5}
+          color={failed() ? colors().danger : running() ? colors().amber : colors().muted}
+        />
+        <Text
+          style={{
+            fontSize: 12.5,
+            color: failed() ? colors().danger : colors().secondary,
+            numberOfLines: 1,
+            flexShrink: 1,
+            fontSmoothing: 'antialiased',
+          }}
+        >
+          {formatTraceLabel(p.tool)}
+        </Text>
+        <If when={appLocale() !== 'en' && (running() || failed())}>
+          <Text
+            style={{
+              fontSize: 11,
+              color: failed() ? colors().danger : colors().amber,
+            }}
+          >
+            {tToolStatus(p.tool.status)}
+          </Text>
+        </If>
+      </View>
+      <If when={p.tool.diff}>{(diff) => <Patch patch={diff()} path={p.tool.path} />}</If>
+    </View>
+  );
+}
+
+function ToolRow(p: { tool: Tool }) {
+  return (
+    <If
+      when={isTerminalCommandTool(p.tool)}
+      else={<QuietToolTrace tool={p.tool} />}
+    >
+      <CommandToolCard tool={p.tool} />
+    </If>
   );
 }
 
@@ -108,7 +326,9 @@ export function StreamMessage(p: {
     return live.length
       ? live
       : blocks().flatMap((b) =>
-          b.type === 'tool_use' ? [{ name: b.name, status: 'called', preview: b.input_json }] : [],
+          b.type === 'tool_use'
+            ? [{ kind: b.name, name: b.name, status: 'called', args: b.input_json }]
+            : [],
         );
   };
   const expanded = signal<boolean | null>(null),
@@ -127,12 +347,13 @@ export function StreamMessage(p: {
     <View
       style={{
         gap: 8,
+        minWidth: 0,
         alignSelf: user() ? 'flex-end' : 'stretch',
         maxWidth: user() ? '84%' : '100%',
         backgroundColor: user() ? colors().userBubble : 'transparent',
         borderWidth: user() ? 1 : 0,
         borderColor: user() ? colors().line : 'transparent',
-        paddingHorizontal: user() ? 14 : 2,
+        paddingHorizontal: user() ? 14 : 0,
         paddingVertical: user() ? 10 : 2,
         borderRadius: 14,
         borderBottomRightRadius: user() ? 4 : 14,
@@ -142,7 +363,7 @@ export function StreamMessage(p: {
       <If
         when={user()}
         else={
-          <View style={{ gap: 10 }}>
+          <View style={{ gap: 8, minWidth: 0 }}>
             <View style={{ ...row, gap: 6 }}>
               <View
                 style={{
@@ -164,30 +385,43 @@ export function StreamMessage(p: {
               </Text>
             </View>
             <If when={reason()}>
-              <View
-                style={{
-                  gap: 6,
-                  borderLeftWidth: 2,
-                  borderColor: colors().lineStrong,
-                  paddingLeft: 10,
-                }}
-              >
-                <View style={{ ...row, gap: 6 }}>
-                  <Action
-                    size="xs"
-                    id="reasoning"
-                    text={(open() ? '▾ ' : '▸ ') + (thinking() ? t('msg.thinking') : t('msg.reasoning'))}
-                    on={() => expanded.set(!open())}
-                  />
-                  <Text style={{ fontSize: 11, color: colors().muted, fontVariant: ['tabular-nums'] }}>
-                    {elapsed() === null ? '' : t('msg.seconds', { sec: (elapsed()! / 1000).toFixed(1) })}
+              <View style={{ gap: 5, minWidth: 0 }}>
+                <View
+                  role="button"
+                  testID="reasoning"
+                  accessibilityLabel={thinking() ? t('msg.thinking') : t('msg.reasoning')}
+                  onPress={() => expanded.set(!open())}
+                  hoverStyle={{ opacity: 0.85 }}
+                  style={{ ...row, gap: 6, paddingVertical: 2, cursor: 'pointer' }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 12.5,
+                      fontWeight: 500,
+                      color: colors().muted,
+                      fontSmoothing: 'antialiased',
+                    }}
+                  >
+                    {(open() ? '▾ ' : '▸ ') +
+                      (thinking() ? t('msg.thinking') : t('msg.reasoning')) +
+                      (elapsed() === null
+                        ? ''
+                        : ' · ' + t('msg.seconds', { sec: (elapsed()! / 1000).toFixed(1) }))}
                   </Text>
                 </View>
                 <If when={open()}>
-                  <View selectable>
+                  <View
+                    selectable
+                    style={{
+                      borderLeftWidth: 2,
+                      borderColor: colors().lineStrong,
+                      paddingLeft: 10,
+                      minWidth: 0,
+                    }}
+                  >
                     <Text
                       style={{
-                        fontSize: 13.5,
+                        fontSize: 13,
                         color: colors().secondary,
                         lineHeight: 20,
                         fontSmoothing: 'antialiased',
@@ -199,9 +433,13 @@ export function StreamMessage(p: {
                 </If>
               </View>
             </If>
-            <Each of={tools()} key="index">
-              {(tool) => <ToolCard tool={tool()} />}
-            </Each>
+            <If when={tools().length > 0}>
+              <View style={{ gap: 4, minWidth: 0 }}>
+                <Each of={tools()} key="index">
+                  {(tool) => <ToolRow tool={tool()} />}
+                </Each>
+              </View>
+            </If>
             <If
               when={answer()}
               else={
@@ -210,11 +448,13 @@ export function StreamMessage(p: {
                 </If>
               }
             >
-              <TextView
-                selectable
-                markdown={answer()}
-                codeBlockActions={[{ id: 'copy', label: t('msg.copyCode') }]}
-              />
+              <View style={{ minWidth: 0 }}>
+                <TextView
+                  selectable
+                  markdown={answer()}
+                  codeBlockActions={[{ id: 'copy', label: t('msg.copyCode') }]}
+                />
+              </View>
             </If>
           </View>
         }
@@ -235,7 +475,7 @@ export function StreamMessage(p: {
             </If>
           )}
         </Each>
-        <View selectable>
+        <View selectable style={{ minWidth: 0 }}>
           <Text
             style={{
               color: colors().ink,
