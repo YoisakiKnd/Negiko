@@ -105,6 +105,79 @@ export function CommandPalette(props: { w: Workspace; close: () => void }) {
               },
             },
             {
+              id: 'rename-pane',
+              group: gStudio,
+              label: t('palette.cmd.renamePane'),
+              keywords: 'rename session tab title 重命名 会话 标题',
+              icon: 'studio' as Glyph,
+              run: () => {
+                w.view.set('Studio');
+                w.dispatchCommand('rename-pane');
+              },
+            },
+            {
+              id: 'subsession',
+              group: gStudio,
+              label: t('studio.subsession'),
+              keywords: 'subsession child pane 子会话 派生',
+              icon: 'plus' as Glyph,
+              run: () => {
+                w.view.set('Studio');
+                w.dispatchCommand('subsession');
+              },
+            },
+            ...(focused.kind === 'pty'
+              ? [
+                  {
+                    id: 'terminal-search',
+                    group: gStudio,
+                    label: t('palette.cmd.termSearch'),
+                    keywords: 'search find terminal output 查找 搜索 终端',
+                    icon: 'search' as Glyph,
+                    shortcut: '⌘F',
+                    run: () => {
+                      w.view.set('Studio');
+                      w.dispatchCommand('term-search');
+                    },
+                  },
+                  {
+                    id: 'terminal-copy',
+                    group: gStudio,
+                    label: t('palette.cmd.termCopy'),
+                    keywords: 'copy selection terminal 复制 选中 终端',
+                    icon: 'copy' as Glyph,
+                    shortcut: '⌘C',
+                    run: () => {
+                      w.view.set('Studio');
+                      w.dispatchCommand('term-copy');
+                    },
+                  },
+                  {
+                    id: 'terminal-clear',
+                    group: gStudio,
+                    label: t('palette.cmd.termClear'),
+                    keywords: 'clear terminal buffer screen 清屏 清空 终端',
+                    icon: 'trash' as Glyph,
+                    shortcut: '⌘K',
+                    run: () => {
+                      w.view.set('Studio');
+                      w.dispatchCommand('term-clear');
+                    },
+                  },
+                  {
+                    id: 'terminal-transcript',
+                    group: gStudio,
+                    label: t('palette.cmd.termTranscript'),
+                    keywords: 'transcript visible text font license 文本快照 字体许可 终端',
+                    icon: 'fileText' as Glyph,
+                    run: () => {
+                      w.view.set('Studio');
+                      w.dispatchCommand('term-transcript');
+                    },
+                  },
+                ]
+              : []),
+            {
               id: 'close-pane',
               group: gStudio,
               label: t('palette.cmd.closePane'),

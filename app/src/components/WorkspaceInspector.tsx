@@ -10,8 +10,6 @@ import { Patch } from './StreamMessage';
 import type { InspectorTab } from '../workspace';
 import type { FileEntry, MonitorData, WorktreeInfo } from '../types';
 
-const editors = { cursor: 'Cursor', vscode: 'VS Code', zed: 'Zed', finder: 'Finder' };
-
 function formatBytes(bytes: number): string {
   const gib = 1024 * 1024 * 1024;
   const mib = 1024 * 1024;
@@ -628,11 +626,24 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
 
       <View style={{ flex: 1, minHeight: 0, padding: 10, gap: 8 }}>
         <View style={{ gap: 6, paddingBottom: 8, borderBottomWidth: 1, borderColor: colors().line }}>
-          <Text style={{ fontSize: 11, color: colors().muted, numberOfLines: 1 }}>
-            {(isSsh() ? 'ssh://' + s.sshHostLabel(p.node, p.sshHostId) : s.machine(p.node)) +
-              ' · ' +
-              p.cwd}
-          </Text>
+          <View style={{ ...row, gap: 4 }}>
+            <Text style={{ fontSize: 11, color: colors().muted, numberOfLines: 1, flex: 1 }}>
+              {(isSsh() ? 'ssh://' + s.sshHostLabel(p.node, p.sshHostId) : s.machine(p.node)) +
+                ' · ' +
+                p.cwd}
+            </Text>
+            <If when={!isSsh()}>
+              <Action
+                size="xs"
+                variant="ghost"
+                compact
+                icon="folder"
+                id="reveal-in-finder"
+                text={t('inspector.revealInFinder')}
+                on={() => s.openApp(p, 'finder')}
+              />
+            </If>
+          </View>
           <View style={{ ...wrap, gap: 4 }}>
             <Action
               size="xs"
@@ -647,21 +658,6 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
               }}
             />
           </View>
-          <If when={!isSsh()}>
-            <View style={{ ...wrap, gap: 4 }}>
-              <Each of={Object.entries(editors)}>
-                {(item) => (
-                  <Action
-                    size="xs"
-                    variant="subtle"
-                    icon="externalLink"
-                    text={item()[1]}
-                    on={() => s.openApp(p, item()[0])}
-                  />
-                )}
-              </Each>
-            </View>
-          </If>
         </View>
 
         <Segments

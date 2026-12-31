@@ -5,6 +5,7 @@ import {
   Scroll,
   Text,
   View,
+  effect,
   signal,
   cleanup,
   keymap,
@@ -12,10 +13,12 @@ import {
   type InputRef,
   type GestureResponderEvent,
 } from 'nsh';
-import { Input } from 'nsh/base';
+import { ContextMenu, Input } from 'nsh/base';
 import { GpuTerminal } from 'negiko-native';
 import type { Pane, Point, Studio } from '../studio';
-import { Action, Sheet, label, row } from './kit';
+import { Action, Sheet, card, label, row } from './kit';
+
+const TERMINAL_BG = '#171B22';
 
 const keys: Record<string, string> = {
   enter: '\r',
@@ -104,6 +107,7 @@ export function TerminalPane(props: { studio: Studio; pane: Pane }) {
     searchOpen = signal(false),
     searchQuery = signal(''),
     pendingPaste = signal<string | null>(null),
+    menuOpen = signal(false),
     dragOver = signal(false),
     edit = signal('');
   let input: InputRef | undefined,
@@ -147,6 +151,11 @@ export function TerminalPane(props: { studio: Studio; pane: Pane }) {
     grid.searchStep(forward);
     p.paint();
   }
+  function clearTerminal() {
+    grid.clear();
+    p.selection.set(null);
+    p.paint();
+  }
   function sendPasteBytes(text: string) {
     const bytes = grid.formatPaste(text);
     s.typeBytes(p, new Uint8Array(bytes));
@@ -183,6 +192,14 @@ export function TerminalPane(props: { studio: Studio; pane: Pane }) {
     bindings['mod+-'] = () => zoom(-1);
     bindings['mod+0'] = () => zoom(0);
     bindings['mod+f'] = () => openSearch();
+    bindings['mod+k'] = () => clearTerminal();
+    bindings['mod+c'] = () => {
+      if (p.selection()) void copy().catch(s.fail);
+    };
+    bindings['mod+v'] = () =>
+      void Clipboard.readText()
+        .then((text) => handlePaste(text))
+        .catch(s.fail);
     unbind = keymap.bind(bindings, { when: 'always', repeat: true, forFocus: true });
   }
   let reset: number | undefined;
@@ -264,407 +281,448 @@ export function TerminalPane(props: { studio: Studio; pane: Pane }) {
     return ((st.current_index ?? 0) + 1) + '/' + st.total;
   };
 
+  let lastHandledNonce = s.w.commandAction()?.nonce ?? 0;
+  effect(() => {
+    const cmd = s.w.commandAction();
+    if (!cmd || cmd.nonce === lastHandledNonce || s.w.view() !== 'Studio' || s.focused() !== p) {
+      return;
+    }
+    if (cmd.kind === 'term-clear') {
+      lastHandledNonce = cmd.nonce;
+      clearTerminal();
+    } else if (cmd.kind === 'term-transcript') {
+      lastHandledNonce = cmd.nonce;
+      transcript.set(true);
+    } else if (cmd.kind === 'term-search') {
+      lastHandledNonce = cmd.nonce;
+      if (searchOpen()) closeSearch();
+      else openSearch();
+    } else if (cmd.kind === 'term-copy') {
+      lastHandledNonce = cmd.nonce;
+      void copy().catch(s.fail);
+    } else if (cmd.kind === 'term-zoom-in') {
+      lastHandledNonce = cmd.nonce;
+      zoom(1);
+    } else if (cmd.kind === 'term-zoom-out') {
+      lastHandledNonce = cmd.nonce;
+      zoom(-1);
+    } else if (cmd.kind === 'term-zoom-reset') {
+      lastHandledNonce = cmd.nonce;
+      zoom(0);
+    }
+  });
+
+  const runMenu = (fn: () => void) => {
+    menuOpen.set(false);
+    fn();
+  };
+
   return (
-    <View style={{ flex: 1, minHeight: 0, gap: 0 }}>
-      <Scroll
-        horizontal
-        style={{
-          flexShrink: 0,
-          height: 30,
-          backgroundColor: colors().sidebar,
-          borderBottomWidth: 1,
-          borderColor: colors().line,
+    <View style={{ flex: 1, minHeight: 0, backgroundColor: TERMINAL_BG }}>
+      <ContextMenu
+        open={menuOpen()}
+        onOpenChange={(e) => menuOpen.set(e.open)}
+        popupStyle={{
+          ...card,
+          padding: 5,
+          gap: 2,
+          width: 212,
+          borderColor: colors().lineStrong,
+          boxShadow: colors().shadowMd,
         }}
-        contentStyle={{
-          ...row,
-          minWidth: '100%',
-          height: 30,
-          paddingHorizontal: 6,
-          gap: 1,
-        }}
-      >
-        <Text
-          testID="terminal-size"
-          style={{
-            fontFamily: 'monospace',
-            fontSize: 11,
-            fontVariant: ['tabular-nums'],
-            color: colors().muted,
-            maxWidth: 108,
-            maxHeight: 16,
-            overflow: 'hidden',
-            marginRight: 2,
-          }}
-        >
-          {p.meta().size[1] + ' × ' + p.meta().size[0] + ' ' + p.meta().title}
-        </Text>
-        <If when={p.meta().last_exit_code != null}>
-          <Text
-            testID="terminal-exit-status"
-            style={{
-              fontSize: 11,
-              fontWeight: 700,
-              color: p.meta().last_exit_code === 0 ? colors().jade : colors().danger,
-              marginRight: 2,
-            }}
-          >
-            {p.meta().last_exit_code === 0 ? '✓' : '! ' + p.meta().last_exit_code}
-          </Text>
-        </If>
-        <Action
-          size="xs"
-          id="+ Tab"
-          text={t('term.newTab')}
-          disabled={s.launching()}
-          on={() => s.duplicate(p)}
-        />
-        <View style={{ flex: 1 }} />
-        <Action
-          size="xs"
-          compact
-          icon="search"
-          id="terminal-search-btn"
-          text={t('term.search')}
-          active={searchOpen()}
-          on={() => (searchOpen() ? closeSearch() : openSearch())}
-        />
-        <Action size="xs" text="A-" on={() => zoom(-1)} />
-        <Action size="xs" text={Math.round(100 * p.meta().zoom) + '%'} on={() => zoom(0)} />
-        <Action size="xs" text="A+" on={() => zoom(1)} />
-        <Action
-          size="xs"
-          id="Copy selection"
-          text={t('term.copySelection')}
-          on={() => void copy().catch(s.fail)}
-          disabled={!p.selection()}
-        />
-        <Action
-          size="xs"
-          id="Paste"
-          text={t('term.paste')}
-          on={() =>
-            void Clipboard.readText()
-              .then((text) => handlePaste(text))
-              .catch(s.fail)
-          }
-        />
-        <Action
-          size="xs"
-          id="Clear"
-          text={t('term.clear')}
-          on={() => {
-            grid.clear();
-            p.selection.set(null);
-            p.paint();
-          }}
-        />
-        <Action size="xs" id="Transcript" text={t('term.transcript')} on={() => transcript.set(true)} />
-      </Scroll>
-      <View
-        testID="terminal-grid"
-        style={{
-          flex: 1,
-          minHeight: 0,
-          backgroundColor: '#101217',
-          overflow: 'hidden',
-          borderWidth: dragOver() ? 1 : 0,
-          borderColor: dragOver() ? colors().jade : 'transparent',
-        }}
-        onFileDragEnter={() => dragOver.set(true)}
-        onFileDragLeave={() => dragOver.set(false)}
-        onFileDrop={(e) => {
-          dragOver.set(false);
-          const text = formatDroppedFileUris(e.uris, e.links);
-          if (text) handlePaste(text + ' ');
-        }}
-        onLayout={(e) => layout(e.bounds.size.width, e.bounds.size.height)}
-        onWheel={(e) => {
-          remainder -= e.deltaMode === 'lines' ? e.delta.y * 3 : e.delta.y / p.meta().cell[1];
-          const rows = Math.trunc(remainder);
-          remainder -= rows;
-          scroll(rows);
-        }}
-        onPress={() => input?.focus()}
-        onStartShouldSetResponder={() => true}
-        onResponderGrant={(e) => {
-          s.focus(p);
-          input?.focus();
-          const pt = point(e);
-          if (modHeld && tryOpenLink(pt)) {
-            anchor = undefined;
-            return true;
-          }
-          const now = Date.now();
-          if (
-            lastClickCell &&
-            lastClickCell[0] === pt[0] &&
-            lastClickCell[1] === pt[1] &&
-            now - lastClickAt < 400
-          ) {
-            clickCount = (clickCount % 3) + 1;
-          } else {
-            clickCount = 1;
-          }
-          lastClickAt = now;
-          lastClickCell = pt;
-          if (clickCount === 2) {
-            const range: [Point, Point] | null = JSON.parse(grid.wordRangeAt(pt[0], pt[1]));
-            p.selection.set(range);
-            anchor = undefined;
-            return true;
-          }
-          if (clickCount === 3) {
-            const range: [Point, Point] | null = JSON.parse(grid.lineRangeAt(pt[0], pt[1]));
-            p.selection.set(range);
-            anchor = undefined;
-            return true;
-          }
-          anchor = pt;
-          p.selection.set(null);
-          return true;
-        }}
-        onResponderMove={move}
-        onResponderRelease={(e) => {
-          if (anchor && p.selection()) move(e);
-          anchor = undefined;
-          queueMicrotask(() => input?.focus());
-        }}
-        onResponderTerminate={() => {
-          anchor = undefined;
-        }}
-      >
-        <GpuTerminal
-          bufferId={grid.bufferId}
-          revision={p.revision()}
-          selection={JSON.stringify(p.selection())}
-          style={{ flex: 1 }}
-        />
-        <Input
-          ref={(r) => {
-            input = r;
-          }}
-          testID="terminal-input"
-          accessibilityLabel={t('term.inputAria')}
-          value={edit()}
-          autoCapitalize="none"
-          autoCorrect={false}
-          autoComplete="off"
-          submitBehavior="submit"
-          pasteBehavior="report"
-          onPaste={(e) => handlePaste(e.text)}
-          onFocus={() => {
-            focused = true;
-            s.focus(p);
-            bind();
-          }}
-          onBlur={() => {
-            focused = false;
-            modHeld = false;
-            blur();
-          }}
-          onCompositionChange={(e) => {
-            composing = e.composing;
-            if (composing) blur();
-            else bind();
-          }}
-          onChange={(e) => commit(e.value)}
-          onKeyDown={(e) => {
-            const mods = e.modifiers as unknown as Record<string, boolean | undefined>;
-            modHeld = !!(mods.meta || mods.super || mods.command || e.modifiers.control);
-            if (e.isComposing || e.defaultPrevented) return;
-            const k = e.key.toLowerCase().replace(/^arrow/, '');
-            if (pendingPaste()) {
-              if (k === 'enter') {
-                confirmPendingPaste();
-                return;
-              }
-              if (k === 'escape') {
-                cancelPendingPaste();
-                return;
-              }
-            }
-            special(e.modifiers.control ? 'ctrl+' + k : k);
-          }}
-          onSubmit={() => {
-            if (pendingPaste()) confirmPendingPaste();
-            else special('enter');
-          }}
-          style={{
-            position: 'absolute',
-            width: 1,
-            height: 1,
-            padding: 0,
-            opacity: 0,
-            left: Math.min(p.meta().cursor[1], p.meta().size[1] - 1) * p.meta().cell[0],
-            top: (p.meta().cursor[0] + 1) * p.meta().cell[1],
-          }}
-        />
-        <If when={searchOpen()}>
+        trigger={
           <View
-            testID="terminal-search-bar"
             style={{
-              ...row,
-              position: 'absolute',
-              top: 8,
-              right: 12,
-              zIndex: 20,
-              gap: 4,
-              paddingHorizontal: 8,
-              paddingVertical: 5,
-              borderRadius: 10,
-              borderCurve: 'continuous',
-              backgroundColor: colors().card,
-              borderWidth: 1,
-              borderColor: colors().lineStrong,
-              boxShadow: colors().shadowMd,
+              flex: 1,
+              minHeight: 0,
+              backgroundColor: TERMINAL_BG,
+              padding: 6,
+              borderWidth: dragOver() ? 1 : 0,
+              borderColor: dragOver() ? colors().jade : 'transparent',
             }}
           >
-            <Input
-              testID="terminal-search-input"
-              autoFocus
-              value={searchQuery()}
-              placeholder={t('term.searchPlaceholder')}
-              onChange={(e) => updateSearch(e.value)}
-              onSubmit={() => stepSearch(true)}
-              onKeyDown={(e) => {
-                if (e.key === 'Escape') {
-                  closeSearch();
-                } else if (e.key === 'Enter' && e.modifiers.shift) {
-                  stepSearch(false);
-                }
-              }}
-              style={{
-                width: 170,
-                height: 24,
-                fontSize: 12,
-                paddingHorizontal: 6,
-                color: colors().ink,
-                placeholderColor: colors().muted,
-                backgroundColor: colors().subtle,
-                borderRadius: 6,
-                borderWidth: 1,
-                borderColor: colors().line,
-              }}
-            />
-            <Text
-              testID="terminal-search-count"
-              style={{
-                fontSize: 11,
-                fontVariant: ['tabular-nums'],
-                color: p.meta().search.total > 0 ? colors().jade : colors().muted,
-                minWidth: 30,
-              }}
-            >
-              {searchBadge()}
-            </Text>
-            <Action
-              size="xs"
-              id="terminal-search-prev"
-              text="↑"
-              on={() => stepSearch(false)}
-            />
-            <Action
-              size="xs"
-              id="terminal-search-next"
-              text="↓"
-              on={() => stepSearch(true)}
-            />
-            <Action
-              size="xs"
-              compact
-              icon="close"
-              id="terminal-search-close"
-              text={t('term.searchClose')}
-              on={closeSearch}
-            />
-          </View>
-        </If>
-        <If when={pendingPaste()}>
-          {(pasteText) => (
             <View
-              testID="terminal-paste-guard"
+              testID="terminal-grid"
               style={{
-                position: 'absolute',
-                left: 12,
-                right: 12,
-                bottom: 12,
-                zIndex: 25,
-                padding: 10,
-                gap: 6,
-                borderRadius: 11,
-                borderCurve: 'continuous',
-                backgroundColor: colors().card,
-                borderWidth: 1,
-                borderColor: colors().amber,
-                boxShadow: colors().shadowMd,
+                flex: 1,
+                minHeight: 0,
+                backgroundColor: TERMINAL_BG,
+                overflow: 'hidden',
+              }}
+              onFileDragEnter={() => dragOver.set(true)}
+              onFileDragLeave={() => dragOver.set(false)}
+              onFileDrop={(e) => {
+                dragOver.set(false);
+                const text = formatDroppedFileUris(e.uris, e.links);
+                if (text) handlePaste(text + ' ');
+              }}
+              onLayout={(e) => layout(e.bounds.size.width, e.bounds.size.height)}
+              onWheel={(e) => {
+                remainder -=
+                  e.deltaMode === 'lines' ? e.delta.y * 3 : e.delta.y / p.meta().cell[1];
+                const rows = Math.trunc(remainder);
+                remainder -= rows;
+                scroll(rows);
+              }}
+              onPress={() => input?.focus()}
+              onStartShouldSetResponder={() => true}
+              onResponderGrant={(e) => {
+                s.focus(p);
+                input?.focus();
+                const pt = point(e);
+                if (modHeld && tryOpenLink(pt)) {
+                  anchor = undefined;
+                  return true;
+                }
+                const now = Date.now();
+                if (
+                  lastClickCell &&
+                  lastClickCell[0] === pt[0] &&
+                  lastClickCell[1] === pt[1] &&
+                  now - lastClickAt < 400
+                ) {
+                  clickCount = (clickCount % 3) + 1;
+                } else {
+                  clickCount = 1;
+                }
+                lastClickAt = now;
+                lastClickCell = pt;
+                if (clickCount === 2) {
+                  const range: [Point, Point] | null = JSON.parse(grid.wordRangeAt(pt[0], pt[1]));
+                  p.selection.set(range);
+                  anchor = undefined;
+                  return true;
+                }
+                if (clickCount === 3) {
+                  const range: [Point, Point] | null = JSON.parse(grid.lineRangeAt(pt[0], pt[1]));
+                  p.selection.set(range);
+                  anchor = undefined;
+                  return true;
+                }
+                anchor = pt;
+                p.selection.set(null);
+                return true;
+              }}
+              onResponderMove={move}
+              onResponderRelease={(e) => {
+                if (anchor && p.selection()) move(e);
+                anchor = undefined;
+                queueMicrotask(() => input?.focus());
+              }}
+              onResponderTerminate={() => {
+                anchor = undefined;
               }}
             >
-              <View style={row}>
-                <Text style={{ flex: 1, fontSize: 12.5, fontWeight: 600, color: colors().amber }}>
-                  {t('term.pasteGuardTitle', { lines: pasteLineCount(pasteText()) })}
-                </Text>
-                <Action
-                  size="xs"
-                  id="cancel-multiline-paste"
-                  text={t('term.pasteCancel')}
-                  on={cancelPendingPaste}
-                />
-                <Action
-                  size="xs"
-                  primary
-                  id="confirm-multiline-paste"
-                  text={t('term.pasteConfirm')}
-                  on={confirmPendingPaste}
-                />
-              </View>
-              <Text style={{ fontSize: 11, color: colors().secondary }}>
-                {t('term.pasteGuardHint')}
-              </Text>
-              <View
-                style={{
-                  padding: 7,
-                  borderRadius: 7,
-                  backgroundColor: colors().subtle,
-                  borderWidth: 1,
-                  borderColor: colors().line,
+              <GpuTerminal
+                bufferId={grid.bufferId}
+                revision={p.revision()}
+                selection={JSON.stringify(p.selection())}
+                style={{ flex: 1 }}
+              />
+              <Input
+                ref={(r) => {
+                  input = r;
                 }}
-              >
-                <Text
+                testID="terminal-input"
+                accessibilityLabel={t('term.inputAria')}
+                value={edit()}
+                autoCapitalize="none"
+                autoCorrect={false}
+                autoComplete="off"
+                submitBehavior="submit"
+                pasteBehavior="report"
+                onPaste={(e) => handlePaste(e.text)}
+                onFocus={() => {
+                  focused = true;
+                  s.focus(p);
+                  bind();
+                }}
+                onBlur={() => {
+                  focused = false;
+                  modHeld = false;
+                  blur();
+                }}
+                onCompositionChange={(e) => {
+                  composing = e.composing;
+                  if (composing) blur();
+                  else bind();
+                }}
+                onChange={(e) => commit(e.value)}
+                onKeyDown={(e) => {
+                  const mods = e.modifiers as unknown as Record<string, boolean | undefined>;
+                  modHeld = !!(mods.meta || mods.super || mods.command || e.modifiers.control);
+                  if (e.isComposing || e.defaultPrevented) return;
+                  const k = e.key.toLowerCase().replace(/^arrow/, '');
+                  if (pendingPaste()) {
+                    if (k === 'enter') {
+                      confirmPendingPaste();
+                      return;
+                    }
+                    if (k === 'escape') {
+                      cancelPendingPaste();
+                      return;
+                    }
+                  }
+                  special(e.modifiers.control ? 'ctrl+' + k : k);
+                }}
+                onSubmit={() => {
+                  if (pendingPaste()) confirmPendingPaste();
+                  else special('enter');
+                }}
+                style={{
+                  position: 'absolute',
+                  width: 1,
+                  height: 1,
+                  padding: 0,
+                  opacity: 0,
+                  left: Math.min(p.meta().cursor[1], Math.max(0, p.meta().size[1] - 1)) * p.meta().cell[0],
+                  top: Math.min(p.meta().cursor[0], Math.max(0, p.meta().size[0] - 1)) * p.meta().cell[1],
+                }}
+              />
+              <If when={searchOpen()}>
+                <View
+                  testID="terminal-search-bar"
                   style={{
-                    fontFamily: 'monospace',
-                    fontSize: 11.5,
-                    color: colors().ink,
-                    numberOfLines: 3,
+                    ...row,
+                    position: 'absolute',
+                    top: 8,
+                    right: 12,
+                    zIndex: 20,
+                    gap: 4,
+                    paddingHorizontal: 8,
+                    paddingVertical: 5,
+                    borderRadius: 10,
+                    borderCurve: 'continuous',
+                    backgroundColor: colors().card,
+                    borderWidth: 1,
+                    borderColor: colors().lineStrong,
+                    boxShadow: colors().shadowMd,
                   }}
                 >
-                  {pastePreview(pasteText())}
-                </Text>
-              </View>
+                  <Input
+                    testID="terminal-search-input"
+                    autoFocus
+                    value={searchQuery()}
+                    placeholder={t('term.searchPlaceholder')}
+                    onChange={(e) => updateSearch(e.value)}
+                    onSubmit={() => stepSearch(true)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        closeSearch();
+                      } else if (e.key === 'Enter' && e.modifiers.shift) {
+                        stepSearch(false);
+                      }
+                    }}
+                    style={{
+                      width: 170,
+                      height: 24,
+                      fontSize: 12,
+                      paddingHorizontal: 6,
+                      color: colors().ink,
+                      placeholderColor: colors().muted,
+                      backgroundColor: colors().subtle,
+                      borderRadius: 6,
+                      borderWidth: 1,
+                      borderColor: colors().line,
+                    }}
+                  />
+                  <Text
+                    testID="terminal-search-count"
+                    style={{
+                      fontSize: 11,
+                      fontVariant: ['tabular-nums'],
+                      color: p.meta().search.total > 0 ? colors().jade : colors().muted,
+                      minWidth: 30,
+                    }}
+                  >
+                    {searchBadge()}
+                  </Text>
+                  <Action
+                    size="xs"
+                    id="terminal-search-prev"
+                    text="↑"
+                    on={() => stepSearch(false)}
+                  />
+                  <Action
+                    size="xs"
+                    id="terminal-search-next"
+                    text="↓"
+                    on={() => stepSearch(true)}
+                  />
+                  <Action
+                    size="xs"
+                    compact
+                    icon="close"
+                    id="terminal-search-close"
+                    text={t('term.searchClose')}
+                    on={closeSearch}
+                  />
+                </View>
+              </If>
+              <If when={pendingPaste()}>
+                {(pasteText) => (
+                  <View
+                    testID="terminal-paste-guard"
+                    style={{
+                      position: 'absolute',
+                      left: 12,
+                      right: 12,
+                      bottom: 12,
+                      zIndex: 25,
+                      padding: 10,
+                      gap: 6,
+                      borderRadius: 11,
+                      borderCurve: 'continuous',
+                      backgroundColor: colors().card,
+                      borderWidth: 1,
+                      borderColor: colors().amber,
+                      boxShadow: colors().shadowMd,
+                    }}
+                  >
+                    <View style={row}>
+                      <Text style={{ flex: 1, fontSize: 12.5, fontWeight: 600, color: colors().amber }}>
+                        {t('term.pasteGuardTitle', { lines: pasteLineCount(pasteText()) })}
+                      </Text>
+                      <Action
+                        size="xs"
+                        id="cancel-multiline-paste"
+                        text={t('term.pasteCancel')}
+                        on={cancelPendingPaste}
+                      />
+                      <Action
+                        size="xs"
+                        primary
+                        id="confirm-multiline-paste"
+                        text={t('term.pasteConfirm')}
+                        on={confirmPendingPaste}
+                      />
+                    </View>
+                    <Text style={{ fontSize: 11, color: colors().secondary }}>
+                      {t('term.pasteGuardHint')}
+                    </Text>
+                    <View
+                      style={{
+                        padding: 7,
+                        borderRadius: 7,
+                        backgroundColor: colors().subtle,
+                        borderWidth: 1,
+                        borderColor: colors().line,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          fontFamily: 'monospace',
+                          fontSize: 11.5,
+                          color: colors().ink,
+                          numberOfLines: 3,
+                        }}
+                      >
+                        {pastePreview(pasteText())}
+                      </Text>
+                    </View>
+                  </View>
+                )}
+              </If>
+              <If when={p.meta().scrollback > 0}>
+                <View
+                  style={{
+                    position: 'absolute',
+                    bottom: 10,
+                    right: 10,
+                    backgroundColor: colors().card,
+                    borderWidth: 1,
+                    borderColor: colors().lineStrong,
+                    borderRadius: 16,
+                    boxShadow: colors().shadowSm,
+                  }}
+                >
+                  <Action
+                    size="xs"
+                    id="terminal-live"
+                    text={t('term.liveTail', { n: p.meta().scrollback })}
+                    on={live}
+                  />
+                </View>
+              </If>
             </View>
-          )}
-        </If>
-        <If when={p.meta().scrollback > 0}>
-          <View
-            style={{
-              position: 'absolute',
-              bottom: 10,
-              right: 10,
-              backgroundColor: colors().card,
-              borderWidth: 1,
-              borderColor: colors().lineStrong,
-              borderRadius: 16,
-              boxShadow: colors().shadowSm,
-            }}
-          >
+          </View>
+        }
+      >
+        <View testID="terminal-context-menu" style={{ gap: 2 }}>
+          <Action
+            size="xs"
+            id="Copy selection"
+            text={t('term.copySelection') + '  ⌘C'}
+            disabled={!p.selection()}
+            on={() => runMenu(() => void copy().catch(s.fail))}
+          />
+          <Action
+            size="xs"
+            id="Paste"
+            text={t('term.paste') + '  ⌘V'}
+            on={() =>
+              runMenu(() =>
+                void Clipboard.readText()
+                  .then((text) => handlePaste(text))
+                  .catch(s.fail),
+              )
+            }
+          />
+          <Action
+            size="xs"
+            icon="search"
+            id="terminal-search-btn"
+            text={t('term.search') + '  ⌘F'}
+            on={() => runMenu(() => (searchOpen() ? closeSearch() : openSearch()))}
+          />
+          <View style={{ height: 1, backgroundColor: colors().line, marginVertical: 2 }} />
+          <Action
+            size="xs"
+            icon="columns"
+            text={t('studio.splitRight')}
+            disabled={s.launching()}
+            on={() => runMenu(() => s.splitWithTerminal('horizontal', p))}
+          />
+          <Action
+            size="xs"
+            icon="rows"
+            text={t('studio.splitDown')}
+            disabled={s.launching()}
+            on={() => runMenu(() => s.splitWithTerminal('vertical', p))}
+          />
+          <View style={{ height: 1, backgroundColor: colors().line, marginVertical: 2 }} />
+          <View style={{ ...row, gap: 3, paddingHorizontal: 4 }}>
+            <Action size="xs" text="A-" on={() => runMenu(() => zoom(-1))} />
             <Action
               size="xs"
-              id="terminal-live"
-              text={t('term.liveTail', { n: p.meta().scrollback })}
-              on={live}
+              text={Math.round(100 * p.meta().zoom) + '%'}
+              on={() => runMenu(() => zoom(0))}
             />
+            <Action size="xs" text="A+" on={() => runMenu(() => zoom(1))} />
           </View>
-        </If>
-      </View>
+          <Action
+            size="xs"
+            id="Clear"
+            text={t('term.clear') + '  ⌘K'}
+            on={() => runMenu(clearTerminal)}
+          />
+          <Action
+            size="xs"
+            id="Transcript"
+            text={t('term.transcript')}
+            on={() => runMenu(() => transcript.set(true))}
+          />
+          <View style={{ height: 1, backgroundColor: colors().line, marginVertical: 2 }} />
+          <Action
+            size="xs"
+            danger
+            id="Close PTY"
+            text={t('studio.closePty') + '  ⌘W'}
+            disabled={p.closing()}
+            on={() => runMenu(() => s.end(p))}
+          />
+        </View>
+      </ContextMenu>
       <If when={transcript()}>
         <Sheet title={t('term.visibleTitle')} close={() => transcript.set(false)}>
           <Scroll horizontal>

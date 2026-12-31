@@ -1,5 +1,5 @@
 import { effect, Overlay, Scroll, signal, View, Text } from 'nsh';
-import { Input, ResizablePanelGroup, ResizablePanel } from 'nsh/base';
+import { ContextMenu, Input, ResizablePanelGroup, ResizablePanel } from 'nsh/base';
 import { AcpAgentPane } from '../components/AcpAgentPane';
 import { TerminalPane } from '../components/TerminalPane';
 import { WorkspaceInspector } from '../components/WorkspaceInspector';
@@ -7,7 +7,7 @@ import { WorkspacePicker } from '../components/WorkspacePicker';
 import { SessionSidebar } from '../components/SessionSidebar';
 import { CompactNavPrefix, useTitleBar } from '../components/Chrome';
 import { Icon, SessionIcon } from '../components/icons';
-import { Action, Field, Flag, Sheet, label, row, wrap } from '../components/kit';
+import { Action, Field, Flag, Sheet, card, label, row, wrap } from '../components/kit';
 import { colors } from '../theme';
 import { t, tPaneStatus } from '../i18n';
 import type { Workspace } from '../workspace';
@@ -256,6 +256,23 @@ function Tile(props: Panels & { pane: Pane; inSplit: boolean; zoomed?: boolean }
     s.rename(p, title());
     editing.set(false);
   };
+  let lastRenameNonce = s.w.commandAction()?.nonce ?? 0;
+  effect(() => {
+    const cmd = s.w.commandAction();
+    if (
+      cmd &&
+      cmd.kind === 'rename-pane' &&
+      cmd.nonce !== lastRenameNonce &&
+      s.w.view() === 'Studio' &&
+      s.focused() === p
+    ) {
+      lastRenameNonce = cmd.nonce;
+      title.set(p.title());
+      editing.set(true);
+    }
+  });
+  const hideTileHeader = () =>
+    p.kind === 'pty' && !props.inSplit && !p.closed() && !p.historical() && !editing();
   const showArchivedPlaceholder = () =>
     p.historical() &&
     (p.kind === 'pty' || (!p.turns().length && !p.externalSessionId() && !p.loadingTranscript()));
@@ -279,22 +296,23 @@ function Tile(props: Panels & { pane: Pane; inSplit: boolean; zoomed?: boolean }
         overflow: 'hidden',
       }}
     >
-      <If
-        when={editing()}
-        else={
-          <View
-            style={{
-              ...wrap,
-              gap: 6,
-              paddingHorizontal: single() ? 14 : 10,
-              paddingVertical: 5,
-              minHeight: 34,
-              alignItems: 'center',
-              borderBottomWidth: 1,
-              borderColor: colors().line,
-              backgroundColor: single() ? colors().canvas : colors().subtle,
-            }}
-          >
+      <If when={!hideTileHeader()}>
+        <If
+          when={editing()}
+          else={
+            <View
+              style={{
+                ...wrap,
+                gap: props.inSplit ? 4 : 6,
+                paddingHorizontal: props.inSplit ? 8 : 14,
+                paddingVertical: props.inSplit ? 3 : 5,
+                minHeight: props.inSplit ? 28 : 34,
+                alignItems: 'center',
+                borderBottomWidth: 1,
+                borderColor: colors().line,
+                backgroundColor: single() ? colors().canvas : colors().subtle,
+              }}
+            >
             <View
               role="button"
               testID="Rename session"
@@ -469,6 +487,32 @@ function Tile(props: Panels & { pane: Pane; inSplit: boolean; zoomed?: boolean }
             on={() => editing.set(false)}
           />
         </View>
+        </If>
+      </If>
+      <If when={hideTileHeader() && props.zoomed}>
+        <View
+          style={{
+            position: 'absolute',
+            top: 8,
+            right: 12,
+            zIndex: 18,
+            backgroundColor: colors().card,
+            borderRadius: 8,
+            borderWidth: 1,
+            borderColor: colors().focusRing,
+            boxShadow: colors().shadowSm,
+          }}
+        >
+          <Action
+            size="xs"
+            variant="subtle"
+            active
+            id="zoomed-pane-badge"
+            icon="minimize"
+            text={t('studio.zoomedBadge')}
+            on={() => s.toggleZoomPane(p)}
+          />
+        </View>
       </If>
       <If
         when={showArchivedPlaceholder()}
@@ -582,7 +626,7 @@ function StudioTabBar(props: { s: Studio; onNewTab: () => void }) {
     >
       <Scroll
         horizontal
-        style={{ flexShrink: 1, minWidth: 0, height: 32 }}
+        style={{ flex: 1, minWidth: 0, height: 32 }}
         contentStyle={{ ...row, gap: 4, alignItems: 'center', height: 32 }}
       >
         <Each of={s.tabs()} key={(tab) => tab.id}>
@@ -593,6 +637,7 @@ function StudioTabBar(props: { s: Studio; onNewTab: () => void }) {
             const leafCount = () => splitLeaves(tab().tree).length;
             const hasUnread = () =>
               panes().some((p) => p.unreadOutput() || p.pending.length > 0);
+            const tabMenuOpen = signal(false);
             const labelText = () => {
               const p = primary();
               if (!p) return String(idx() + 1);
@@ -601,140 +646,200 @@ function StudioTabBar(props: { s: Studio; onNewTab: () => void }) {
             return (
               <If when={primary()}>
                 {(p) => (
-                  <View
-                    onAuxClick={(e) => {
-                      if (e.button === 'middle') s.closeTab(tab().id);
+                  <ContextMenu
+                    open={tabMenuOpen()}
+                    onOpenChange={(e) => tabMenuOpen.set(e.open)}
+                    popupStyle={{
+                      ...card,
+                      padding: 5,
+                      gap: 2,
+                      width: 184,
+                      borderColor: colors().lineStrong,
+                      boxShadow: colors().shadowMd,
                     }}
-                    style={{
-                      ...row,
-                      height: 28,
-                      paddingLeft: 8,
-                      paddingRight: 4,
-                      gap: 4,
-                      borderRadius: 7,
-                      borderCurve: 'continuous',
-                      backgroundColor: isActive() ? colors().activeRow : colors().subtle,
-                      borderWidth: 1,
-                      borderColor: isActive() ? colors().focusRing : colors().line,
-                      maxWidth: 220,
-                    }}
-                  >
-                    <If
-                      when={renamingId() === tab().id}
-                      else={
-                        <View
-                          testID={'studio-tab-' + tab().id}
-                          role="tab"
-                          accessibilityLabel={labelText()}
-                          onPress={(e) => {
-                            if (e.clickCount >= 2) startRename(tab(), p().title());
-                            else s.activateTab(tab().id);
-                          }}
-                          style={{
-                            ...row,
-                            gap: 5,
-                            cursor: 'pointer',
-                            flexShrink: 1,
-                            minWidth: 0,
-                          }}
-                        >
-                          <SessionIcon name={p().name} kind={p().kind} size={13} />
-                          <If when={tab().pinned}>
-                            <Text
-                              testID={'tab-pinned-' + tab().id}
-                              style={{ fontSize: 10, color: colors().jade }}
-                            >
-                              📌
-                            </Text>
-                          </If>
-                          <Text
-                            style={{
-                              fontSize: 11.5,
-                              fontWeight: isActive() ? 600 : 500,
-                              color: isActive() ? colors().ink : colors().secondary,
-                              numberOfLines: 1,
-                              flexShrink: 1,
-                              fontSmoothing: 'antialiased',
-                            }}
-                          >
-                            {labelText()}
-                          </Text>
-                          <If when={leafCount() > 1}>
-                            <Text
-                              style={{
-                                fontSize: 10,
-                                fontWeight: 600,
-                                color: colors().muted,
-                                fontVariant: ['tabular-nums'],
-                              }}
-                            >
-                              {'×' + leafCount()}
-                            </Text>
-                          </If>
-                          <If when={!isActive() && hasUnread()}>
-                            <Text
-                              testID={'tab-unread-' + tab().id}
-                              style={{ fontSize: 12, fontWeight: 700, color: colors().amber }}
-                            >
-                              •
-                            </Text>
-                          </If>
-                          <If when={p().kind === 'pty' && p().meta().last_exit_code != null}>
-                            <Text
-                              testID={'tab-exit-' + tab().id}
-                              style={{
-                                fontSize: 10.5,
-                                fontWeight: 700,
-                                color:
-                                  p().meta().last_exit_code === 0 ? colors().jade : colors().danger,
-                              }}
-                            >
-                              {p().meta().last_exit_code === 0 ? '✓' : '!'}
-                            </Text>
-                          </If>
-                        </View>
-                      }
-                    >
-                      <Input
-                        testID="studio-tab-rename-input"
-                        autoFocus
-                        value={renameDraft()}
-                        onChange={(e) => renameDraft.set(e.value)}
-                        onSubmit={() => commitRename(tab().id)}
-                        onBlur={() => commitRename(tab().id)}
+                    trigger={
+                      <View
+                        testID={'studio-tab-pill-' + idx()}
+                        onAuxClick={(e) => {
+                          if (e.button === 'middle') s.closeTab(tab().id);
+                        }}
                         style={{
-                          width: 110,
-                          height: 22,
-                          fontSize: 11.5,
-                          paddingHorizontal: 5,
-                          color: colors().ink,
-                          backgroundColor: colors().canvas,
-                          borderRadius: 5,
+                          ...row,
+                          flexShrink: 0,
+                          height: 28,
+                          minWidth: 104,
+                          maxWidth: 210,
+                          paddingLeft: 8,
+                          paddingRight: 4,
+                          gap: 4,
+                          borderRadius: 7,
+                          borderCurve: 'continuous',
+                          backgroundColor: isActive() ? colors().activeRow : colors().subtle,
                           borderWidth: 1,
-                          borderColor: colors().accent,
+                          borderColor: isActive() ? colors().focusRing : colors().line,
+                        }}
+                      >
+                        <If
+                          when={renamingId() === tab().id}
+                          else={
+                            <View
+                              testID={'studio-tab-' + tab().id}
+                              role="tab"
+                              accessibilityLabel={labelText()}
+                              onPress={(e) => {
+                                if (e.clickCount >= 2) startRename(tab(), p().title());
+                                else s.activateTab(tab().id);
+                              }}
+                              style={{
+                                ...row,
+                                gap: 5,
+                                cursor: 'pointer',
+                                flex: 1,
+                                minWidth: 0,
+                              }}
+                            >
+                              <SessionIcon name={p().name} kind={p().kind} size={13} />
+                              <If when={tab().pinned}>
+                                <Text
+                                  testID={'tab-pinned-' + tab().id}
+                                  style={{ fontSize: 10, color: colors().jade }}
+                                >
+                                  📌
+                                </Text>
+                              </If>
+                              <Text
+                                style={{
+                                  fontSize: 11.5,
+                                  fontWeight: isActive() ? 600 : 500,
+                                  color: isActive() ? colors().ink : colors().secondary,
+                                  numberOfLines: 1,
+                                  flexShrink: 1,
+                                  fontSmoothing: 'antialiased',
+                                }}
+                              >
+                                {labelText()}
+                              </Text>
+                              <If when={leafCount() > 1}>
+                                <Text
+                                  style={{
+                                    fontSize: 10,
+                                    fontWeight: 600,
+                                    color: colors().muted,
+                                    fontVariant: ['tabular-nums'],
+                                  }}
+                                >
+                                  {'×' + leafCount()}
+                                </Text>
+                              </If>
+                              <If when={!isActive() && hasUnread()}>
+                                <Text
+                                  testID={'tab-unread-' + tab().id}
+                                  style={{ fontSize: 12, fontWeight: 700, color: colors().amber }}
+                                >
+                                  •
+                                </Text>
+                              </If>
+                              <If when={p().kind === 'pty' && p().meta().last_exit_code != null}>
+                                <Text
+                                  testID={'tab-exit-' + tab().id}
+                                  style={{
+                                    fontSize: 10.5,
+                                    fontWeight: 700,
+                                    color:
+                                      p().meta().last_exit_code === 0
+                                        ? colors().jade
+                                        : colors().danger,
+                                  }}
+                                >
+                                  {p().meta().last_exit_code === 0 ? '✓' : '!'}
+                                </Text>
+                              </If>
+                            </View>
+                          }
+                        >
+                          <Input
+                            testID="studio-tab-rename-input"
+                            autoFocus
+                            value={renameDraft()}
+                            onChange={(e) => renameDraft.set(e.value)}
+                            onSubmit={() => commitRename(tab().id)}
+                            onBlur={() => commitRename(tab().id)}
+                            style={{
+                              width: 110,
+                              height: 22,
+                              fontSize: 11.5,
+                              paddingHorizontal: 5,
+                              color: colors().ink,
+                              backgroundColor: colors().canvas,
+                              borderRadius: 5,
+                              borderWidth: 1,
+                              borderColor: colors().accent,
+                            }}
+                          />
+                        </If>
+                        <If when={tab().pinned || isActive()}>
+                          <Action
+                            size="xs"
+                            compact
+                            icon="pin"
+                            id={'pin-tab-' + tab().id}
+                            text={tab().pinned ? t('studio.unpinTab') : t('studio.pinTab')}
+                            active={tab().pinned}
+                            on={() => s.togglePinTab(tab().id)}
+                          />
+                        </If>
+                        <If when={!tab().pinned}>
+                          <Action
+                            size="xs"
+                            compact
+                            icon="close"
+                            id={'close-tab-' + tab().id}
+                            text={t('studio.closeTab')}
+                            on={() => s.closeTab(tab().id)}
+                          />
+                        </If>
+                      </View>
+                    }
+                  >
+                    <Action
+                      size="xs"
+                      text={t('studio.renameTab')}
+                      on={() => {
+                        tabMenuOpen.set(false);
+                        startRename(tab(), p().title());
+                      }}
+                    />
+                    <Action
+                      size="xs"
+                      icon="pin"
+                      text={tab().pinned ? t('studio.unpinTab') : t('studio.pinTab')}
+                      on={() => {
+                        tabMenuOpen.set(false);
+                        s.togglePinTab(tab().id);
+                      }}
+                    />
+                    <If when={p().kind === 'pty'}>
+                      <Action
+                        size="xs"
+                        icon="terminal"
+                        text={t('studio.duplicateTab')}
+                        on={() => {
+                          tabMenuOpen.set(false);
+                          s.duplicate(p());
                         }}
                       />
                     </If>
                     <Action
                       size="xs"
-                      compact
-                      icon="pin"
-                      id={'pin-tab-' + tab().id}
-                      text={tab().pinned ? t('studio.unpinTab') : t('studio.pinTab')}
-                      active={tab().pinned}
-                      on={() => s.togglePinTab(tab().id)}
+                      danger
+                      icon="close"
+                      text={t('studio.closeTab')}
+                      on={() => {
+                        tabMenuOpen.set(false);
+                        s.closeTab(tab().id);
+                      }}
                     />
-                    <If when={!tab().pinned}>
-                      <Action
-                        size="xs"
-                        compact
-                        icon="close"
-                        id={'close-tab-' + tab().id}
-                        text={t('studio.closeTab')}
-                        on={() => s.closeTab(tab().id)}
-                      />
-                    </If>
-                  </View>
+                  </ContextMenu>
                 )}
               </If>
             );
@@ -794,6 +899,9 @@ export function StudioView(props: { w: Workspace }) {
     else if (cmd.kind === 'split-harness') {
       const f = s.focused();
       if (f) splitLaunch(f, 'vertical');
+    } else if (cmd.kind === 'subsession') {
+      const f = s.focused();
+      if (f) child(f);
     } else if (cmd.kind === 'save-template') templateModal.set(true);
   });
 
@@ -803,7 +911,6 @@ export function StudioView(props: { w: Workspace }) {
       onLayout={(e) => {
         const w = e.bounds.size.width;
         compact.set(w < 760);
-        if (!props.w.studioInspectorTouched()) props.w.studioInspector.set(w >= 960);
       }}
     >
       <ResizablePanelGroup
@@ -913,38 +1020,6 @@ export function StudioView(props: { w: Workspace }) {
                     text="⌘P"
                     on={() => props.w.commandPalette.set(true)}
                   />
-                  <If when={!compact() || !showRight()}>
-                    <View
-                      style={{
-                        ...row,
-                        gap: 1,
-                        padding: 2,
-                        borderRadius: 8,
-                        borderCurve: 'continuous',
-                        backgroundColor: colors().subtle,
-                        borderWidth: 1,
-                        borderColor: colors().line,
-                      }}
-                    >
-                      <Each of={[1, 2, 4] as const}>
-                        {(n) => (
-                          <Action
-                            size="xs"
-                            id={'layout-' + n()}
-                            text={
-                              n() === 1
-                                ? t('studio.layout.1')
-                                : n() === 2
-                                  ? t('studio.layout.2')
-                                  : t('studio.layout.4')
-                            }
-                            active={s.layout() === n()}
-                            on={() => s.arrange(n())}
-                          />
-                        )}
-                      </Each>
-                    </View>
-                  </If>
                   <Action
                     size="xs"
                     text={t('studio.inspector')}

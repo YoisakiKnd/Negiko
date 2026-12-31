@@ -7,6 +7,7 @@ import { Icon, SessionIcon } from './icons';
 import { SidebarHeader, SidebarFooter } from './Chrome';
 import {
   compactAge,
+  inside,
   leaf,
   projectGroups,
   projectKey,
@@ -590,9 +591,24 @@ export function SessionSidebar(props: SidebarProps) {
   const timer = setInterval(() => now.set(Date.now()), 30000);
   cleanup(() => clearInterval(timer));
 
-  const rootProjects = computed(() =>
-    s.w.nodes.flatMap((n) => n.allowed_roots.map((path) => ({ node: n.node_id, path }))),
-  );
+  const isInternalBotWorkspaces = (p: string) =>
+    /[\\/]\.config[\\/]negiko[\\/]workspaces[\\/]?$/i.test(p);
+
+  const rootProjects = computed(() => {
+    const panes = s.panes();
+    const pinKeys = new Set(s.pins().map(projectKey));
+    return s.w.nodes.flatMap((n) =>
+      n.allowed_roots
+        .filter((path) => {
+          if (n.allowed_roots.length <= 1 || !isInternalBotWorkspaces(path)) return true;
+          if (pinKeys.has(projectKey({ node: n.node_id, path }))) return true;
+          return panes.some(
+            (p) => p.node === n.node_id && !p.sshHostId && inside(path, p.cwd),
+          );
+        })
+        .map((path) => ({ node: n.node_id, path })),
+    );
+  });
   const pGroups = computed(() =>
     projectGroups(s.panes(), rootProjects(), s.pins(), expanded(), activeOnly()),
   );

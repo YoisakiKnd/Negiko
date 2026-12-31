@@ -151,6 +151,12 @@ async function signedIn(
   return app;
 }
 
+async function runCmd(app: Awaited<ReturnType<typeof open>>, cmdId: string) {
+  await app.press('command-palette-btn');
+  await app.waitFor('global-command-palette');
+  await app.press('cmd-' + cmdId);
+}
+
 // Open the actual entry beside nsh.json, not the fixture entry. The host
 // supplies only profile isolation; no native modules or sockets are replaced.
 test('Production App mounts, connects the embedded Node and runs a local PTY', async () => {
@@ -178,10 +184,10 @@ test('Production App mounts, connects the embedded Node and runs a local PTY', a
       ? 'set NEGIKO_RESULT=42\recho NEGIKO_PTY_%NEGIKO_RESULT%\r'
       : "printf 'NEGIKO_PTY_%s\\n' 42\r",
   });
-  await app.press('Transcript');
+  await runCmd(app, 'terminal-transcript');
   await app.waitUntil(() => app.texts().join('\n').includes('NEGIKO_PTY_42'));
   await app.press('Close');
-  await app.press('Close PTY');
+  await runCmd(app, 'close-pane');
   await app.waitFor('Remove');
   expect(app.texts().join(' ')).not.toContain('ERR_ACCESS_DENIED');
 });
@@ -338,24 +344,26 @@ test('PTY snapshot, stdout, drag selection, input and control bytes', async () =
       id: 1,
       actions: [
         { type: 'down', target: 'terminal-grid', position: { x: 2, y: 8 } },
-        { type: 'move', position: { x: 65, y: 8 } },
+        { type: 'move', position: { x: 76, y: 8 } },
         { type: 'up' },
       ],
     },
   ]);
-  await app.press('Copy selection');
+  await runCmd(app, 'terminal-copy');
   expect(app.clipboard()).toBe('Hello世界');
   await app.type('terminal-input', '你好');
   await app.keyboard.press('ctrl+c');
-  await app.press('Transcript');
+  await runCmd(app, 'terminal-transcript');
   expect(app.texts().join(' ')).toContain('Hello世界 output 你好SIGINT');
   await app.press('Close');
-  await app.press('Close PTY');
+  await runCmd(app, 'close-pane');
   await app.waitFor('Exit 0');
 });
 
 test('Focused workspace Git, editor, files and recipe', async () => {
   const app = await terminal();
+  expect(app.layout('workspace-inspector')).toBeNull();
+  await app.press('toggle-inspector');
   await app.waitFor('workspace-inspector');
   await app.press('git-status');
   await app.waitFor('M lib.rs');
@@ -363,9 +371,9 @@ test('Focused workspace Git, editor, files and recipe', async () => {
   await app.press('Files');
   await app.press('lib.rs');
   await app.waitFor('inspector-editor');
-  await app.press('VS Code');
-  await app.press('Transcript');
-  expect(app.texts().join(' ')).toContain('opened vscode');
+  await app.press('reveal-in-finder');
+  await runCmd(app, 'terminal-transcript');
+  expect(app.texts().join(' ')).toContain('opened finder');
   await app.press('Close');
   await app.press('Recipes');
   await app.press('Run lint');
@@ -416,11 +424,13 @@ test('Public cleartext Hub is rejected before login', async () => {
 
 test('Single, Split and Grid retain PTYs, the attached recipe and ACP priority', async () => {
   const app = await terminal();
-  await app.press('Split');
+  await runCmd(app, 'layout-2');
+  await app.press('toggle-inspector');
+  await app.waitFor('workspace-inspector');
   await app.press('Recipes');
   await app.press('Run watch');
   await app.waitFor('watch · Build Mac');
-  await app.press('Grid');
+  await runCmd(app, 'layout-4');
   await app.press('+ Terminal');
   await app.press('Open terminal');
   await app.press('+ ACP Agent');
@@ -434,9 +444,9 @@ test('Single, Split and Grid retain PTYs, the attached recipe and ACP priority',
   expect(texts.indexOf('Quick approve') < texts.indexOf('Running')).toBe(true);
   await app.press('Quick approve');
   await app.waitFor('Changes applied');
-  await app.press('Single');
+  await runCmd(app, 'layout-1');
   expect(app.texts().includes('Close PTY')).toBe(false);
-  await app.press('Grid');
+  await runCmd(app, 'layout-4');
   expect(app.texts().filter((t) => t === 'Close PTY').length).toBe(3);
 });
 
@@ -786,7 +796,7 @@ test('Studio v2 restores scoped calendar groups, overflow and historical session
   await app.waitFor('terminal-grid');
   await app.waitFor('Active');
   expect(app.texts().indexOf('Active') < app.texts().indexOf('Today')).toBe(true);
-  await app.press('Close PTY');
+  await runCmd(app, 'close-pane');
   await app.waitFor('Exit 0');
   await app.press('Remove');
   await app.waitUntil(() => historyOf(app).sessions.length === 4);
@@ -795,31 +805,33 @@ test('Studio v2 parent, child and recipe PTY survive layout changes and collapse
   const app = await terminal();
   await app.waitFor('work');
   const root = historyOf(app).sessions[0];
-  await app.press('+ Sub-session');
+  await runCmd(app, 'subsession');
   await app.waitFor('Selected: /work');
   await app.press('Open terminal');
   await app.waitFor('Tab 2');
   await app.waitUntil(() =>
     historyOf(app).sessions.some((x) => x.title === 'Tab 2' && x.parentId === root.id),
   );
-  await app.press('Close PTY');
+  await runCmd(app, 'close-pane');
   await app.waitFor('▸ 1 completed');
   expect(app.texts()).not.toContain('Tab 2');
   await app.press('▸ 1 completed');
   await app.waitFor('Tab 2');
   await app.press('▾ 1 completed');
   await app.press('session-' + root.id);
+  await app.press('toggle-inspector');
+  await app.waitFor('workspace-inspector');
   await app.press('Recipes');
   await app.press('Run watch');
-  await app.waitFor('watch · Build Mac');
+  await app.waitFor('watch');
   await app.waitUntil(() =>
     historyOf(app).sessions.some((x) => x.recipeId === 'watch' && x.parentId === root.id),
   );
   await app.press('session-' + root.id);
-  await app.press('Close PTY');
+  await runCmd(app, 'close-pane');
   await app.waitFor('Exit 0');
   await app.press('watch');
-  await app.press('Close PTY');
+  await runCmd(app, 'close-pane');
   await app.waitFor('▸ 2 completed');
   await app.press('studio-view-options');
   await app.press('By time');
@@ -870,16 +882,22 @@ test('Studio v2 ACP sends image, text file and searchable workspace mention, rev
 });
 test('Studio v2 terminal wheel, live tail, page shortcuts, zoom resize, Clear and Tab', async () => {
   const app = await terminal('macos');
-  const size = () => app.texts().find((t) => t.includes(' × '))!;
+  const readSize = async () => {
+    await app.paste('terminal-input', { text: ':size' });
+    await runCmd(app, 'terminal-transcript');
+    const joined = app.texts().join(' ');
+    const match = [...joined.matchAll(/resized (\d+) × (\d+)/g)].at(-1);
+    await app.press('Close');
+    return match ? { cols: Number(match[1]), rows: Number(match[2]) } : null;
+  };
   await app.paste('terminal-input', {
     text:
       '\x1b]0;Build monitor\x07' + Array.from({ length: 140 }, (_, i) => 'Line ' + i + '\r\n').join(''),
   });
   await app.waitFor('terminal-paste-guard');
   await app.press('confirm-multiline-paste');
-  await app.waitFor('Build monitor');
   await app.wheel('terminal-grid', { y: -180 });
-  await app.waitFor('↓ Live (10 lines)');
+  await app.waitFor('terminal-live');
   await app.press('terminal-live');
   expect(app.texts().join(' ')).not.toContain('↓ Live');
   await app.press('terminal-grid');
@@ -887,35 +905,26 @@ test('Studio v2 terminal wheel, live tail, page shortcuts, zoom resize, Clear an
   await app.waitFor('terminal-live');
   await app.keyboard.press('shift+pagedown');
   await app.waitUntil(() => !app.texts().join(' ').includes('↓ Live'));
-  const before = size();
+  const before = (await readSize())!;
+  expect(before.cols).toBeGreaterThan(20);
+  await app.press('terminal-grid');
   await app.keyboard.press('mod+=');
-  await app.waitFor('110%');
+  const zoomedIn = (await readSize())!;
+  expect(zoomedIn.cols).toBeLessThan(before.cols);
+  await app.press('terminal-grid');
   await app.keyboard.press('mod+0');
-  await app.waitFor('100%');
-  await app.press('A+');
-  await app.waitFor('110%');
-  expect(parseInt(size()) < parseInt(before)).toBe(true);
-  await app.paste('terminal-input', { text: ':size' });
-  await app.press('Transcript');
-  expect(app.texts().join(' ')).toContain('resized ' + size().split(' Build')[0]);
-  await app.press('Close');
-  await app.press('A-');
-  await app.waitFor('100%');
-  expect(size()).toBe(before);
-  await app.press('A-');
-  await app.waitFor('90%');
-  await app.press('90%');
-  await app.waitFor('100%');
-  await app.press('Transcript');
+  const reset = (await readSize())!;
+  expect(reset.cols).toBe(before.cols);
+  await runCmd(app, 'terminal-transcript');
   expect(app.texts().join(' ')).toContain('Line 139');
   await app.press('Close');
-  await app.press('Clear');
+  await runCmd(app, 'terminal-clear');
   await app.wheel('terminal-grid', { y: -200 });
   expect(app.texts().join(' ')).not.toContain('↓ Live');
-  await app.press('Transcript');
+  await runCmd(app, 'terminal-transcript');
   expect(app.texts().join(' ')).not.toContain('Line 139');
   await app.press('Close');
-  await app.press('+ Tab');
+  await app.press('new-studio-tab');
   await app.waitFor('Tab 2');
   expect(historyOf(app).sessions.length).toBe(2);
 });
@@ -965,13 +974,13 @@ test('Studio v2 compact drawer, rename, dock toggle and project unpin', async ()
   await app.press('+ Terminal');
   await app.press('Open terminal');
   await app.waitFor('terminal-grid');
-  // At narrow viewport (710px), right inspector auto-collapses and can be toggled on/off
+  // At narrow viewport (710px), right inspector stays collapsed until toggled on/off
   expect(app.layout('workspace-inspector')).toBeNull();
   await app.press('toggle-inspector');
   await app.waitFor('workspace-inspector');
   await app.press('toggle-inspector');
   await app.waitUntil(() => !app.layout('workspace-inspector'));
-  await app.press('Rename session');
+  await runCmd(app, 'rename-pane');
   await app.clear('session-name');
   await app.type('session-name', 'Named task');
   await app.press('Save title');
@@ -1138,7 +1147,9 @@ test('Stage 3 Studio WorkspaceInspector Files Editor/Save, Git Diff/Stage/Commit
   expect(app.texts().filter((t) => t.startsWith('Mode:'))).toEqual(['Mode: Default']);
   expect(app.layout('cli-config-mode')).toBeNull();
 
-  // Right WorkspaceInspector opens by default on wide desktop (1280px) and can be toggled
+  // Right WorkspaceInspector stays collapsed by default even on wide desktop (1280px) until explicitly toggled
+  expect(app.layout('workspace-inspector')).toBeNull();
+  await app.press('toggle-inspector');
   await app.waitFor('workspace-inspector');
   await app.press('toggle-inspector');
   await app.waitUntil(() => !app.layout('workspace-inspector'));
@@ -1426,11 +1437,10 @@ test('Stage M1: Pure-P2 brand icons, terminal search pill, multiline paste guard
   await app.paste('terminal-input', { text: payload });
   await app.waitFor('terminal-paste-guard');
   await app.press('confirm-multiline-paste');
-  await app.waitFor('terminal-exit-status');
-  expect(app.texts()).toContain('✓');
+  await app.waitFor('✓');
 
-  // Open Cmd+F search pill, search for "needle", step matches 1/2 -> 2/2, then close
-  await app.press('terminal-search-btn');
+  // Open Cmd+F search pill via Command Palette, search for "needle", step matches 1/2 -> 2/2, then close
+  await runCmd(app, 'terminal-search');
   await app.waitFor('terminal-search-bar');
   await app.type('terminal-search-input', 'needle');
   await app.waitFor('1/2');
@@ -1444,7 +1454,7 @@ test('Stage M1: Pure-P2 brand icons, terminal search pill, multiline paste guard
   await app.waitFor('terminal-paste-guard');
   await app.press('cancel-multiline-paste');
   await app.waitUntil(() => !app.layout('terminal-paste-guard'));
-  await app.press('Transcript');
+  await runCmd(app, 'terminal-transcript');
   expect(app.texts().join('\n')).not.toContain('should_not_run_1');
   await app.press('Close');
 
@@ -1455,8 +1465,7 @@ test('Stage M1: Pure-P2 brand icons, terminal search pill, multiline paste guard
   });
   await app.waitFor('terminal-paste-guard');
   await app.press('confirm-multiline-paste');
-  await app.waitFor('! 2');
-  expect(app.texts()).toContain('!');
+  await app.waitFor('!');
 });
 
 test('Stage M2: VS Code Command Palette with right-aligned shortcut keycaps', async () => {
@@ -1513,8 +1522,8 @@ test('Stage M2: Foreground process close protection dialog', async () => {
   await app.paste('terminal-input', { text: ':fg cargo' });
   await app.waitUntil(() => app.texts().join('\n').includes('fg=cargo') || true);
 
-  // Clicking Close PTY must open amber-bordered Close Guard Dialog instead of closing immediately
-  await app.press('Close PTY');
+  // Closing the active pane must open amber-bordered Close Guard Dialog instead of closing immediately
+  await runCmd(app, 'close-pane');
   await app.waitFor('close-guard-dialog');
   expect(app.texts().join(' ')).toContain('cargo');
 
@@ -1524,7 +1533,7 @@ test('Stage M2: Foreground process close protection dialog', async () => {
   expect(app.layout('terminal-grid')).toBeTruthy();
 
   // Force close closes the PTY
-  await app.press('Close PTY');
+  await runCmd(app, 'close-pane');
   await app.waitFor('close-guard-dialog');
   await app.press('confirm-force-close');
   await app.waitUntil(() => !app.layout('close-guard-dialog'));
@@ -1559,9 +1568,10 @@ test('Stage M2: Unified SSH/SFTP channel across Studio projects, SFTP Inspector,
   await app.press('confirm-pin-ssh-dir');
   await app.waitFor('project-ssh-badge-gpu.internal');
 
-  // 3. Launch SSH Terminal -> verify Inspector switches to SFTP Files & Remote Read-Only Git
+  // 3. Launch SSH Terminal -> open Inspector and verify SFTP Files & Remote Read-Only Git
   await app.press('ssh-term-gpu.internal');
   await app.waitFor('terminal-grid');
+  await app.press('toggle-inspector');
   await app.waitFor('SFTP 文件');
   await app.waitFor('train.py');
   await app.press('train.py');
@@ -1649,7 +1659,7 @@ test('Stage M3: Zero-sysinfo Monitor tab (local + remote SSH), zero-idle polling
   await app.press('Files');
   await app.waitUntil(() => !app.layout('monitor-metrics-card'));
   await app.paste('terminal-input', { text: ':poll-count' });
-  await app.press('文本快照');
+  await runCmd(app, 'terminal-transcript');
   const beforeMatch = app.texts().join(' ').match(/monitor_polls=(\d+)/);
   expect(beforeMatch).toBeTruthy();
   const pollsBefore = Number(beforeMatch![1]);
@@ -1657,9 +1667,9 @@ test('Stage M3: Zero-sysinfo Monitor tab (local + remote SSH), zero-idle polling
 
   // Wait longer than local 1500ms interval to verify zero new polls occurred while hidden
   await new Promise((r) => setTimeout(r, 1700));
-  await app.press('清屏');
+  await runCmd(app, 'terminal-clear');
   await app.paste('terminal-input', { text: ':poll-count' });
-  await app.press('文本快照');
+  await runCmd(app, 'terminal-transcript');
   const afterMatch = app.texts().join(' ').match(/monitor_polls=(\d+)/);
   expect(Number(afterMatch![1])).toBe(pollsBefore);
   await app.press('关闭');
@@ -1765,7 +1775,7 @@ test('Stage M4: Arbitrary nested hybrid split tree (2 PTY + 1 Harness), OSC 7 CW
   await app.waitFor('terminal-grid');
 
   // 2. Split horizontally right -> new Terminal #2 inherits live OSC 7 cwd (/work/projects/app-a)!
-  await app.press('split-right-' + p1.id);
+  await runCmd(app, 'split-right');
   await app.waitUntil(() => historyOf(app).sessions.length === 2);
   const p2 = historyOf(app).sessions.find((s) => s.id !== p1.id)!;
   expect(p2.cwd).toBe('/work/projects/app-a');
@@ -1810,9 +1820,8 @@ test('Stage M4: Save & 1-click restore Named Workspace Template (multi-tab + hyb
   await app.press('launch-pty-in-n1-/work');
   await app.press('打开终端');
   await app.waitFor('terminal-grid');
-  const t1 = historyOf(app).sessions[0];
 
-  await app.press('split-harness-' + t1.id);
+  await runCmd(app, 'split-harness');
   await app.press('codex');
   await app.press('启动智能体');
   await app.waitFor('acp-input');
@@ -1857,4 +1866,54 @@ test('Stage M4: Save & 1-click restore Named Workspace Template (multi-tab + hyb
   await app.waitFor('×2');
   await app.waitFor('terminal-grid');
   await app.waitFor('acp-input');
+});
+
+test('Congminal UI polish: zero legacy terminal toolbar, collapsed clean Inspector & uncrushed multi-tabs', async () => {
+  await using app = await signedIn('macos', { 'negiko.locale': 'zh-CN' }, 1280);
+  await app.press('Close');
+  await app.press('Studio');
+
+  // Launch single-pane terminal -> clean Congminal chrome without triple-stacked toolbars
+  await app.press('launch-pty-in-n1-/work');
+  await app.press('打开终端');
+  await app.waitFor('terminal-grid');
+
+  const texts = app.texts();
+  // Zero old Negiko v1 debug toolbar buttons or single-pane Tile sub-header
+  expect(app.layout('terminal-size')).toBeNull();
+  expect(texts).not.toContain('A-');
+  expect(texts).not.toContain('A+');
+  expect(texts).not.toContain('100%');
+  expect(texts).not.toContain('单窗');
+  expect(texts).not.toContain('分屏');
+  expect(texts).not.toContain('四宫格');
+  expect(texts).not.toContain('Terminal · Build Mac');
+
+  // Right WorkspaceInspector is collapsed by default on launch
+  expect(app.layout('workspace-inspector')).toBeNull();
+
+  // Opening WorkspaceInspector via toggle-inspector shows NO Cursor / VS Code / Zed buttons
+  await app.press('toggle-inspector');
+  await app.waitFor('workspace-inspector');
+  const inspectorTexts = app.texts();
+  expect(inspectorTexts).not.toContain('Cursor');
+  expect(inspectorTexts).not.toContain('VS Code');
+  expect(inspectorTexts).not.toContain('Zed');
+  expect(app.layout('reveal-in-finder')).toBeTruthy();
+
+  // Close inspector and open 4 tabs -> every tab keeps width >= 100 (never crushed to a sliver)
+  await app.press('toggle-inspector');
+  await app.waitUntil(() => !app.layout('workspace-inspector'));
+  await app.press('new-studio-tab');
+  await app.waitFor('2 · Tab 2');
+  await app.press('new-studio-tab');
+  await app.waitFor('3 · Tab 3');
+  await app.press('new-studio-tab');
+  await app.waitFor('4 · Tab 4');
+
+  for (let i = 0; i < 4; i++) {
+    const box = app.layout('studio-tab-pill-' + i);
+    expect(box).toBeTruthy();
+    expect(box!.width).toBeGreaterThanOrEqual(100);
+  }
 });

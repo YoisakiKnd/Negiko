@@ -353,7 +353,7 @@ impl ScreenState {
         let mut term = term::Terminal::try_new(usize::from(cols), usize::from(rows))
             .map_err(|_| ScreenError::Memory)?;
         term.set_scrollback_limit(HISTORY);
-        term.set_cell_pixels(8, 18);
+        term.set_cell_pixels(9, 20);
         Ok(Self {
             parser: vt::Parser::new(),
             term,
@@ -450,8 +450,8 @@ impl ScreenState {
         };
         if self.zoom != zoom {
             self.zoom = zoom;
-            let cw = (8.0 * zoom).round().max(1.0) as u32;
-            let ch = (18.0 * zoom).round().max(1.0) as u32;
+            let cw = (9.0 * zoom).round().max(1.0) as u32;
+            let ch = (20.0 * zoom).round().max(1.0) as u32;
             self.term.set_cell_pixels(cw, ch);
             self.dirty.extend(0..self.size().0);
         }
@@ -461,8 +461,8 @@ impl ScreenState {
         let (rows, cols) = self.size();
         if let Ok(mut next) = term::Terminal::try_new(usize::from(cols), usize::from(rows)) {
             next.set_scrollback_limit(HISTORY);
-            let cw = (8.0 * self.zoom).round().max(1.0) as u32;
-            let ch = (18.0 * self.zoom).round().max(1.0) as u32;
+            let cw = (9.0 * self.zoom).round().max(1.0) as u32;
+            let ch = (20.0 * self.zoom).round().max(1.0) as u32;
             next.set_cell_pixels(cw, ch);
             self.term = next;
         }

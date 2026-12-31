@@ -120,12 +120,12 @@ async fn isolated_host_reloads_roots_providers_and_live_policy() {
 async fn offscreen_terminal_cells_and_gpu_readback() {
     use negiko_term::{
         ScreenState,
-        gpu::{Renderer, Viewport, cell_at},
+        gpu::{ANSI, BG, CURSOR_COLOR, Renderer, SELECTION_BG, Viewport, cell_at},
     };
     use nsh_gpu::wgpu::*;
     let mut grid = ScreenState::new(2, 8).unwrap();
     grid.process("\x1b[31mA緑\x1b[m".as_bytes());
-    assert_eq!(cell_at(&grid, 16.5, 7.), (0, 2));
+    assert_eq!(cell_at(&grid, 18.5, 7.), (0, 2));
     assert_eq!(cell_at(&grid, 96., -1.), (0, 7));
     assert_eq!(grid.extract_selection(0, 2, 0, 2), "緑");
     // The test runner may be on a machine without any GPU (e.g. CI).
@@ -140,8 +140,8 @@ async fn offscreen_terminal_cells_and_gpu_readback() {
     let (device, queue) = adapter.request_device(&Default::default()).await.unwrap();
     let format = TextureFormat::Rgba8Unorm;
     let size = Extent3d {
-        width: 64,
-        height: 36,
+        width: 72,
+        height: 40,
         depth_or_array_layers: 1,
     };
     let texture = device.create_texture(&TextureDescriptor {
@@ -156,24 +156,26 @@ async fn offscreen_terminal_cells_and_gpu_readback() {
     });
     let readback = device.create_buffer(&BufferDescriptor {
         label: None,
-        size: 256 * 36,
+        size: 512 * 40,
         usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
     let mut renderer = Renderer::new(&device, &queue, format);
+    let red = ANSI[1];
+    let has_red_ink = |p: &[u8]| p != BG && p[0] > p[1] && p[0] > p[2] && p[0] > BG[0] + 20;
     for historical in [false, true] {
         if historical {
             grid.process(b"\r\nnow\r\nlive");
             grid.set_scrollback(1);
             grid.set_zoom(2.);
             assert_eq!(grid.cell(0, 0).unwrap().contents(), "A");
-            assert_eq!(cell_at(&grid, 16.5, 7.), (0, 1));
+            assert_eq!(cell_at(&grid, 18.5, 7.), (0, 1));
         }
         renderer.update(
             &mut grid,
             Viewport {
-                width: 64,
-                height: 36,
+                width: 72,
+                height: 40,
                 scale: 1.,
                 selection: Some(((1, 3), (1, 1))),
             },
@@ -186,7 +188,7 @@ async fn offscreen_terminal_cells_and_gpu_readback() {
                 buffer: &readback,
                 layout: TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(256),
+                    bytes_per_row: Some(512),
                     rows_per_image: None,
                 },
             },
@@ -196,24 +198,34 @@ async fn offscreen_terminal_cells_and_gpu_readback() {
         readback.map_async(MapMode::Read, .., |res| res.unwrap());
         device.poll(PollType::wait_indefinitely()).unwrap();
         let data = readback.get_mapped_range(..).unwrap();
-        let pixel = |x: usize, y: usize| &data[y * 256 + x * 4..][..3];
+        let pixel = |x: usize, y: usize| &data[y * 512 + x * 4..][..3];
         if historical {
-            // The old green character is rendered in ANSI red across two enlarged cells.
-            // Both halves must have ink outside the previous 24x18 glyph bounds.
-            for x in [16, 32] {
-                assert!((18..36).any(|y| (x..x + 16).any(|i| pixel(i, y) == [205, 49, 49])));
-            }
-            assert_eq!(pixel(48, 0), [15, 25, 29]);
-        } else {
-            for x in [0, 8, 16] {
+            // The old green character is rendered in ANSI red across two enlarged cells (18..54, 0..40).
+            for x in [18, 36] {
                 assert!(
-                    (0..18).any(|y| (x..x + 8).any(|i| pixel(i, y) == [205, 49, 49])),
-                    "missing ink at x={x}"
+                    (20..40).any(|y| (x..x + 18).any(|i| has_red_ink(pixel(i, y)))),
+                    "missing enlarged CJK red ink at x={x}"
                 );
             }
-            assert_eq!(pixel(24, 0), [112, 234, 190]); // cursor after three cells
-            assert_eq!(pixel(7, 18), [15, 25, 29]);
-            assert_eq!(pixel(8, 18), [220, 231, 228]); // reverse drag
+            assert_eq!(pixel(54, 0), BG);
+        } else {
+            for x in [0, 9, 18] {
+                assert!(
+                    (0..20).any(|y| (x..x + 9).any(|i| has_red_ink(pixel(i, y)))),
+                    "missing red ink at x={x} (ANSI[1]={red:?})"
+                );
+            }
+            // Anti-aliased TrueType rendering produces intermediate blended pixels between BG and red!
+            assert!(
+                (0..20).any(|y| (0..27).any(|x| {
+                    let p = pixel(x, y);
+                    p != BG && p != red && p[0] > BG[0] + 10
+                })),
+                "expected anti-aliased blended pixels between BG and ANSI red"
+            );
+            assert_eq!(pixel(27, 0), CURSOR_COLOR); // cursor after three 9px cells
+            assert_eq!(pixel(8, 20), BG);
+            assert_eq!(pixel(9, 20), SELECTION_BG); // selected cell background
         }
         drop(data);
         readback.unmap();
@@ -226,8 +238,8 @@ async fn offscreen_terminal_cells_and_gpu_readback() {
     renderer.update(
         &mut img_grid,
         Viewport {
-            width: 64,
-            height: 36,
+            width: 72,
+            height: 40,
             scale: 1.,
             selection: None,
         },
@@ -240,7 +252,7 @@ async fn offscreen_terminal_cells_and_gpu_readback() {
             buffer: &readback,
             layout: TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(256),
+                bytes_per_row: Some(512),
                 rows_per_image: None,
             },
         },
@@ -250,10 +262,10 @@ async fn offscreen_terminal_cells_and_gpu_readback() {
     readback.map_async(MapMode::Read, .., |res| res.unwrap());
     device.poll(PollType::wait_indefinitely()).unwrap();
     let data = readback.get_mapped_range(..).unwrap();
-    let pixel = |x: usize, y: usize| &data[y * 256 + x * 4..][..3];
-    // Placement at (0, 0) spanning 2 cols x 1 row (16x18 pixels) must be magenta [255, 0, 255]
-    assert_eq!(pixel(4, 9), [255, 0, 255]);
-    assert_eq!(pixel(12, 9), [255, 0, 255]);
+    let pixel = |x: usize, y: usize| &data[y * 512 + x * 4..][..3];
+    // Placement at (0, 0) spanning 2 cols x 1 row (18x20 pixels) must be magenta [255, 0, 255]
+    assert_eq!(pixel(4, 10), [255, 0, 255]);
+    assert_eq!(pixel(14, 10), [255, 0, 255]);
     drop(data);
     readback.unmap();
 }
@@ -268,11 +280,11 @@ fn bridge_history_zoom_metadata_and_reset() {
     grid.set_scrollback(40);
     grid.set_zoom(1.5);
     assert!(grid.contents().starts_with("old"));
-    assert_eq!(grid.cell_at(23., 28.), [1, 1]);
+    assert_eq!(grid.cell_at(26., 31.), [1, 1]);
     let state = meta(&grid);
     assert_eq!(state["scrollback_offset"], 1);
     assert_eq!(state["scrollback_max"], 1);
-    assert_eq!(state["cell"], json!([12.0, 27.0]));
+    assert_eq!(state["cell"], json!([13.5, 30.0]));
     assert_eq!(state["zoom"], 1.5);
     grid.scroll_by(-1);
     assert!(grid.contents().ends_with("last"));

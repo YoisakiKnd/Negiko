@@ -98,6 +98,9 @@ impl EmbeddedNode {
         let temporary = (path.as_deref() == Some(":temporary:"))
             .then(tempfile::tempdir)
             .transpose()?;
+        let default_desktop_profile = temporary.is_none()
+            && path.is_none()
+            && std::env::var_os("NEGIKO_CONFIG_DIR").is_none();
         let paths = ConfigPaths::resolve(match &temporary {
             Some(dir) => Some(dir.path().join("config")),
             None => path
@@ -105,12 +108,38 @@ impl EmbeddedNode {
                 .or_else(|| std::env::var_os("NEGIKO_CONFIG_DIR").map(PathBuf::from)),
         })?;
         let mut cfg = paths.load_or_init()?;
+        let creds = paths.credentials()?;
         if let Some(dir) = &temporary {
             let work = dir.path().join("workspace");
             fs::create_dir(&work)?;
             cfg.allowed_roots = vec![work];
+        } else if default_desktop_profile && creds.is_none() {
+            let bot_workspaces = paths
+                .directory
+                .canonicalize()
+                .unwrap_or_else(|_| paths.directory.clone())
+                .join("workspaces");
+            let only_internal_bot_root = cfg.allowed_roots.is_empty()
+                || cfg.allowed_roots.iter().all(|root| {
+                    root.canonicalize().unwrap_or_else(|_| root.clone()) == bot_workspaces
+                });
+            if only_internal_bot_root
+                && let Some(home) = std::env::var_os("HOME")
+                    .or_else(|| std::env::var_os("USERPROFILE"))
+                    .map(PathBuf::from)
+                    .and_then(|p| p.canonicalize().ok())
+                && home.is_dir()
+                && !cfg.allowed_roots.contains(&home)
+            {
+                cfg.allowed_roots.insert(0, home);
+                let persisted: Array = cfg
+                    .allowed_roots
+                    .iter()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .collect();
+                let _ = Self::persist(&paths, "allowed_roots", value(persisted));
+            }
         }
-        let creds = paths.credentials()?;
         let mut host = Self::prepare(paths, cfg)?;
         host.temporary = temporary;
         host.connect(creds);

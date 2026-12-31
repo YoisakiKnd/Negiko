@@ -55,7 +55,7 @@ export class Workspace {
   readonly settings = signal<'Providers' | 'Account' | 'Nodes' | null>(null);
   readonly commandPalette = signal(false);
   readonly sidebarVisible = signal(true);
-  readonly studioInspector = signal(true);
+  readonly studioInspector = signal(false);
   readonly studioInspectorTouched = signal(false);
   readonly inspectorTab = signal<InspectorTab>('Files');
   readonly monitorAlertsEnabled = signal(true);
@@ -70,7 +70,16 @@ export class Workspace {
       | 'new-bot'
       | 'switch-model'
       | 'split-harness'
-      | 'save-template';
+      | 'save-template'
+      | 'rename-pane'
+      | 'subsession'
+      | 'term-clear'
+      | 'term-transcript'
+      | 'term-search'
+      | 'term-copy'
+      | 'term-zoom-in'
+      | 'term-zoom-out'
+      | 'term-zoom-reset';
     nonce: number;
   } | null>(null);
   private commandSeq = 0;
@@ -83,7 +92,16 @@ export class Workspace {
       | 'new-bot'
       | 'switch-model'
       | 'split-harness'
-      | 'save-template',
+      | 'save-template'
+      | 'rename-pane'
+      | 'subsession'
+      | 'term-clear'
+      | 'term-transcript'
+      | 'term-search'
+      | 'term-copy'
+      | 'term-zoom-in'
+      | 'term-zoom-out'
+      | 'term-zoom-reset',
   ) {
     this.commandAction.set({ kind, nonce: ++this.commandSeq });
   }

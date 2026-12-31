@@ -13,6 +13,179 @@ use std::{
 use tokio::sync::broadcast::{Receiver, error::TryRecvError};
 use uuid::Uuid;
 
+const SCRUB_TERMINAL_ENV: &[&str] = &[
+    "GHOSTTY_RESOURCES_DIR",
+    "GHOSTTY_BIN_DIR",
+    "GHOSTTY_SHELL_FEATURES",
+    "ITERM_SESSION_ID",
+    "ITERM_PROFILE",
+    "WEZTERM_EXECUTABLE",
+    "WEZTERM_PANE",
+    "KITTY_WINDOW_ID",
+    "KITTY_PID",
+    "ALACRITTY_WINDOW_ID",
+    "TERM_SESSION_ID",
+    "VSCODE_INJECTION",
+];
+
+#[cfg(unix)]
+fn write_shell_file(path: &std::path::Path, content: &str) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(path, content)?;
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    Ok(())
+}
+
+#[cfg(unix)]
+fn prepare_shell_shim_dir() -> std::io::Result<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let user = std::env::var("USER")
+        .or_else(|_| std::env::var("LOGNAME"))
+        .unwrap_or_else(|_| "user".into());
+    let safe_user: String = user
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+        .take(32)
+        .collect();
+    let dir = std::env::temp_dir().join(format!(
+        "negiko-shell-{}",
+        if safe_user.is_empty() {
+            "user"
+        } else {
+            &safe_user
+        }
+    ));
+    std::fs::create_dir_all(&dir)?;
+    let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    Ok(dir)
+}
+
+#[cfg(unix)]
+fn build_default_interactive_shell() -> CommandBuilder {
+    let default_shell = std::env::var("SHELL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| {
+            if cfg!(target_os = "macos") {
+                "/bin/zsh".into()
+            } else {
+                "/bin/sh".into()
+            }
+        });
+    let shell_name = std::path::Path::new(&default_shell)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
+
+    if shell_name == "zsh"
+        && let Ok(dir) = prepare_shell_shim_dir()
+    {
+        let zdot_dir = dir.join("zsh");
+        let setup = (|| -> std::io::Result<()> {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::create_dir_all(&zdot_dir)?;
+            let _ = std::fs::set_permissions(&zdot_dir, std::fs::Permissions::from_mode(0o700));
+            write_shell_file(
+                &zdot_dir.join("congminal.zsh"),
+                negiko_term::shell_integration::ZSH,
+            )?;
+            write_shell_file(
+                &zdot_dir.join(".zshenv"),
+                "_negiko_zdot=${NEGIKO_USER_ZDOTDIR:-$HOME}\n\
+                 [[ -r \"$_negiko_zdot/.zshenv\" ]] && source \"$_negiko_zdot/.zshenv\"\n",
+            )?;
+            write_shell_file(
+                &zdot_dir.join(".zprofile"),
+                "_negiko_zdot=${NEGIKO_USER_ZDOTDIR:-$HOME}\n\
+                 [[ -r \"$_negiko_zdot/.zprofile\" ]] && source \"$_negiko_zdot/.zprofile\"\n",
+            )?;
+            write_shell_file(
+                &zdot_dir.join(".zshrc"),
+                "if [[ -n ${NEGIKO_USER_ZDOTDIR-} ]]; then\n\
+                   export ZDOTDIR=$NEGIKO_USER_ZDOTDIR\n\
+                 else\n\
+                   unset ZDOTDIR\n\
+                 fi\n\
+                 _negiko_zdot=${ZDOTDIR:-$HOME}\n\
+                 [[ -r \"$_negiko_zdot/.zshrc\" ]] && source \"$_negiko_zdot/.zshrc\"\n\
+                 [[ -r \"${NEGIKO_SHIM_ZDOTDIR}/congminal.zsh\" ]] && source \"${NEGIKO_SHIM_ZDOTDIR}/congminal.zsh\"\n\
+                 unset _negiko_zdot NEGIKO_USER_ZDOTDIR NEGIKO_SHIM_ZDOTDIR\n",
+            )?;
+            Ok(())
+        })();
+        if setup.is_ok() {
+            let mut cmd = CommandBuilder::new(&default_shell);
+            if cfg!(target_os = "macos") {
+                cmd.arg("-l");
+            }
+            if let Ok(orig) = std::env::var("ZDOTDIR")
+                && !orig.is_empty()
+            {
+                cmd.env("NEGIKO_USER_ZDOTDIR", orig);
+            }
+            cmd.env("NEGIKO_SHIM_ZDOTDIR", &zdot_dir);
+            cmd.env("ZDOTDIR", &zdot_dir);
+            return cmd;
+        }
+    } else if shell_name == "bash"
+        && let Ok(dir) = prepare_shell_shim_dir()
+    {
+        let bash_dir = dir.join("bash");
+        let setup = (|| -> std::io::Result<()> {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::create_dir_all(&bash_dir)?;
+            let _ = std::fs::set_permissions(&bash_dir, std::fs::Permissions::from_mode(0o700));
+            write_shell_file(
+                &bash_dir.join("congminal.bash"),
+                negiko_term::shell_integration::BASH,
+            )?;
+            write_shell_file(
+                &bash_dir.join("bashrc"),
+                "[[ -r /etc/profile ]] && source /etc/profile\n\
+                 for _negiko_prof in \"$HOME/.bash_profile\" \"$HOME/.bash_login\" \"$HOME/.profile\"; do\n\
+                   if [[ -r \"$_negiko_prof\" ]]; then\n\
+                     source \"$_negiko_prof\"\n\
+                     break\n\
+                   fi\n\
+                 done\n\
+                 unset _negiko_prof\n\
+                 [[ -r \"$HOME/.bashrc\" ]] && source \"$HOME/.bashrc\"\n\
+                 [[ -r \"${NEGIKO_SHIM_DIR}/congminal.bash\" ]] && source \"${NEGIKO_SHIM_DIR}/congminal.bash\"\n\
+                 unset NEGIKO_SHIM_DIR\n",
+            )?;
+            Ok(())
+        })();
+        if setup.is_ok() {
+            let mut cmd = CommandBuilder::new(&default_shell);
+            cmd.arg("--rcfile");
+            cmd.arg(bash_dir.join("bashrc"));
+            cmd.arg("-i");
+            cmd.env("NEGIKO_SHIM_DIR", &bash_dir);
+            return cmd;
+        }
+    }
+
+    CommandBuilder::new_default_prog()
+}
+
+#[cfg(not(unix))]
+fn build_default_interactive_shell() -> CommandBuilder {
+    CommandBuilder::new_default_prog()
+}
+
+fn configure_pty_env(cmd: &mut CommandBuilder) {
+    for key in SCRUB_TERMINAL_ENV {
+        cmd.env_remove(key);
+    }
+    cmd.env("PATH", crate::config::enriched_path());
+    cmd.env("TERM", "xterm-256color");
+    cmd.env("COLORTERM", "truecolor");
+    cmd.env("TERM_PROGRAM", "Negiko");
+    cmd.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
+    cmd.env("LC_TERMINAL", "Negiko");
+    cmd.env("LC_TERMINAL_VERSION", env!("CARGO_PKG_VERSION"));
+}
+
 struct Session {
     shared: bool,
     shell_pid: Option<u32>,
@@ -67,14 +240,12 @@ impl PtyManager {
                 cmd
             } else {
                 ensure!(args.is_empty(), "shell arguments require a program");
-                CommandBuilder::new_default_prog()
+                build_default_interactive_shell()
             };
             if let Some(cwd) = cwd {
                 cmd.cwd(cwd);
             }
-            cmd.env("PATH", crate::config::enriched_path());
-            cmd.env("TERM", "xterm-256color");
-            cmd.env("COLORTERM", "truecolor");
+            configure_pty_env(&mut cmd);
             let mut child = pair.slave.spawn_command(cmd)?;
             let shell_pid = child.process_id();
             drop(pair.slave);
@@ -238,5 +409,26 @@ impl PtyManager {
         for session in self.pool.lock().unwrap().values() {
             let _ = session.killer.lock().unwrap().kill();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn configure_pty_env_sets_negiko_and_scrubs_outer_terminal_vars() {
+        let mut cmd = CommandBuilder::new("/bin/sh");
+        cmd.env("GHOSTTY_RESOURCES_DIR", "/Applications/Ghostty.app");
+        cmd.env("ITERM_SESSION_ID", "w0t0p0:12345");
+        cmd.env("KITTY_WINDOW_ID", "7");
+        configure_pty_env(&mut cmd);
+        assert_eq!(cmd.get_env("TERM_PROGRAM"), Some(OsStr::new("Negiko")));
+        assert_eq!(cmd.get_env("LC_TERMINAL"), Some(OsStr::new("Negiko")));
+        assert_eq!(cmd.get_env("COLORTERM"), Some(OsStr::new("truecolor")));
+        assert_eq!(cmd.get_env("GHOSTTY_RESOURCES_DIR"), None);
+        assert_eq!(cmd.get_env("ITERM_SESSION_ID"), None);
+        assert_eq!(cmd.get_env("KITTY_WINDOW_ID"), None);
     }
 }

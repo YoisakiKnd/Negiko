@@ -7,8 +7,8 @@ use bytemuck::{Pod, Zeroable};
 use std::collections::{HashMap, HashSet};
 use wgpu::*;
 
-pub const CELL_WIDTH: f32 = 8.;
-pub const CELL_HEIGHT: f32 = 18.;
+pub const CELL_WIDTH: f32 = 9.;
+pub const CELL_HEIGHT: f32 = 20.;
 const FONT: &[u8; 1024 * 2048] = include_bytes!("../assets/negiko-bmp.bin");
 pub const FONT_LICENSE: &str = concat!(
     include_str!("../assets/NOTICE.txt"),
@@ -16,28 +16,30 @@ pub const FONT_LICENSE: &str = concat!(
     include_str!("../assets/OFL-1.1.txt")
 );
 type Rgb = [u8; 3];
-const FG: Rgb = [220, 231, 228];
-const BG: Rgb = [15, 25, 29];
-const CURSOR_COLOR: Rgb = [112, 234, 190];
+pub const FG: Rgb = [0xDC, 0xE3, 0xED];
+pub const BG: Rgb = [0x17, 0x1B, 0x22];
+pub const CURSOR_COLOR: Rgb = [0xB7, 0xD8, 0xFF];
+pub const SELECTION_BG: Rgb = [0x30, 0x4B, 0x67];
+pub const SELECTION_FG: Rgb = [0xF7, 0xF9, 0xFC];
 const SEARCH_MATCH_BG: Rgb = [120, 82, 18];
 const SEARCH_CURRENT_BG: Rgb = [45, 212, 191];
-const ANSI: [Rgb; 16] = [
-    [0, 0, 0],
-    [205, 49, 49],
-    [13, 188, 121],
-    [229, 229, 16],
-    [36, 114, 200],
-    [188, 63, 188],
-    [17, 168, 205],
-    [229, 229, 229],
-    [102, 102, 102],
-    [241, 76, 76],
-    [35, 209, 139],
-    [245, 245, 67],
-    [59, 142, 234],
-    [214, 112, 214],
-    [41, 184, 219],
-    [255, 255, 255],
+pub const ANSI: [Rgb; 16] = [
+    [0x10, 0x13, 0x18],
+    [0xF4, 0x77, 0x83],
+    [0x79, 0xCE, 0x9A],
+    [0xE5, 0xBD, 0x74],
+    [0x82, 0xAE, 0xFA],
+    [0xCB, 0x9D, 0xEA],
+    [0x66, 0xC9, 0xCD],
+    [0xDC, 0xE3, 0xED],
+    [0x81, 0x8D, 0x9E],
+    [0xFF, 0xA4, 0xA8],
+    [0x9A, 0xE5, 0xB5],
+    [0xF5, 0xD6, 0x9B],
+    [0xA3, 0xC6, 0xFF],
+    [0xDF, 0xBA, 0xFF],
+    [0x93, 0xE4, 0xE6],
+    [0xF7, 0xF9, 0xFC],
 ];
 fn rgb(color: Color, default: Rgb) -> Rgb {
     match color {
@@ -111,9 +113,9 @@ pub struct Viewport {
 }
 
 impl Quad {
-    // Bold/italic masks need shader dilation/shear in addition to coverage.
+    // Route all glyphs (normal, bold, italic, wide, emoji, non-BMP) through Glyphs.
     fn cached(&self) -> bool {
-        self.glyph[0] != 0 && self.glyph[1] < 2
+        self.glyph[0] != 0
     }
 }
 
@@ -130,7 +132,13 @@ fn ndc_rect(x: f32, y: f32, w: f32, h: f32, view: Viewport) -> [f32; 4] {
 }
 
 impl Line {
-    fn rebuild(&mut self, screen: &ScreenState, row: u16, view: Viewport) {
+    fn rebuild(
+        &mut self,
+        screen: &ScreenState,
+        row: u16,
+        view: Viewport,
+        glyphs: &mut glyphs::Glyphs,
+    ) {
         self.background.clear();
         self.ink.clear();
         let make = |x: f32, y: f32, w: f32, h: f32, color: Rgb, glyph: [u32; 2]| Quad {
@@ -157,13 +165,21 @@ impl Line {
                 .is_some_and(|(a, b)| a.min(b) <= last && (row, col) <= a.max(b));
             let search_hit = screen.search_match_at(row, col);
             let cursor_here = screen.cursor_visible() && (row, col) <= cursor && cursor <= last;
-            let mut fg = rgb(cell.fgcolor(), FG);
+            let fg_color = match cell.fgcolor() {
+                Color::Idx(i) if cell.bold() && i < 8 => Color::Idx(i + 8),
+                other => other,
+            };
+            let mut fg = rgb(fg_color, FG);
             let mut bg = rgb(cell.bgcolor(), BG);
             if cell.dim() {
-                fg = fg.map(|n| n / 2)
+                fg = fg.map(|n| (u16::from(n) * 2 / 3) as u8);
             }
-            if cell.inverse() ^ selected {
-                std::mem::swap(&mut fg, &mut bg)
+            if cell.inverse() {
+                std::mem::swap(&mut fg, &mut bg);
+            }
+            if selected {
+                bg = SELECTION_BG;
+                fg = SELECTION_FG;
             }
             match search_hit {
                 SearchMatchKind::None => {}
@@ -186,13 +202,15 @@ impl Line {
             }
             let style =
                 u32::from(wide) | u32::from(cell.bold()) << 1 | u32::from(cell.italic()) << 2;
-            for c in cell.contents().chars().filter(|&c| c != ' ') {
-                let code = if c as u32 > 0xffff { 0xfffd } else { c as u32 };
+            let text = cell.contents();
+            if !text.is_empty() && text.chars().any(|c| c != ' ') {
+                let id = glyphs.intern(text, style as u8);
                 self.ink
-                    .push(make(x, y + 1., width, 16., fg, [code, style]));
+                    .push(make(x, y, width, CELL_HEIGHT, fg, [u32::from(id), style]));
             }
             if cell.underline() {
-                self.ink.push(make(x, y + 16., width, 1., fg, [0, 0]));
+                self.ink
+                    .push(make(x, y + CELL_HEIGHT - 2., width, 1., fg, [0, 0]));
             }
             if cursor_here {
                 match cursor_shape {
@@ -380,13 +398,18 @@ impl Renderer {
     pub fn update(&mut self, screen: &mut ScreenState, mut view: Viewport) {
         // Glyphon rasterizes from these same physical quad dimensions.
         view.scale *= screen.zoom();
-        let all =
-            self.last.replace(view) != Some(view) || self.lines.len() != screen.size().0 as usize;
+        let reset = self.glyphs.needs_reset();
+        if reset {
+            self.glyphs.reset_interner();
+        }
+        let all = reset
+            || self.last.replace(view) != Some(view)
+            || self.lines.len() != screen.size().0 as usize;
         self.lines
             .resize_with(screen.size().0 as usize, Line::default);
         for (row, line) in self.lines.iter_mut().enumerate() {
             if all || screen.dirty_rows().contains(&(row as u16)) {
-                line.rebuild(screen, row as u16, view)
+                line.rebuild(screen, row as u16, view, &mut self.glyphs)
             }
         }
 
@@ -524,9 +547,9 @@ impl Renderer {
                 resolve_target: None,
                 ops: Operations {
                     load: LoadOp::Clear(wgpu::Color {
-                        r: 15. / 255.,
-                        g: 25. / 255.,
-                        b: 29. / 255.,
+                        r: f64::from(BG[0]) / 255.,
+                        g: f64::from(BG[1]) / 255.,
+                        b: f64::from(BG[2]) / 255.,
                         a: 1.,
                     }),
                     store: StoreOp::Store,
@@ -587,5 +610,23 @@ impl Renderer {
             pass.set_vertex_buffer(0, self.image_instances.slice(i as u64 * stride..));
             pass.draw(0..4, 0..1);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn congminal_palette_and_cell_metrics() {
+        assert_eq!(CELL_WIDTH, 9.0);
+        assert_eq!(CELL_HEIGHT, 20.0);
+        assert_eq!(BG, [0x17, 0x1B, 0x22]);
+        assert_eq!(FG, [0xDC, 0xE3, 0xED]);
+        assert_eq!(CURSOR_COLOR, [0xB7, 0xD8, 0xFF]);
+        assert_eq!(SELECTION_BG, [0x30, 0x4B, 0x67]);
+        assert_eq!(ANSI[0], [0x10, 0x13, 0x18]);
+        assert_eq!(ANSI[1], [0xF4, 0x77, 0x83]);
+        assert_eq!(ANSI[15], [0xF7, 0xF9, 0xFC]);
     }
 }

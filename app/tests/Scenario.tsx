@@ -757,9 +757,10 @@ const dial: Dial = async (url) => {
               ['vscode', 'cursor', 'zed'].includes(p.app)
             )
               return reply({ op: 'ack' });
-            if (p.app !== 'vscode' || p.target !== '/work') throw Error('Bad editor');
+            if (!['vscode', 'finder'].includes(p.app) || p.target !== '/work')
+              throw Error('Bad editor');
             reply({ op: 'ack' });
-            return send(Protocol.encodeBinary(2, pty, bytes('opened vscode')));
+            return send(Protocol.encodeBinary(2, pty, bytes('opened ' + p.app)));
           case 'local.run_recipe': {
             const run_id = uuid();
             if (p.recipe_id === 'watch') {
