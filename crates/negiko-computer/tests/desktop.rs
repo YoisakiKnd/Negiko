@@ -380,3 +380,36 @@ fn batch_stale_roi_and_sparse() -> anyhow::Result<()> {
     assert!(sparse.text.contains("sparse AX tree") && sparse.png_base64.is_none());
     Ok(())
 }
+
+#[test]
+fn quick_capture_uses_only_validated_window_without_baseline() -> anyhow::Result<()> {
+    let mock = fixture();
+    let mut session = ComputerSession::with_mock(mock.clone());
+    let negiko_protocol::ControlOp::ComputerWindowCaptured {
+        window_id,
+        width,
+        height,
+        title,
+        app_name,
+        png_base64,
+        ..
+    } = session.capture_window_quick()?
+    else {
+        panic!()
+    };
+    assert_eq!((window_id, width, height), (55, 960, 640));
+    assert_eq!((title.as_str(), app_name.as_str()), ("Studio", "Music"));
+    assert!(png_base64.starts_with("iVBORw0KGgo"));
+    mock.edit(|tree| tree.nodes[1].secure = true);
+    assert!(session.capture_window_quick().is_err());
+    mock.edit(|tree| {
+        tree.nodes[1].secure = false;
+        tree.app.bundle_id = "com.apple.Terminal".into()
+    });
+    assert!(
+        ComputerSession::with_mock(mock)
+            .capture_window_quick()
+            .is_err()
+    );
+    Ok(())
+}

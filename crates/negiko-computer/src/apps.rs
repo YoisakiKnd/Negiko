@@ -12,7 +12,7 @@ pub fn list_apps() -> Result<Vec<DesktopAppInfo>> {
     }
 }
 
-pub fn launch_background(bundle_id: &str) -> Result<DesktopAppInfo> {
+pub fn validate_bundle(bundle_id: &str) -> Result<()> {
     ensure!(
         bundle_id.len() <= 255
             && bundle_id.contains('.')
@@ -22,7 +22,10 @@ pub fn launch_background(bundle_id: &str) -> Result<DesktopAppInfo> {
             }),
         "invalid bundle ID"
     );
-    gate::allowed_name(bundle_id)?;
+    gate::allowed_name(bundle_id)
+}
+pub fn launch_background(bundle_id: &str) -> Result<DesktopAppInfo> {
+    validate_bundle(bundle_id)?;
     #[cfg(target_os = "macos")]
     {
         crate::macos::launch(bundle_id)

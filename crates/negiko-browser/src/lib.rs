@@ -3,11 +3,13 @@
 mod actions;
 mod cdp;
 mod diff;
+mod extension;
 mod gate;
 mod launcher;
 #[cfg(test)]
 mod lifecycle_tests;
 mod network;
+mod relay;
 mod snapshot;
 use actions::StepTarget;
 use anyhow::{Context, Result, ensure};
@@ -15,8 +17,11 @@ use cdp::Cdp;
 pub use gate::OperatorDecision;
 use gate::{Pending, Risk, Stop};
 pub use launcher::{BrowserOptions, discover};
-pub use negiko_protocol::{BrowserGate, BrowserOutput, BrowserStep, WaitCondition};
-pub use network::validate_url;
+pub use negiko_protocol::{
+    BrowserDriverMode, BrowserEngineConfig, BrowserGate, BrowserOutput, BrowserStep, WaitCondition,
+};
+pub use network::{validate_url, validate_url_with_ports};
+pub use relay::BrowserRelay;
 use serde_json::json;
 use snapshot::{Refs, Snapshot};
 
@@ -26,6 +31,7 @@ pub struct BrowserSession {
     context: String,
     _proxy: Option<network::Proxy>,
     private: bool,
+    config: BrowserEngineConfig,
     refs: Refs,
     baseline: Option<Snapshot>,
     stop: Option<BrowserGate>,
@@ -33,13 +39,35 @@ pub struct BrowserSession {
 }
 impl BrowserSession {
     pub async fn open(opts: BrowserOptions) -> Result<Self> {
+        Self::open_configured(opts, BrowserEngineConfig::default(), None).await
+    }
+    pub async fn open_configured(
+        mut opts: BrowserOptions,
+        config: BrowserEngineConfig,
+        relay: Option<&BrowserRelay>,
+    ) -> Result<Self> {
+        if config.driver == BrowserDriverMode::ExtensionRelay {
+            ensure!(
+                !opts.allow_private_network,
+                "relay requires explicit local ports"
+            );
+            let cdp = relay
+                .context("relay not started")?
+                .open(&config.allowed_local_ports)
+                .await?;
+            return Self::initialize(cdp, None, String::new(), None, false, config).await;
+        }
+        if let Some(path) = &config.chrome_path {
+            opts.executable = Some(path.into());
+        }
+        opts.headless &= config.headless;
         let (endpoint, managed) = launcher::launch(&opts).await?;
         let mut cdp = Cdp::connect(&endpoint).await?;
         let mut params = json!({"disposeOnDetach":true});
         let proxy = if opts.allow_private_network {
             None
         } else {
-            let proxy = network::Proxy::start().await?;
+            let proxy = network::Proxy::start(config.allowed_local_ports.clone()).await?;
             params["proxyServer"] = json!(proxy.url);
             params["proxyBypassList"] = json!("<-loopback>");
             Some(proxy)
@@ -79,11 +107,29 @@ impl BrowserSession {
             json!({"discover":true,"filter":[{"type":"page"}]}),
         )
         .await?;
+        Self::initialize(
+            cdp,
+            managed,
+            context,
+            proxy,
+            opts.allow_private_network,
+            config,
+        )
+        .await
+    }
+    async fn initialize(
+        cdp: Cdp,
+        managed: Option<launcher::Managed>,
+        context: String,
+        proxy: Option<network::Proxy>,
+        private: bool,
+        config: BrowserEngineConfig,
+    ) -> Result<Self> {
         cdp.call("Page.enable", json!({})).await?;
         cdp.call("Accessibility.enable", json!({})).await?;
         cdp.call(
             "Emulation.setDeviceMetricsOverride",
-            json!({"width":1280,"height":800,"deviceScaleFactor":1,"mobile":false}),
+            json!({"width":config.viewport_w,"height":config.viewport_h,"deviceScaleFactor":1,"mobile":false}),
         )
         .await?;
         Ok(Self {
@@ -91,7 +137,8 @@ impl BrowserSession {
             managed,
             context,
             _proxy: proxy,
-            private: opts.allow_private_network,
+            private,
+            config,
             refs: Refs::default(),
             baseline: None,
             stop: None,
@@ -102,6 +149,9 @@ impl BrowserSession {
         self.managed.as_ref()?.pid()
     }
     pub async fn close(mut self) -> Result<()> {
+        if self.config.driver == BrowserDriverMode::ExtensionRelay {
+            return self.cdp.close_relay().await;
+        }
         let result = self
             .cdp
             .root(
@@ -149,7 +199,7 @@ impl BrowserSession {
             label.push(' ');
             label.push_str(&option);
         }
-        if !gate::risky(&label) {
+        if !self.config.require_high_risk_approval || !gate::risky(&label) {
             return Ok(None);
         }
         let action = match step {

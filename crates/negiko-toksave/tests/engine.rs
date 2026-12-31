@@ -230,7 +230,7 @@ fn concurrent_ledger() {
     assert_eq!(s.dedup_hits, 400);
     assert_eq!(
         s,
-        serde_json::from_value(serde_json::to_value(s).unwrap()).unwrap()
+        serde_json::from_value(serde_json::to_value(&s).unwrap()).unwrap()
     );
 }
 #[test]

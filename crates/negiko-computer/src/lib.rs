@@ -12,6 +12,7 @@ mod gate;
 #[allow(unsafe_code)]
 mod macos;
 mod mock;
+pub mod policy;
 
 use anyhow::{Context, Result, ensure};
 pub use apps::{launch_background, list_apps};
@@ -55,6 +56,7 @@ pub struct ComputerSession {
     next: u64,
     pending: Option<Pending>,
     identity: Option<(String, String)>,
+    strict_high_risk: bool,
 }
 impl ComputerSession {
     pub fn new(pid: u32, window_id: u32) -> Self {
@@ -67,6 +69,7 @@ impl ComputerSession {
             next: 0,
             pending: None,
             identity: None,
+            strict_high_risk: true,
         }
     }
     pub fn with_mock(mock: MockDesktopBackend) -> Self {
@@ -75,6 +78,44 @@ impl ComputerSession {
             mock: Some(mock),
             ..Self::new(tree.app.pid, tree.window.window_id)
         }
+    }
+    pub fn set_strict_high_risk(&mut self, strict: bool) {
+        self.strict_high_risk = strict;
+    }
+    /// Pin the same PID, app and window checked by the host before any AX operation.
+    pub fn target(&mut self) -> Result<(DesktopAppInfo, WindowSummary)> {
+        gate::pid(self.pid)?;
+        let (app, window) = if let Some(mock) = &self.mock {
+            let tree = mock.tree();
+            tree.validate(self.pid, self.window)?;
+            (tree.app, tree.window)
+        } else {
+            #[cfg(target_os = "macos")]
+            {
+                (
+                    macos::identify(self.pid)?,
+                    macos::window(self.pid, self.window)?,
+                )
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                return Err(Block(ComputerGate::UnsupportedPlatform {
+                    guidance: doctor().guidance,
+                })
+                .into());
+            }
+        };
+        self.pin(&app)?;
+        Ok((app, window))
+    }
+    fn pin(&mut self, app: &DesktopAppInfo) -> Result<()> {
+        let now = (app.bundle_id.clone(), app.name.clone());
+        ensure!(
+            self.identity.as_ref().is_none_or(|v| v == &now),
+            "application identity changed"
+        );
+        self.identity = Some(now);
+        Ok(())
     }
     fn read(&mut self) -> Result<(Frame, Snapshot)> {
         gate::pid(self.pid)?;
@@ -99,12 +140,7 @@ impl ComputerSession {
         };
         let tree = &frame.tree;
         tree.validate(self.pid, self.window)?;
-        let now = (tree.app.bundle_id.clone(), tree.app.name.clone());
-        ensure!(
-            self.identity.as_ref().is_none_or(|v| v == &now),
-            "application identity changed"
-        );
-        self.identity = Some(now);
+        self.pin(&tree.app)?;
         let snapshot = collapse::collapse(tree, self.baseline.as_ref(), &mut self.next)?;
         Ok((frame, snapshot))
     }
@@ -178,7 +214,8 @@ impl ComputerSession {
                     {
                         return Err(gate::deny("protected input field"));
                     }
-                    if let Some(mut risk) = gate::risk(epoch, step, &live, target)?
+                    if self.strict_high_risk
+                        && let Some(mut risk) = gate::risk(epoch, step, &live, target)?
                         && !grant.is_some_and(|g| g.allows(&risk))
                     {
                         risk.session = self.approval_epoch;
@@ -230,6 +267,49 @@ impl ComputerSession {
             other => other,
         }
     }
+    pub fn capture_window_quick(&mut self) -> Result<negiko_protocol::ControlOp> {
+        self.pending = None;
+        self.approval_epoch = Uuid::new_v4();
+        let (frame, _) = self.read()?;
+        let win = &frame.tree.window;
+        let region = Rect {
+            x: 0,
+            y: 0,
+            ..win.bounds
+        };
+        let bytes = self.capture_frame(&frame, region)?;
+        let header = png::Decoder::new(std::io::Cursor::new(&bytes)).read_info()?;
+        let (width, height) = header.info().size();
+        Ok(negiko_protocol::ControlOp::ComputerWindowCaptured {
+            pid: self.pid,
+            window_id: self.window,
+            title: win.title.clone(),
+            app_name: frame.tree.app.name.clone(),
+            width,
+            height,
+            png_base64: STANDARD.encode(bytes),
+        })
+    }
+    fn capture_frame(&self, frame: &Frame, region: Rect) -> Result<Vec<u8>> {
+        ensure!(
+            !frame.tree.nodes.iter().any(|n| n.secure),
+            "window contains a protected field"
+        );
+        let bytes = if let Some(mock) = &self.mock {
+            mock.capture(region)?
+        } else {
+            #[cfg(target_os = "macos")]
+            {
+                macos::capture(frame, region)?
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                anyhow::bail!("native capture requires macOS")
+            }
+        };
+
+        Ok(bytes)
+    }
     pub fn capture_screenshot(
         &mut self,
         target_ref: Option<&str>,
@@ -247,22 +327,7 @@ impl ComputerSession {
                 target_ref,
                 roi,
             )?;
-            ensure!(
-                !frame.tree.nodes.iter().any(|n| n.secure),
-                "window contains a protected field"
-            );
-            let bytes = if let Some(mock) = &self.mock {
-                mock.capture(region)?
-            } else {
-                #[cfg(target_os = "macos")]
-                {
-                    macos::capture(&frame, region)?
-                }
-                #[cfg(not(target_os = "macos"))]
-                {
-                    anyhow::bail!("native capture requires macOS")
-                }
-            };
+            let bytes = self.capture_frame(&frame, region)?;
             Ok(ComputerReport {
                 png_base64: Some(STANDARD.encode(bytes)),
                 ..Default::default()

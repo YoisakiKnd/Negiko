@@ -15,6 +15,8 @@ pub mod provider;
 pub mod rpc;
 pub mod studio;
 pub mod thread;
+pub mod v7_engines;
+pub use v7_engines::*;
 
 pub use binary::*;
 pub use cli::*;

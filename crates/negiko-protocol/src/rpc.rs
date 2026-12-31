@@ -79,6 +79,76 @@ pub struct ControlFrame {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", deny_unknown_fields)]
 pub enum ControlOp {
+    #[serde(rename = "token.savings_reset")]
+    TokenSavingsReset,
+    #[serde(rename = "token.preview_compress")]
+    TokenPreviewCompress {
+        kind: String,
+        target: String,
+        content: String,
+        #[serde(default)]
+        budget_tokens: Option<u32>,
+    },
+    #[serde(rename = "token.preview_compressed")]
+    TokenPreviewCompressed {
+        compressed: String,
+        raw_tokens: u64,
+        compressed_tokens: u64,
+        saved_tokens: u64,
+        duration_us: u64,
+    },
+    #[serde(rename = "browser.config_get")]
+    BrowserConfigGet,
+    #[serde(rename = "browser.config_set")]
+    BrowserConfigSet { config: crate::BrowserEngineConfig },
+    #[serde(rename = "browser.config_state")]
+    BrowserConfigState {
+        config: crate::BrowserEngineConfig,
+        relay: crate::BrowserRelayStatus,
+    },
+    #[serde(rename = "browser.relay_export")]
+    BrowserRelayExport,
+    #[serde(rename = "browser.relay_token")]
+    BrowserRelayToken,
+    #[serde(rename = "browser.relay_rotate_token")]
+    BrowserRelayRotateToken,
+    #[serde(rename = "browser.relay_token_value")]
+    BrowserRelayTokenValue { token: String },
+    #[serde(rename = "browser.relay_launch")]
+    BrowserRelayLaunch,
+    #[serde(rename = "computer.config_get")]
+    ComputerConfigGet,
+    #[serde(rename = "computer.config_set")]
+    ComputerConfigSet { config: crate::ComputerEngineConfig },
+    #[serde(rename = "computer.config_state")]
+    ComputerConfigState {
+        config: crate::ComputerEngineConfig,
+        approvals: Vec<crate::ApprovedAppEntry>,
+    },
+    #[serde(rename = "computer.approval_grant")]
+    ComputerApprovalGrant { bundle_id: String, app_name: String },
+    #[serde(rename = "computer.approval_revoke")]
+    ComputerApprovalRevoke { bundle_id: String },
+    #[serde(rename = "computer.action_log_query")]
+    ComputerActionLogQuery,
+    #[serde(rename = "computer.action_log")]
+    ComputerActionLog {
+        entries: Vec<crate::ComputerActionLogEntry>,
+    },
+    #[serde(rename = "computer.open_privacy")]
+    ComputerOpenPrivacy { pane: String },
+    #[serde(rename = "computer.capture_window_quick")]
+    ComputerCaptureWindowQuick { pid: u32, window_id: u32 },
+    #[serde(rename = "computer.window_captured")]
+    ComputerWindowCaptured {
+        pid: u32,
+        window_id: u32,
+        title: String,
+        app_name: String,
+        width: u32,
+        height: u32,
+        png_base64: String,
+    },
     #[serde(rename = "computer.doctor")]
     ComputerDoctor,
     #[serde(rename = "computer.list_apps")]

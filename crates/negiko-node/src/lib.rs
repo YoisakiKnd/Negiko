@@ -44,6 +44,33 @@ use std::{
 use tokio::sync::{broadcast, oneshot, watch};
 use uuid::Uuid;
 
+/// Programmatic nodes without ConfigPaths keep engine settings in memory.
+fn engine_load<T: serde::de::DeserializeOwned + Default>(
+    path: Option<&std::path::Path>,
+) -> Result<T> {
+    let Some(path) = path else {
+        return Ok(T::default());
+    };
+    match std::fs::read(path) {
+        Ok(data) => {
+            Ok(serde_json::from_slice(&data)
+                .with_context(|| format!("reading {}", path.display()))?)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
+        Err(e) => Err(e.into()),
+    }
+}
+fn engine_save(path: Option<&std::path::Path>, value: &impl serde::Serialize) -> Result<()> {
+    if let Some(path) = path {
+        let dir = path.parent().context("missing data directory")?;
+        std::fs::create_dir_all(dir)?;
+        let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+        serde_json::to_writer_pretty(&mut temp, value)?;
+        temp.persist(path)?;
+    }
+    Ok(())
+}
+
 /// Assigned by the transport, never deserialized from a peer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Origin {
@@ -197,8 +224,18 @@ impl NodeHandle {
             hub: Some(broadcast::channel(EVENT_CAPACITY).0),
         };
         Ok(Self(Arc::new(Core {
-            computers: Default::default(),
-            browsers: Default::default(),
+            computers: computer::ComputerSessionManager::new(
+                config
+                    .paths
+                    .as_ref()
+                    .map(|p| p.directory.join("computer_config.json")),
+            )?,
+            browsers: browser::BrowserSessionManager::new(
+                config
+                    .paths
+                    .as_ref()
+                    .map(|p| p.directory.join("browser_config.json")),
+            )?,
             mcp: Default::default(),
             auth: Default::default(),
             transfers: sftp::SftpTransferService::new()?,
@@ -437,7 +474,14 @@ impl NodeHandle {
         self.authorize(origin)?;
         let core = &self.0;
         let reply = match op {
-            op @ (Op::ComputerDoctor
+            op @ (Op::ComputerConfigGet
+            | Op::ComputerConfigSet { .. }
+            | Op::ComputerApprovalGrant { .. }
+            | Op::ComputerApprovalRevoke { .. }
+            | Op::ComputerOpenPrivacy { .. }
+            | Op::ComputerCaptureWindowQuick { .. }
+            | Op::ComputerActionLogQuery
+            | Op::ComputerDoctor
             | Op::ComputerListApps
             | Op::ComputerLaunchApp { .. }
             | Op::ComputerSnapshot { .. }
@@ -447,7 +491,13 @@ impl NodeHandle {
             | Op::ComputerClose { .. }
             | Op::BotComputerToolCall { .. }
             | Op::ComputerDecide { .. }) => self.computer_request(origin, id, op).await?,
-            op @ (Op::BrowserOpen { .. }
+            op @ (Op::BrowserConfigGet
+            | Op::BrowserConfigSet { .. }
+            | Op::BrowserRelayToken
+            | Op::BrowserRelayRotateToken
+            | Op::BrowserRelayExport
+            | Op::BrowserRelayLaunch
+            | Op::BrowserOpen { .. }
             | Op::BrowserSnapshot { .. }
             | Op::BrowserAct { .. }
             | Op::BrowserBatch { .. }
@@ -464,6 +514,23 @@ impl NodeHandle {
             | Op::SftpTransferEnqueue { .. }
             | Op::SftpTransferCancel { .. }
             | Op::SftpQueueQuery) => self.transfer_op(origin, op).await?,
+            Op::TokenSavingsReset => {
+                ensure!(origin == Origin::Local, "local operator required");
+                Op::TokenSavingsState {
+                    snapshot: core.savings.reset().await?,
+                }
+            }
+            Op::TokenPreviewCompress {
+                kind,
+                target,
+                content,
+                budget_tokens,
+            } => {
+                tokio::task::spawn_blocking(move || {
+                    savings::preview_compress(&kind, &target, &content, budget_tokens)
+                })
+                .await??
+            }
             Op::TokenSavingsQuery => Op::TokenSavingsState {
                 snapshot: core.savings.snapshot(None),
             },
@@ -956,10 +1023,21 @@ impl NodeHandle {
                 tokio::spawn(async move {
                     let emit = |event| bus.emit(&id, Op::BotEvent { thread_id, event });
                     let stream = async {
-                        let mut delta = negiko_toksave::project_observations(&mut thread.messages);
+                        let ledger = negiko_toksave::TokenSavingsLedger::default();
+                        ledger.merge(negiko_toksave::project_observations(&mut thread.messages));
+                        let started = std::time::Instant::now();
                         let (tools, schema_saved) =
                             negiko_toksave::project_tools(tools, &thread.messages);
-                        delta.lazy_schema_saved_tokens = schema_saved;
+                        if schema_saved > 0 {
+                            ledger.record_source(
+                                "lazy_schema",
+                                schema_saved,
+                                0,
+                                false,
+                                started.elapsed().as_micros() as u64,
+                            );
+                        }
+                        let mut delta = ledger.snapshot();
                         let mut req = LlmRequest::new(&model, &thread);
                         req.max_output_tokens = max_output_tokens;
                         req.parse_think_tags = parse_think_tags;
@@ -990,7 +1068,7 @@ impl NodeHandle {
                                         u.input_tokens.saturating_sub(u.cache_read_input_tokens)
                                     };
                                 }
-                                savings.record(Some(thread_id), delta).await;
+                                savings.record(Some(thread_id), delta.clone()).await;
                             }
                             emit(event);
                         }

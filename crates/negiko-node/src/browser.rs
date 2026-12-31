@@ -4,8 +4,8 @@ use crate::{NodeHandle, Origin};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use negiko_browser::{
-    BrowserGate, BrowserOptions, BrowserOutput, BrowserSession, BrowserStep, OperatorDecision,
-    validate_url,
+    BrowserDriverMode, BrowserEngineConfig, BrowserGate, BrowserOptions, BrowserOutput,
+    BrowserRelay, BrowserSession, BrowserStep, OperatorDecision, validate_url_with_ports,
 };
 use negiko_protocol::{ControlOp as Op, PermissionKind, PermissionOption, UnifiedEvent};
 use negiko_toksave::TokenSavingsLedger;
@@ -40,13 +40,39 @@ struct Slot {
     tab: AsyncMutex<Tab>,
 }
 type Tabs = Mutex<HashMap<Uuid, Arc<Slot>>>;
+fn new_token() -> String {
+    format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
+}
+fn validate_config(config: &BrowserEngineConfig) -> Result<()> {
+    ensure!(
+        (1..=8192).contains(&config.viewport_w) && (1..=8192).contains(&config.viewport_h),
+        "invalid viewport"
+    );
+    ensure!(
+        config.webp_quality <= 100 && !config.allowed_local_ports.contains(&0),
+        "invalid quality or port"
+    );
+    if let Some(path) = &config.chrome_path {
+        ensure!(
+            std::path::Path::new(path).is_absolute(),
+            "expected absolute browser path"
+        );
+    }
+    Ok(())
+}
 pub struct BrowserSessionManager {
+    config: AsyncMutex<BrowserEngineConfig>,
+    path: Option<std::path::PathBuf>,
+    relay: tokio::sync::OnceCell<BrowserRelay>,
     tabs: Arc<Tabs>,
     capacity: Arc<Semaphore>,
 }
 impl Default for BrowserSessionManager {
     fn default() -> Self {
         Self {
+            config: Default::default(),
+            path: None,
+            relay: Default::default(),
             tabs: Default::default(),
             capacity: Arc::new(Semaphore::new(3)),
         }
@@ -68,6 +94,76 @@ fn tool_op(name: &str, mut args: Value) -> Result<Op> {
     Ok(serde_json::from_value(args)?)
 }
 impl BrowserSessionManager {
+    pub(crate) fn new(path: Option<std::path::PathBuf>) -> Result<Self> {
+        let config = crate::engine_load(path.as_deref())?;
+        validate_config(&config)?;
+        Ok(Self {
+            path,
+            config: AsyncMutex::new(config),
+            ..Default::default()
+        })
+    }
+    async fn relay(&self, restore: bool) -> Result<&BrowserRelay> {
+        self.relay
+            .get_or_try_init(|| async {
+                let dir = std::env::var_os("HOME")
+                    .or_else(|| std::env::var_os("USERPROFILE"))
+                    .map(std::path::PathBuf::from)
+                    .context("no home directory")?
+                    .join("Negiko/browser-extension");
+                let sync = restore && self.path.is_some() && dir.join("config.json").is_file();
+                let relay = BrowserRelay::bind(dir, 0, new_token()).await?;
+                // Refresh an already installed worker after a daemon restart (new port and token).
+                if sync {
+                    relay.export()?;
+                }
+                Ok(relay)
+            })
+            .await
+    }
+    async fn settings(&self, op: Op) -> Result<Op> {
+        let mut config = self.config.lock().await;
+        let relay = self
+            .relay(config.driver == BrowserDriverMode::ExtensionRelay)
+            .await?;
+        match op {
+            Op::BrowserConfigGet => (),
+            Op::BrowserConfigSet { config: next } => {
+                validate_config(&next)?;
+                crate::engine_save(self.path.as_deref(), &next)?;
+                *config = next;
+                // A previous policy must not survive a port revocation or driver change.
+                self.tabs
+                    .lock()
+                    .unwrap()
+                    .retain(|_, slot| slot.owner.origin == Origin::Hub);
+            }
+            Op::BrowserRelayExport => relay.export()?,
+            Op::BrowserRelayLaunch => relay.launch(config.chrome_path.as_ref().map(Into::into))?,
+            Op::BrowserRelayToken => {
+                return Ok(Op::BrowserRelayTokenValue {
+                    token: relay.token(),
+                });
+            }
+            Op::BrowserRelayRotateToken => {
+                relay.rotate(new_token())?;
+                if config.driver == BrowserDriverMode::ExtensionRelay {
+                    self.tabs
+                        .lock()
+                        .unwrap()
+                        .retain(|_, s| s.owner.origin == Origin::Hub);
+                }
+                return Ok(Op::BrowserRelayTokenValue {
+                    token: relay.token(),
+                });
+            }
+            _ => bail!("invalid browser settings operation"),
+        }
+        Ok(Op::BrowserConfigState {
+            config: config.clone(),
+            relay: relay.status(),
+        })
+    }
     pub(crate) fn clear_shared(&self) {
         self.tabs
             .lock()
@@ -140,17 +236,38 @@ impl BrowserSessionManager {
                 headless,
                 allow_private_network,
             } => {
-                validate_url(url, *allow_private_network).await?;
+                // Hub traffic never inherits local cookies, private ports, or a relaxed risk policy.
+                let settings = if owner.origin == Origin::Local {
+                    Some(self.config.lock().await)
+                } else {
+                    None
+                };
+                let config = if let Some(settings) = settings.as_deref() {
+                    settings.clone()
+                } else {
+                    BrowserEngineConfig::default()
+                };
+                validate_url_with_ports(url, *allow_private_network, &config.allowed_local_ports)
+                    .await?;
+                let relay = if config.driver == BrowserDriverMode::ExtensionRelay {
+                    Some(self.relay(true).await?)
+                } else {
+                    None
+                };
                 let permit = self
                     .capacity
                     .clone()
                     .try_acquire_owned()
                     .context("browser session limit reached")?;
-                let mut browser = BrowserSession::open(BrowserOptions {
-                    headless: *headless,
-                    allow_private_network: *allow_private_network,
-                    ..Default::default()
-                })
+                let mut browser = BrowserSession::open_configured(
+                    BrowserOptions {
+                        headless: *headless,
+                        allow_private_network: *allow_private_network,
+                        ..Default::default()
+                    },
+                    config,
+                    relay,
+                )
                 .await?;
                 let out = browser
                     .act(BrowserStep::Navigate { url: url.clone() }, true, None)
@@ -227,6 +344,18 @@ impl BrowserSessionManager {
 impl NodeHandle {
     pub(crate) async fn browser_request(&self, origin: Origin, id: &str, op: Op) -> Result<Op> {
         let manager = &self.0.browsers;
+        if matches!(
+            op,
+            Op::BrowserConfigGet
+                | Op::BrowserConfigSet { .. }
+                | Op::BrowserRelayToken
+                | Op::BrowserRelayRotateToken
+                | Op::BrowserRelayExport
+                | Op::BrowserRelayLaunch
+        ) {
+            ensure!(origin == Origin::Local, "browser settings are local only");
+            return manager.settings(op).await;
+        }
         let local = self.0.bus.scoped(Origin::Local);
         let (thread, request) = match op {
             Op::BotBrowserToolCall {
@@ -281,6 +410,7 @@ impl NodeHandle {
                 .await?;
             self.authorize(origin)?;
         }
+        let started = Instant::now();
         let (session_id, output, pending) = manager.run(Owner { origin, thread }, request).await?;
         if origin == Origin::Hub && self.authorize(origin).is_err() {
             manager.clear_shared();
@@ -322,7 +452,13 @@ impl NodeHandle {
         }
         if output.raw_tokens != 0 {
             let ledger = TokenSavingsLedger::default();
-            ledger.record_tool(output.raw_tokens, output.emitted_tokens, false);
+            ledger.record_source(
+                "browser_snapshot",
+                output.raw_tokens,
+                output.emitted_tokens,
+                false,
+                started.elapsed().as_micros() as u64,
+            );
             self.0
                 .savings
                 .record(Some(thread.unwrap_or(session_id)), ledger.snapshot())

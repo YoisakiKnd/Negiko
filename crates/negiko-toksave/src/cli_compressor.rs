@@ -237,7 +237,7 @@ fn search(raw: &str, budget: u64) -> String {
     if directory { window(&out, budget) } else { out }
 }
 
-fn window(raw: &str, budget: u64) -> String {
+pub fn window(raw: &str, budget: u64) -> String {
     if estimate_tokens(raw) <= budget {
         return raw.into();
     }

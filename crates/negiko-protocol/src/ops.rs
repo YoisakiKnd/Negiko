@@ -111,7 +111,7 @@ pub struct SftpTransfer {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TokenSavingsSnapshot {
     pub raw_tool_tokens: u64,
@@ -122,6 +122,10 @@ pub struct TokenSavingsSnapshot {
     pub provider_cache_read_tokens: u64,
     pub provider_cache_write_tokens: u64,
     pub provider_uncached_input_tokens: u64,
+    #[serde(default)]
+    pub by_source: Vec<crate::TokenSavingsBySource>,
+    #[serde(default)]
+    pub recent: Vec<crate::TokenSavingsEvent>,
 }
 impl TokenSavingsSnapshot {
     pub fn cache_hit_ratio_bps(&self) -> u64 {

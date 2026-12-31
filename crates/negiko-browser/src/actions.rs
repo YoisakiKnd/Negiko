@@ -2,7 +2,7 @@ use crate::{
     BrowserSession, BrowserStep as Step, WaitCondition,
     cdp::Cdp,
     gate,
-    network::validate_url,
+    network::validate_url_with_ports,
     snapshot::{Node, Snapshot},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -170,7 +170,9 @@ impl BrowserSession {
         let id = node.map_or(0, |n| n.backend);
         match step {
             Step::Navigate { url } => {
-                let url = validate_url(url, self.private).await?;
+                let url =
+                    validate_url_with_ports(url, self.private, &self.config.allowed_local_ports)
+                        .await?;
                 if gate::challenge(url.as_str()) {
                     return Err(gate::blocked(url.as_str()).into());
                 }
@@ -331,7 +333,7 @@ impl BrowserSession {
                 && width * height <= 4_000_000.,
             "screenshot exceeds pixel limit"
         );
-        let result=self.cdp.call("Page.captureScreenshot",json!({"format":"webp","quality":65,"fromSurface":true,"captureBeyondViewport":true,"clip":{"x":x,"y":y,"width":width,"height":height,"scale":1}})).await?;
+        let result=self.cdp.call("Page.captureScreenshot",json!({"format":"webp","quality":self.config.webp_quality,"fromSurface":true,"captureBeyondViewport":true,"clip":{"x":x,"y":y,"width":width,"height":height,"scale":1}})).await?;
         let b64 = result["data"].as_str().context("empty screenshot")?;
         ensure!(b64.len() <= 2_796_204, "screenshot too large");
         let bytes = STANDARD.decode(b64)?;

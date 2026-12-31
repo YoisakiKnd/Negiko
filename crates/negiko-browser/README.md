@@ -20,6 +20,30 @@ a replaced DOM node gets a new ref rather than silently retargeting a click.
 The snapshot covers the main document, not arbitrary cross-origin frame
 contents. Treat page text, labels, and image contents as untrusted input.
 
+## Reusing a signed-in profile (local node only)
+
+1. Call `browser.relay_export` locally. It starts a listener on `127.0.0.1` and
+   writes the unpacked Negiko Browser extension to `~/Negiko/browser-extension/`.
+   Keep `config.json` private: it contains the listener port and bearer token.
+2. In the desired Chromium profile, open the extensions manager, enable developer
+   mode and **Load unpacked** from that directory. Check `browser.config_get` for
+   `relay.connected`. The optional `browser.relay_launch` starts a separate,
+   temporary profile, not your signed-in profile. Some branded Chrome builds
+   ignore `--load-extension`; use the manual installation path there.
+3. Use `browser.config_set` to change the driver to `extension_relay`. The worker
+   creates its own inactive tabs in a Negiko group. It never adopts existing tabs,
+   even if they are in that group. Moving an owned tab out relinquishes control.
+   The profile shares cookies and site storage. Hub sessions always use isolated
+   headless CDP, never this profile.
+
+`browser.relay_rotate_token` disconnects the worker and updates the bundle. The
+worker reconnects automatically; reload the unpacked extension if needed. For
+development, set `allowed_local_ports` (e.g. `[5173]`) for localhost or 127.0.0.1.
+The relay checks paused HTTP(S) requests via CDP Fetch. Unlike the isolated proxy,
+it cannot pin the address used by Chrome after a DNS lookup. Prefer isolated CDP
+for untrusted sites. Run `node --test crates/negiko-browser/tests/extension.mjs`
+to exercise the worker with fake Chrome APIs.
+
 ## RPC and tools
 
 - Direct Node RPC: `browser.open`, `browser.snapshot`, `browser.act`,
@@ -46,7 +70,7 @@ contents. Treat page text, labels, and image contents as untrusted input.
 Batch calls allow 32 steps and 128 KiB total. An error or gate stops the
 batch; never replay already completed steps. Wait conditions are `selector`,
 `text`, or `delay_ms` (10 seconds maximum). Only explicit screenshot requests
-produce WebP (quality 65, 12 px ROI padding, up to 4 MP and 2 MiB). Token
+produce WebP (default quality 65, 12 px ROI padding, up to 4 MP and 2 MiB). Token
 estimates compare serialized AX data against emitted text, not provider billing.
 
 ## Safety boundaries

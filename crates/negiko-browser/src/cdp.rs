@@ -17,17 +17,24 @@ use tokio_tungstenite::{
     tungstenite::{Message, protocol::WebSocketConfig},
 };
 
-type Reply = oneshot::Sender<Value>;
+pub(crate) type Reply = oneshot::Sender<Value>;
 pub(crate) struct Cdp {
     tx: mpsc::Sender<(Value, Reply)>,
-    reader: JoinHandle<()>,
+    reader: Option<JoinHandle<()>>,
     challenge: Arc<OnceLock<String>>,
     owned: Arc<OnceLock<(String, String)>>,
     session: Option<String>,
 }
 impl Drop for Cdp {
     fn drop(&mut self) {
-        self.reader.abort()
+        if let Some(reader) = &self.reader {
+            reader.abort();
+        } else if let Some(session) = self.session.take() {
+            let _ = self.tx.try_send((
+                json!({"sessionId":session,"method":"Negiko.close","params":{}}),
+                oneshot::channel().0,
+            ));
+        }
     }
 }
 impl Cdp {
@@ -100,11 +107,30 @@ impl Cdp {
         });
         Ok(Self {
             tx,
-            reader,
+            reader: Some(reader),
             challenge,
             owned,
             session: None,
         })
+    }
+    pub fn relayed(
+        tx: mpsc::Sender<(Value, Reply)>,
+        session: String,
+        challenge: Arc<OnceLock<String>>,
+    ) -> Self {
+        Self {
+            tx,
+            session: Some(session),
+            challenge,
+            reader: None,
+            owned: Default::default(),
+        }
+    }
+    pub async fn close_relay(&mut self) -> Result<()> {
+        self.request("Negiko.close", json!({}), self.session.as_deref())
+            .await?;
+        self.session = None;
+        Ok(())
     }
     pub fn challenge(&self) -> Option<String> {
         self.challenge.get().cloned()

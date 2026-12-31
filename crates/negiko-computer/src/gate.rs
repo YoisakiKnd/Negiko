@@ -26,7 +26,7 @@ pub(crate) fn allowed_name(name: &str) -> Result<()> {
         "negiko",
         "nshappnegiko",
         "securityagent",
-        "keychainaccess",
+        "keychain",
         "systempreferences",
         "systemsettings",
         "preferencesecurity",

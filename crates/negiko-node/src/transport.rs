@@ -36,6 +36,21 @@ fn background_request(origin: Origin, op: &Op) -> bool {
         || matches!(
             op,
             Op::LocalExec { .. }
+                | Op::TokenSavingsReset
+                | Op::TokenPreviewCompress { .. }
+                | Op::ComputerConfigGet
+                | Op::ComputerConfigSet { .. }
+                | Op::ComputerApprovalGrant { .. }
+                | Op::ComputerApprovalRevoke { .. }
+                | Op::ComputerOpenPrivacy { .. }
+                | Op::ComputerCaptureWindowQuick { .. }
+                | Op::ComputerActionLogQuery
+                | Op::BrowserConfigGet
+                | Op::BrowserConfigSet { .. }
+                | Op::BrowserRelayToken
+                | Op::BrowserRelayRotateToken
+                | Op::BrowserRelayExport
+                | Op::BrowserRelayLaunch
                 | Op::ComputerDoctor
                 | Op::ComputerListApps
                 | Op::ComputerLaunchApp { .. }

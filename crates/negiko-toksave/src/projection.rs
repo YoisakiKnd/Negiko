@@ -47,7 +47,9 @@ pub fn project_observations(messages: &mut [CanonicalMessage]) -> TokenSavingsSn
     let mut files = SessionFileTracker::default();
     let mut calls = HashMap::new();
     let mut reads = Vec::new();
-    let mut stats = TokenSavingsSnapshot::default();
+    let stats = crate::TokenSavingsLedger::default();
+    let mut observations = HashMap::new();
+    let mut has_duplicates = false;
     let turns = turns(messages);
     for (mi, msg) in messages.iter_mut().enumerate() {
         for (bi, block) in msg.blocks.iter_mut().enumerate() {
@@ -65,7 +67,13 @@ pub fn project_observations(messages: &mut [CanonicalMessage]) -> TokenSavingsSn
                     content,
                     is_error,
                 } => {
-                    stats.raw_tool_tokens += estimate_tokens(content);
+                    let started = std::time::Instant::now();
+                    let observation = observations.entry((mi, bi)).or_insert((
+                        "tool",
+                        estimate_tokens(content),
+                        false,
+                        0,
+                    ));
                     let Some((name, args)) = calls.remove(call_id) else {
                         continue;
                     };
@@ -102,7 +110,10 @@ pub fn project_observations(messages: &mut [CanonicalMessage]) -> TokenSavingsSn
                                 message: mi,
                                 block: bi,
                             };
-                            stats.dedup_hits += u32::from(read.render(&mut files, content));
+                            observation.0 = "read_file";
+                            observation.2 = read.render(&mut files, content);
+                            observation.3 = started.elapsed().as_micros() as u64;
+                            has_duplicates |= observation.2;
                             reads.push(read);
                             continue;
                         }
@@ -111,7 +122,13 @@ pub fn project_observations(messages: &mut [CanonicalMessage]) -> TokenSavingsSn
                         n if n.starts_with("mcp") => (None, 4096),
                         _ => continue,
                     };
+                    observation.0 = if name.starts_with("mcp") {
+                        "mcp"
+                    } else {
+                        crate::command_source(cmd.0)
+                    };
                     let out = compress_command_output(cmd.0, content, cmd.1);
+                    observation.3 = started.elapsed().as_micros() as u64;
                     if out.saved_tokens() > 0 {
                         *content = out.text;
                     }
@@ -120,27 +137,32 @@ pub fn project_observations(messages: &mut [CanonicalMessage]) -> TokenSavingsSn
             }
         }
     }
-    if EpochCompactor::default().compact(messages) > 0 && stats.dedup_hits > 0 {
+    if EpochCompactor::default().compact(messages) > 0 && has_duplicates {
         // An archive may have removed the target of a pointer. Rebase reads
         // on the first surviving occurrence, never on a stub or an outline hash.
         let mut retained = SessionFileTracker::default();
-        stats.dedup_hits = 0;
+        for observation in observations.values_mut() {
+            observation.2 = false;
+        }
         for read in reads {
             if let ContentBlock::ToolResult { content, .. } =
                 &mut messages[read.message].blocks[read.block]
                 && !content.starts_with("[archived tool output")
             {
-                stats.dedup_hits += u32::from(read.render(&mut retained, content));
+                let started = std::time::Instant::now();
+                let obs = observations.get_mut(&(read.message, read.block)).unwrap();
+                obs.2 = read.render(&mut retained, content);
+                obs.3 += started.elapsed().as_micros() as u64;
             }
         }
     }
-    for block in messages.iter().flat_map(|m| &m.blocks) {
-        if let ContentBlock::ToolResult { content, .. } = block {
-            stats.compressed_tool_tokens += estimate_tokens(content);
+    for (mi, m) in messages.iter().enumerate() {
+        for (bi, block) in m.blocks.iter().enumerate() {
+            if let ContentBlock::ToolResult { content, .. } = block {
+                let (source, raw, hit, us) = observations[&(mi, bi)];
+                stats.record_source(source, raw, estimate_tokens(content), hit, us);
+            }
         }
     }
-    stats.saved_tool_tokens = stats
-        .raw_tool_tokens
-        .saturating_sub(stats.compressed_tool_tokens);
-    stats
+    stats.snapshot()
 }

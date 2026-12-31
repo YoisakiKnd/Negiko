@@ -27,11 +27,15 @@ fn public(ip: IpAddr) -> bool {
     }
     negiko_llm::web::is_global_ip(ip)
 }
-async fn resolve(url: &Url) -> Result<SocketAddr> {
+async fn resolve(url: &Url, ports: &[u16]) -> Result<SocketAddr> {
     let host = url
         .host_str()
         .context("missing host")?
         .trim_matches(['[', ']']);
+    let port = url.port_or_known_default().context("missing port")?;
+    if matches!(host, "localhost" | "127.0.0.1") && port != 0 && ports.contains(&port) {
+        return Ok(SocketAddr::from(([127, 0, 0, 1], port)));
+    }
     let h = host.trim_end_matches('.');
     ensure!(
         h != "localhost"
@@ -40,7 +44,7 @@ async fn resolve(url: &Url) -> Result<SocketAddr> {
                 .any(|s| h.ends_with(s)),
         "blocked local hostname"
     );
-    let port = url.port_or_known_default().context("missing port")?;
+
     let mut addresses = timeout(Duration::from_secs(4), lookup_host((host, port))).await??;
     let first = addresses.next().context("no DNS answers")?;
     ensure!(
@@ -50,6 +54,13 @@ async fn resolve(url: &Url) -> Result<SocketAddr> {
     Ok(first)
 }
 pub async fn validate_url(raw: &str, allow_private_network: bool) -> Result<Url> {
+    validate_url_with_ports(raw, allow_private_network, &[]).await
+}
+pub async fn validate_url_with_ports(
+    raw: &str,
+    allow_private_network: bool,
+    ports: &[u16],
+) -> Result<Url> {
     ensure!(
         raw.len() <= 8192 && !raw.contains(char::is_control),
         "invalid URL"
@@ -62,7 +73,20 @@ pub async fn validate_url(raw: &str, allow_private_network: bool) -> Result<Url>
         "only HTTP(S) without credentials allowed"
     );
     if !allow_private_network {
-        resolve(&url).await?;
+        // The URL parser normalizes dotted shorthand, decimal and octal IPv4.
+        // Never extend the opt-in to these alternate spellings.
+        if matches!(url.host_str(), Some("127.0.0.1" | "localhost")) {
+            let authority = raw
+                .split_once("://")
+                .and_then(|(_, rest)| rest.split(['/', '?', '#']).next())
+                .unwrap_or_default();
+            let host = authority.split(':').next().unwrap_or_default();
+            ensure!(
+                host == "127.0.0.1" || host.eq_ignore_ascii_case("localhost"),
+                "noncanonical local hostname"
+            );
+        }
+        resolve(&url, ports).await?;
     }
     Ok(url)
 }
@@ -76,7 +100,7 @@ impl Drop for Proxy {
     }
 }
 impl Proxy {
-    pub async fn start() -> Result<Self> {
+    pub async fn start(ports: Vec<u16>) -> Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let url = format!("http://{}", listener.local_addr()?);
         let task = tokio::spawn(async move {
@@ -86,7 +110,7 @@ impl Proxy {
                     Some(_)=workers.join_next(),if !workers.is_empty()=>(),
                     r=listener.accept()=>{
                         let Ok((socket,_))=r else{break};
-                        if workers.len()<64 {workers.spawn(timeout(Duration::from_secs(90),relay(socket)));}
+                        if workers.len()<64 {workers.spawn(timeout(Duration::from_secs(90),relay(socket,ports.clone())));}
                     }
                 }
             }
@@ -94,7 +118,7 @@ impl Proxy {
         Ok(Self { url, task })
     }
 }
-async fn relay(socket: TcpStream) -> Result<()> {
+async fn relay(socket: TcpStream, ports: Vec<u16>) -> Result<()> {
     let mut client = BufReader::new(socket);
     let mut line = String::new();
     (&mut client).take(16384).read_line(&mut line).await?;
@@ -111,7 +135,7 @@ async fn relay(socket: TcpStream) -> Result<()> {
         url.scheme() == if tunnel { "https" } else { "http" },
         "invalid proxy request"
     );
-    let addr = resolve(&url).await?;
+    let addr = resolve(&url, &ports).await?;
     let mut upstream = timeout(Duration::from_secs(6), TcpStream::connect(addr)).await??;
     if tunnel {
         let mut headers = (&mut client).take(32768);
@@ -145,6 +169,33 @@ async fn relay(socket: TcpStream) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn only_explicit_dev_ports() {
+        for host in ["127.0.0.1", "localhost"] {
+            let url = format!("http://{host}:5173/");
+            let parsed = validate_url_with_ports(&url, false, &[5173]).await.unwrap();
+            assert_eq!(
+                resolve(&parsed, &[5173]).await.unwrap().to_string(),
+                "127.0.0.1:5173"
+            );
+            assert!(validate_url_with_ports(&url, false, &[3000]).await.is_err());
+        }
+        for host in [
+            "127.0.0.2",
+            "127.1",
+            "2130706433",
+            "[::1]",
+            "169.254.169.254",
+            "10.0.0.2",
+            "evil.localhost",
+        ] {
+            assert!(
+                validate_url_with_ports(&format!("http://{host}:5173"), false, &[5173])
+                    .await
+                    .is_err()
+            );
+        }
+    }
     #[tokio::test]
     async fn ssrf() {
         for raw in [

@@ -166,7 +166,7 @@ pub(super) fn list_apps() -> Result<Vec<DesktopAppInfo>> {
         Ok(result)
     })
 }
-fn identify(pid: u32) -> Result<DesktopAppInfo> {
+pub(super) fn identify(pid: u32) -> Result<DesktopAppInfo> {
     gate::pid(pid)?;
     let app = objc2::rc::autoreleasepool(|_| {
         NSRunningApplication::runningApplicationWithProcessIdentifier(pid as i32)
@@ -176,7 +176,7 @@ fn identify(pid: u32) -> Result<DesktopAppInfo> {
     gate::app(&app)?;
     Ok(app)
 }
-fn window(pid: u32, id: u32) -> Result<WindowSummary> {
+pub(super) fn window(pid: u32, id: u32) -> Result<WindowSummary> {
     let (_, win) = windows()?
         .into_iter()
         .find(|(owner, w)| *owner == pid && w.window_id == id && w.onscreen)
