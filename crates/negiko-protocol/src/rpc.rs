@@ -242,6 +242,8 @@ pub enum ControlOp {
     PtyForegroundState {
         session_id: Uuid,
         foreground_program: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        live_cwd: Option<String>,
     },
 
     #[serde(rename = "ssh.host_list")]
@@ -256,6 +258,51 @@ pub enum ControlOp {
     #[serde(rename = "ssh.host_remove")]
     SshHostRemove { host_id: String },
 
+    #[serde(rename = "ssh.auth_prompt")]
+    SshAuthPrompt {
+        prompt_id: Uuid,
+        host_id: String,
+        prompt: String,
+        echo: bool,
+    },
+    #[serde(rename = "ssh.auth_reply")]
+    SshAuthReply {
+        prompt_id: Uuid,
+        secret: Option<String>,
+    },
+    #[serde(rename = "sftp.scan_scope")]
+    SftpScanScope { ssh_host_id: String, path: String },
+    #[serde(rename = "sftp.scope_preview")]
+    SftpScopePreview {
+        files: u32,
+        dirs: u32,
+        total_bytes: u64,
+        skipped_symlinks: u32,
+        truncated: bool,
+    },
+    #[serde(rename = "sftp.remove_tree")]
+    SftpRemoveTree { ssh_host_id: String, path: String },
+    #[serde(rename = "sftp.transfer_enqueue")]
+    SftpTransferEnqueue {
+        ssh_host_id: String,
+        direction: crate::SftpDirection,
+        local_path: String,
+        remote_path: String,
+        #[serde(default)]
+        resume: bool,
+        #[serde(default)]
+        overwrite: bool,
+    },
+    #[serde(rename = "sftp.transfer_queued")]
+    SftpTransferQueued { transfer: crate::SftpTransfer },
+    #[serde(rename = "sftp.transfer_updated")]
+    SftpTransferUpdated { transfer: crate::SftpTransfer },
+    #[serde(rename = "sftp.transfer_cancel")]
+    SftpTransferCancel { transfer_id: Uuid },
+    #[serde(rename = "sftp.queue_query")]
+    SftpQueueQuery,
+    #[serde(rename = "sftp.queue_state")]
+    SftpQueueState { transfers: Vec<crate::SftpTransfer> },
     #[serde(rename = "sftp.list_dir")]
     SftpListDir { ssh_host_id: String, path: String },
     #[serde(rename = "sftp.entries")]
@@ -351,6 +398,32 @@ pub enum ControlOp {
     LocalMcpUpsert { server: McpServerDefinition },
     #[serde(rename = "local.mcp_remove")]
     LocalMcpRemove { server_id: String },
+    #[serde(rename = "local.mcp_resources_list")]
+    LocalMcpResourcesList { server_id: String },
+    #[serde(rename = "local.mcp_resources")]
+    LocalMcpResources { resources: Vec<serde_json::Value> },
+    #[serde(rename = "local.mcp_resource_read")]
+    LocalMcpResourceRead { server_id: String, uri: String },
+    #[serde(rename = "local.mcp_resource")]
+    LocalMcpResource { contents: Vec<serde_json::Value> },
+    #[serde(rename = "local.mcp_prompts_list")]
+    LocalMcpPromptsList { server_id: String },
+    #[serde(rename = "local.mcp_prompts")]
+    LocalMcpPrompts { prompts: Vec<serde_json::Value> },
+    #[serde(rename = "local.mcp_prompt_get")]
+    LocalMcpPromptGet {
+        server_id: String,
+        name: String,
+        #[serde(default)]
+        arguments: serde_json::Value,
+    },
+    #[serde(rename = "local.mcp_prompt")]
+    LocalMcpPrompt {
+        messages: Vec<serde_json::Value>,
+        description: Option<String>,
+    },
+    #[serde(rename = "local.mcp_probe")]
+    LocalMcpProbe { server_id: String },
     #[serde(rename = "local.mcp_tools_list")]
     LocalMcpToolsList {
         #[serde(default)]

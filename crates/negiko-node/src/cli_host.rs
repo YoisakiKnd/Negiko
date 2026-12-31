@@ -69,6 +69,7 @@ impl CliHost {
         let (tx, rx) = mpsc::channel(16);
         let (ready, started) = oneshot::channel();
         let requests = Requests::default();
+        let auth = crate::askpass::current();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
@@ -83,6 +84,8 @@ impl CliHost {
                 .name(format!("cli-{sid}"))
                 .spawn(move || {
                     let host = Rc::new(Host {
+                        auth,
+                        askpass: RefCell::default(),
                         sid,
                         launch,
                         requests,
@@ -206,6 +209,8 @@ impl CliHost {
 
 type Ready = oneshot::Sender<Result<Option<String>>>;
 pub(super) struct Host {
+    auth: Option<crate::askpass::Channel>,
+    askpass: RefCell<Option<crate::askpass::Guard>>,
     pub sid: Uuid,
     launch: Launch,
     requests: Requests,
@@ -227,8 +232,14 @@ impl Host {
                 .remote_cwd
                 .as_deref()
                 .unwrap_or_else(|| self.cwd.to_str().unwrap_or("."));
-            let (program, args) = crate::ssh::remote_harness_args(profile, remote_dir, &cfg)?;
+            let (program, mut args) = crate::ssh::remote_harness_args(profile, remote_dir, &cfg)?;
             let mut cmd = Command::new(program);
+            self.askpass.replace(crate::askpass::install(
+                cmd.as_std_mut(),
+                &mut args,
+                &profile.id,
+                self.auth.clone(),
+            )?);
             cmd.args(args)
                 .env("PATH", enriched_path())
                 .kill_on_drop(true)
@@ -247,6 +258,7 @@ impl Host {
         Ok(cmd)
     }
     pub fn initialized(&self) -> Result<()> {
+        self.askpass.take();
         self.publish();
         self.ready
             .take()

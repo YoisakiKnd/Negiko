@@ -14,6 +14,10 @@ use std::{
     time::Duration,
 };
 use uuid::Uuid;
+mod transfer;
+use std::time::Instant;
+use tokio_util::sync::CancellationToken;
+pub use transfer::SftpTransferService;
 
 pub const SFTP_BUDGET_BYTES: usize = 16 * 1024 * 1024;
 pub const PACKET_LIMIT: usize = 1024 * 1024;
@@ -26,7 +30,7 @@ const ATTR_FLAGS: u32 = 1 | 2 | 4 | 8 | 0x8000_0000;
 const POSIX_RENAME: &[u8] = b"posix-rename@openssh.com";
 const FSYNC: &[u8] = b"fsync@openssh.com";
 const MAX_WRITE_BYTES: usize = 2 * 1024 * 1024;
-const SFTP_TIMEOUT: Duration = Duration::from_secs(20);
+const SFTP_TIMEOUT: Duration = Duration::from_secs(35);
 
 const SSH_FXF_READ: u32 = 0x0000_0001;
 const SSH_FXF_WRITE: u32 = 0x0000_0002;
@@ -712,14 +716,30 @@ struct SftpSession {
     buf: [u8; 8192],
     start: usize,
     end: usize,
-    done: Arc<(Mutex<bool>, Condvar)>,
+    done: Arc<(Mutex<Option<Instant>>, Condvar)>,
     watchdog: Option<std::thread::JoinHandle<()>>,
 }
 
 impl SftpSession {
-    fn connect(profile: &SshHostProfile) -> Result<Self> {
-        let (program, args) = ssh::sftp_subsystem_command(profile)?;
-        let mut child = Command::new(&program)
+    fn connect(profile: &SshHostProfile, auth: Option<crate::askpass::Channel>) -> Result<Self> {
+        let pool = Budget::root(SFTP_BUDGET_BYTES, 0).map_err(|_| anyhow!("SFTP budget"))?;
+        Self::open_session(profile, auth, pool, CancellationToken::new())
+    }
+    fn open_session(
+        profile: &SshHostProfile,
+        auth: Option<crate::askpass::Channel>,
+        pool: Arc<Budget>,
+        cancel: CancellationToken,
+    ) -> Result<Self> {
+        let (program, mut args) = ssh::sftp_subsystem_command(profile)?;
+        let mut command = Command::new(&program);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        let _auth = crate::askpass::install(&mut command, &mut args, &profile.id, auth)?;
+        let mut child = command
             .args(&args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -728,17 +748,25 @@ impl SftpSession {
             .with_context(|| format!("failed to start SFTP subsystem via {program}"))?;
         let stdin = child.stdin.take().context("missing SFTP stdin")?;
         let stdout = child.stdout.take().context("missing SFTP stdout")?;
-        let done = Arc::new((Mutex::new(false), Condvar::new()));
+        let done = Arc::new((Mutex::new(Some(Instant::now())), Condvar::new()));
         let done_watch = done.clone();
         let watchdog = std::thread::spawn(move || {
             let (lock, cvar) = &*done_watch;
-            let guard = lock.lock().unwrap();
-            let _ = cvar.wait_timeout_while(guard, SFTP_TIMEOUT, |finished| !*finished);
+            let mut guard = lock.lock().unwrap();
+            while guard.is_some_and(|t| t.elapsed() < SFTP_TIMEOUT) && !cancel.is_cancelled() {
+                guard = cvar
+                    .wait_timeout(guard, Duration::from_millis(100))
+                    .unwrap()
+                    .0;
+            }
+            drop(guard);
+            #[cfg(unix)]
+            if let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) {
+                let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+            }
             let _ = child.kill();
             let _ = child.wait();
         });
-        let pool = Budget::root(SFTP_BUDGET_BYTES, 0)
-            .map_err(|_| anyhow!("failed to initialize SFTP memory budget"))?;
         let mut session = Self {
             stdin: Some(stdin),
             stdout,
@@ -768,6 +796,7 @@ impl SftpSession {
     }
 
     fn send(&mut self, request: &Request<'_>) -> Result<()> {
+        *self.done.0.lock().unwrap() = Some(Instant::now());
         let encoded = encode(request, self.caps, &self.pool)?;
         let stdin = self.stdin.as_mut().context("SFTP stdin closed")?;
         stdin.write_all(&encoded)?;
@@ -876,7 +905,7 @@ impl Drop for SftpSession {
     fn drop(&mut self) {
         self.stdin = None;
         let (lock, cvar) = &*self.done;
-        *lock.lock().unwrap() = true;
+        *lock.lock().unwrap() = None;
         cvar.notify_all();
         if let Some(watchdog) = self.watchdog.take() {
             let _ = watchdog.join();
@@ -910,8 +939,9 @@ fn is_symlink_attrs(attrs: Attributes) -> bool {
 }
 
 pub async fn list_dir(profile: SshHostProfile, path: String) -> Result<(String, Vec<FsEntry>)> {
+    let auth = crate::askpass::current();
     tokio::task::spawn_blocking(move || {
-        let mut session = SftpSession::connect(&profile)?;
+        let mut session = SftpSession::connect(&profile, auth)?;
         let resolved = if path.starts_with('/') {
             path
         } else {
@@ -1099,8 +1129,9 @@ pub async fn read_file(
     path: String,
     max_bytes: Option<u64>,
 ) -> Result<(String, bool)> {
+    let auth = crate::askpass::current();
     tokio::task::spawn_blocking(move || {
-        let mut session = SftpSession::connect(&profile)?;
+        let mut session = SftpSession::connect(&profile, auth)?;
         read_file_sync(&mut session, &path, max_bytes)
     })
     .await?
@@ -1112,8 +1143,9 @@ pub async fn diff_preview(
     content: String,
 ) -> Result<(String, String)> {
     ensure!(content.len() <= MAX_WRITE_BYTES, "file exceeds 2 MiB limit");
+    let auth = crate::askpass::current();
     tokio::task::spawn_blocking(move || {
-        let mut session = SftpSession::connect(&profile)?;
+        let mut session = SftpSession::connect(&profile, auth)?;
         let resolved = normalize_remote_path(&mut session, &path)?;
         let existing = match read_file_sync(&mut session, &resolved, Some(MAX_WRITE_BYTES as u64)) {
             Ok((text, truncated)) => {
@@ -1145,8 +1177,9 @@ pub async fn write_file_atomic(
     content: String,
 ) -> Result<String> {
     ensure!(content.len() <= MAX_WRITE_BYTES, "file exceeds 2 MiB limit");
+    let auth = crate::askpass::current();
     tokio::task::spawn_blocking(move || {
-        let mut session = SftpSession::connect(&profile)?;
+        let mut session = SftpSession::connect(&profile, auth)?;
         let resolved = normalize_remote_path(&mut session, &path)?;
         let (dir, name) = match resolved.rsplit_once('/') {
             Some((d, n)) => (d, n),
@@ -1301,8 +1334,9 @@ pub async fn write_file_atomic(
 }
 
 pub async fn mkdir(profile: SshHostProfile, path: String) -> Result<()> {
+    let auth = crate::askpass::current();
     tokio::task::spawn_blocking(move || {
-        let mut session = SftpSession::connect(&profile)?;
+        let mut session = SftpSession::connect(&profile, auth)?;
         let resolved = normalize_remote_path(&mut session, &path)?;
         let id = session.alloc_id();
         let pkt = session.call(
@@ -1319,8 +1353,9 @@ pub async fn mkdir(profile: SshHostProfile, path: String) -> Result<()> {
 }
 
 pub async fn rename(profile: SshHostProfile, from: String, to: String) -> Result<()> {
+    let auth = crate::askpass::current();
     tokio::task::spawn_blocking(move || {
-        let mut session = SftpSession::connect(&profile)?;
+        let mut session = SftpSession::connect(&profile, auth)?;
         let from_resolved = normalize_remote_path(&mut session, &from)?;
         let to_resolved = normalize_remote_path(&mut session, &to)?;
         let id = session.alloc_id();
@@ -1339,8 +1374,9 @@ pub async fn rename(profile: SshHostProfile, from: String, to: String) -> Result
 }
 
 pub async fn remove(profile: SshHostProfile, path: String) -> Result<()> {
+    let auth = crate::askpass::current();
     tokio::task::spawn_blocking(move || {
-        let mut session = SftpSession::connect(&profile)?;
+        let mut session = SftpSession::connect(&profile, auth)?;
         let resolved = normalize_remote_path(&mut session, &path)?;
         let lid = session.alloc_id();
         let stat_pkt = session.call(

@@ -9,6 +9,7 @@ use negiko_protocol::{
 };
 use sqlx::SqlitePool;
 use std::collections::HashMap;
+use std::collections::VecDeque;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -70,14 +71,76 @@ struct Route {
 }
 
 #[derive(Default)]
+struct Replay {
+    seq: u64,
+    bytes: usize,
+    frames: VecDeque<Recorded>,
+}
+struct Recorded {
+    seq: u64,
+    node: String,
+    data: axum::extract::ws::Utf8Bytes,
+    at: std::time::Instant,
+}
+impl Replay {
+    fn prune(&mut self) {
+        while self.frames.len() > 256
+            || self.bytes > 4 * 1024 * 1024
+            || self
+                .frames
+                .front()
+                .is_some_and(|f| f.at.elapsed().as_secs() >= 120)
+        {
+            self.bytes -= self.frames.pop_front().unwrap().data.len();
+        }
+    }
+    fn push(&mut self, node: &str, f: &ControlFrame) -> Message {
+        self.seq += 1;
+        let mut value = serde_json::to_value(f).expect("typed frame");
+        value["seq"] = self.seq.into();
+        let data: axum::extract::ws::Utf8Bytes = value.to_string().into();
+        self.bytes += data.len();
+        self.frames.push_back(Recorded {
+            seq: self.seq,
+            node: node.into(),
+            data: data.clone(),
+            at: std::time::Instant::now(),
+        });
+        self.prune();
+        Message::Text(data)
+    }
+}
+
+#[derive(Default)]
 pub struct Relay {
+    replay: HashMap<String, Replay>,
     clients: HashMap<Uuid, (Peer, String)>,
     nodes: HashMap<String, Node>,
     routes: HashMap<Uuid, Route>,
 }
 
 impl Relay {
-    pub fn attach_client(&mut self, peer: Peer, hash: String) {
+    pub fn attach_client(&mut self, peer: Peer, hash: String, resume: Option<u64>) {
+        // Called under the relay lock after re-authentication. There is no gap
+        // between the replay watermark and registration for live delivery.
+        if let Some(after) = resume
+            && let Some(ring) = self.replay.get_mut(&peer.uid)
+        {
+            ring.prune();
+            if after > ring.seq
+                || (after < ring.seq && ring.frames.front().is_none_or(|f| f.seq > after + 1))
+            {
+                peer.error("", "resume_gap");
+            }
+            for f in &ring.frames {
+                if f.seq > after {
+                    peer.send(Message::Text(f.data.clone()))
+                }
+            }
+        } else if resume.is_some_and(|after| after != 0) {
+            // A restart loses the in-memory watermark. Request a fresh snapshot.
+            peer.error("", "resume_gap");
+        }
         self.clients.insert(peer.id, (peer, hash));
     }
 
@@ -126,6 +189,10 @@ impl Relay {
     }
 
     pub fn detach(&mut self, nid: &str) {
+        for ring in self.replay.values_mut() {
+            ring.frames.retain(|f| f.node != nid);
+            ring.bytes = ring.frames.iter().map(|f| f.data.len()).sum();
+        }
         self.disconnect(nid);
         self.routes.retain(|_, r| r.node != nid);
     }
@@ -235,6 +302,12 @@ impl Relay {
             | SshHostList
             | SshHostUpsert { .. }
             | SshHostRemove { .. }
+            | SshAuthReply { .. }
+            | SftpScanScope { .. }
+            | SftpRemoveTree { .. }
+            | SftpTransferEnqueue { .. }
+            | SftpTransferCancel { .. }
+            | SftpQueueQuery
             | SftpListDir { .. }
             | SftpReadFile { .. }
             | SftpWriteFile { .. }
@@ -255,6 +328,11 @@ impl Relay {
             | LocalMcpRemove { .. }
             | LocalMcpToolsList { .. }
             | LocalMcpToolCall { .. }
+            | LocalMcpResourcesList { .. }
+            | LocalMcpResourceRead { .. }
+            | LocalMcpPromptsList { .. }
+            | LocalMcpPromptGet { .. }
+            | LocalMcpProbe { .. }
             | LocalWorkspaceRules { .. }
             | LocalWebFetch { .. }
             | LocalWebSearch { .. }
@@ -402,11 +480,20 @@ impl Relay {
             | TokenSavingsState { .. }
             | PtyForegroundState { .. }
             | SshHostEntries { .. }
+            | SshAuthPrompt { .. }
+            | SftpScopePreview { .. }
+            | SftpTransferQueued { .. }
+            | SftpTransferUpdated { .. }
+            | SftpQueueState { .. }
             | SftpEntries { .. }
             | MonitorSnapshot(..)
             | LocalConfigState { .. }
             | LocalMcpTools { .. }
             | LocalMcpToolResult { .. }
+            | LocalMcpResources { .. }
+            | LocalMcpResource { .. }
+            | LocalMcpPrompts { .. }
+            | LocalMcpPrompt { .. }
             | LocalWorkspaceRulesLoaded { .. }
             | LocalWebFetched { .. }
             | LocalWebSearchResults { .. }
@@ -445,6 +532,24 @@ impl Relay {
         }
         // Attribute replies and unsolicited events to the authenticated socket.
         f.target_node_id = Some(nid.to_owned());
+        // Allowlist replayable events only: never store credentials, auth
+        // prompts, filesystem contents, terminal bytes or config snapshots.
+        if matches!(
+            f.payload,
+            AcpSpawned { .. }
+                | AcpEvent { .. }
+                | AcpClosed { .. }
+                | SubagentSpawned { .. }
+                | SubagentCompleted { .. }
+                | SftpTransferQueued { .. }
+                | SftpTransferUpdated { .. }
+                | SftpQueueState { .. }
+                | SftpScopePreview { .. }
+        ) {
+            let msg = self.replay.entry(uid.clone()).or_default().push(nid, &f);
+            self.broadcast(uid, msg);
+            return false;
+        }
         self.broadcast(
             uid,
             Message::Text(
@@ -454,5 +559,68 @@ impl Relay {
             ),
         );
         false
+    }
+}
+
+#[cfg(test)]
+mod replay_tests {
+    use super::*;
+    fn peer(uid: &str) -> (Peer, mpsc::Receiver<Message>) {
+        let (tx, rx) = mpsc::channel(512);
+        (
+            Peer {
+                id: Uuid::new_v4(),
+                uid: uid.into(),
+                tx,
+                stop: CancellationToken::new(),
+            },
+            rx,
+        )
+    }
+    #[test]
+    fn replay_is_bounded_scoped_and_excludes_auth() {
+        let mut relay = Relay::default();
+        let (node, _) = peer("owner");
+        let event = |payload| ControlFrame {
+            id: "event".into(),
+            target_node_id: None,
+            payload,
+        };
+        for _ in 0..300 {
+            relay.route_node(&node, "n", event(SftpQueueState { transfers: vec![] }));
+        }
+        relay.route_node(
+            &node,
+            "n",
+            event(SshAuthPrompt {
+                prompt_id: Uuid::new_v4(),
+                host_id: "host".into(),
+                prompt: "password".into(),
+                echo: false,
+            }),
+        );
+        assert_eq!(relay.replay["owner"].frames.len(), 256);
+        let (owner, mut rx) = peer("owner");
+        relay.attach_client(owner, "h".into(), Some(298));
+        for seq in [299, 300] {
+            let Message::Text(text) = rx.try_recv().unwrap() else {
+                panic!()
+            };
+            let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(v["seq"], seq);
+            assert_eq!(v["payload"]["op"], "sftp.queue_state");
+        }
+        assert!(rx.try_recv().is_err());
+        let (other, mut rx) = peer("other");
+        relay.attach_client(other, "h2".into(), Some(0));
+        assert!(rx.try_recv().is_err());
+        let (stale, mut rx) = peer("owner");
+        relay.attach_client(stale, "h3".into(), Some(2));
+        assert!(matches!(rx.try_recv(),Ok(Message::Text(text)) if text.contains("resume_gap")));
+        let (restart, mut rx) = peer("other");
+        relay.attach_client(restart, "h4".into(), Some(1));
+        assert!(matches!(rx.try_recv(),Ok(Message::Text(text)) if text.contains("resume_gap")));
+        relay.detach("n");
+        assert!(relay.replay["owner"].frames.is_empty());
     }
 }

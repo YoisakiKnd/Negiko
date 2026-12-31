@@ -52,6 +52,19 @@ fn main() {
             "notifications/initialized" => {
                 initialized = true;
             }
+            "ping" => send(&json!({"jsonrpc":"2.0","id":id,"result":{}})),
+            "resources/list" => send(
+                &json!({"jsonrpc":"2.0","id":id,"result":{"resources":[{"uri":"mock://source","name":"source"}]}}),
+            ),
+            "resources/read" => send(
+                &json!({"jsonrpc":"2.0","id":id,"result":{"contents":[{"uri":req["params"]["uri"],"text":"line of content\n".repeat(300)}]}}),
+            ),
+            "prompts/list" => {
+                send(&json!({"jsonrpc":"2.0","id":id,"result":{"prompts":[{"name":"greet"}]}}))
+            }
+            "prompts/get" => send(
+                &json!({"jsonrpc":"2.0","id":id,"result":{"messages":[{"role":"user","content":{"type":"text","text":req["params"]["arguments"]["name"]}}]}}),
+            ),
             "tools/list" => {
                 send(&json!({
                     "jsonrpc": "2.0",

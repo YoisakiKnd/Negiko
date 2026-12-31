@@ -28,6 +28,7 @@ toml_edit = "0.25"
 uuid = { workspace = true, features = ["v4"] }
 cap-std = "4.0.3"
 sha2 = "0.10"
+zeroize = "1"
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["process"] }

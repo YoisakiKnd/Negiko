@@ -4,6 +4,7 @@
 //! platform modules and exposes a 100% safe Rust API with a bounded 256 KiB
 //! `negiko-term::resources::Budget`.
 
+mod cwd;
 #[cfg(any(target_os = "linux", target_os = "macos", windows, test))]
 mod disk;
 #[cfg(any(target_os = "linux", target_os = "macos", windows, test))]
@@ -12,6 +13,7 @@ mod native;
 mod native_process;
 #[cfg(any(target_os = "linux", target_os = "macos", windows, test))]
 mod process_ids;
+pub use cwd::process_cwd;
 pub mod remote;
 
 use negiko_term::resources::{Budget, Kind};

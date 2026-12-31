@@ -296,6 +296,11 @@ async fn pty_foreground_query_distinguishes_idle_shell_from_running_job() {
         idle,
         Op::PtyForegroundState {
             session_id,
+            live_cwd: if cfg!(any(target_os = "macos", target_os = "linux")) {
+                Some(root.to_string_lossy().into_owned())
+            } else {
+                None
+            },
             foreground_program: None,
         }
     );

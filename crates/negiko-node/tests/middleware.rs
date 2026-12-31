@@ -2192,6 +2192,40 @@ async fn ssrf_web_tools_and_workspace_rules() {
     server.abort();
 }
 
+#[tokio::test]
+async fn stalled_mcp_keeps_socket_responsive() {
+    let dir = tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut cfg = config(&dir);
+    cfg.mcp_servers.push(McpServerDefinition {
+        id: "slow".into(),
+        label: "Slow HTTP".into(),
+        enabled: true,
+        transport: McpTransport::Http {
+            url: format!("http://{}/mcp", listener.local_addr().unwrap()),
+            headers: Default::default(),
+        },
+    });
+    let (_, mut ws) = serve(NodeHandle::new(cfg).unwrap()).await;
+    send(
+        &mut ws,
+        Op::LocalMcpResourcesList {
+            server_id: "slow".into(),
+        },
+    )
+    .await;
+    let (blocked, _) = timeout(Duration::from_secs(3), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let state = timeout(Duration::from_secs(2), execute(&mut ws, Op::SftpQueueQuery))
+        .await
+        .unwrap();
+    assert!(matches!(state, Op::SftpQueueState { .. }));
+    drop(blocked);
+    assert!(matches!(op(&mut ws).await, Op::Error { .. }));
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn mcp_stdio_http_persistence_and_acp_forwarding() {
@@ -2347,6 +2381,55 @@ async fn mcp_stdio_http_persistence_and_acp_forwarding() {
     // Persisted in node.toml across reload
     let reloaded = paths.load().unwrap();
     assert_eq!(reloaded.mcp_servers.len(), 2);
+
+    let Op::LocalConfigState { mcp_servers, .. } = execute(&mut ws, Op::LocalConfigGet).await
+    else {
+        panic!()
+    };
+    let masked = mcp_servers
+        .into_iter()
+        .find(|s| s.id == "http-mcp")
+        .unwrap();
+    assert!(
+        matches!(&masked.transport,McpTransport::Http{headers,..} if headers["x-api-key"]=="••••••••")
+    );
+    let mut changed = masked.clone();
+    if let McpTransport::Http { url, .. } = &mut changed.transport {
+        url.push_str("/different");
+    }
+    assert!(matches!(
+        execute(&mut ws, Op::LocalMcpUpsert { server: changed }).await,
+        Op::Error { .. }
+    ));
+    assert!(matches!(
+        execute(&mut ws, Op::LocalMcpUpsert { server: masked }).await,
+        Op::LocalConfigState { .. }
+    ));
+    assert!(matches!(op(&mut ws).await, Op::NodePresence { .. }));
+    assert_eq!(paths.load().unwrap().mcp_servers, reloaded.mcp_servers);
+    let sid = "stdio-mcp".to_string();
+    assert!(
+        matches!(execute(&mut ws,Op::LocalMcpResourcesList{server_id:sid.clone()}).await,Op::LocalMcpResources{resources} if resources[0]["uri"]=="mock://source")
+    );
+    let read = Op::LocalMcpResourceRead {
+        server_id: sid.clone(),
+        uri: "mock://source".into(),
+    };
+    assert!(
+        matches!(execute(&mut ws,read.clone()).await,Op::LocalMcpResource{contents} if contents[0]["text"].as_str().unwrap().lines().count()==300)
+    );
+    assert!(
+        matches!(execute(&mut ws,read).await,Op::LocalMcpResource{contents} if contents[0]["text"].as_str().unwrap().contains("unchanged since turn #1"))
+    );
+    assert!(
+        matches!(execute(&mut ws,Op::TokenSavingsQuery).await,Op::TokenSavingsState{snapshot} if snapshot.dedup_hits==1)
+    );
+    assert!(
+        matches!(execute(&mut ws,Op::LocalMcpPromptsList{server_id:sid.clone()}).await,Op::LocalMcpPrompts{prompts} if prompts[0]["name"]=="greet")
+    );
+    assert!(
+        matches!(execute(&mut ws,Op::LocalMcpPromptGet{server_id:sid,name:"greet".into(),arguments:serde_json::json!({"name":"Ada"})}).await,Op::LocalMcpPrompt{messages,..} if messages[0]["content"]["text"]=="Ada")
+    );
 
     // List tools across both stdio & HTTP servers
     let Op::LocalMcpTools { tools } =

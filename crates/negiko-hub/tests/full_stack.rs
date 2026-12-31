@@ -711,7 +711,13 @@ async fn hub_subagent_relay_web_ssrf_and_account_usage_telemetry() {
     )
     .await;
 
-    let spawned_frame = control(&mut web).await;
+    let Message::Text(raw) = incoming(&mut web).await else {
+        panic!()
+    };
+    let watermark = serde_json::from_str::<serde_json::Value>(&raw).unwrap()["seq"]
+        .as_u64()
+        .unwrap();
+    let spawned_frame: ControlFrame = serde_json::from_str(&raw).unwrap();
     assert_eq!(spawned_frame.target_node_id.as_deref(), Some(nid.as_str()));
     let Op::SubagentSpawned {
         child_session_id,
@@ -747,6 +753,30 @@ async fn hub_subagent_relay_web_ssrf_and_account_usage_telemetry() {
     assert_eq!(report.parent_session_id.as_deref(), Some("root-pane"));
     assert_eq!(report.status, "end_turn");
     assert_eq!(report.summary_text, "subagent done");
+    let (mut resumed, _) = connect_async(format!(
+        "ws://{addr}/api/v1/ws?token={token}&resume_seq={watermark}"
+    ))
+    .await
+    .unwrap();
+    presence(&mut resumed, &nid, true).await;
+    let mut last = watermark;
+    loop {
+        let Message::Text(raw) = incoming(&mut resumed).await else {
+            panic!()
+        };
+        let seq = serde_json::from_str::<serde_json::Value>(&raw).unwrap()["seq"]
+            .as_u64()
+            .unwrap();
+        assert_eq!(seq, last + 1);
+        last = seq;
+        if let Op::SubagentCompleted { report: copy } =
+            serde_json::from_str::<ControlFrame>(&raw).unwrap().payload
+        {
+            assert_eq!(copy, report);
+            break;
+        }
+    }
+    resumed.close(None).await.unwrap();
     assert!(
         report
             .changed_files

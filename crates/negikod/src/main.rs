@@ -1,4 +1,6 @@
 #![forbid(unsafe_code)]
+mod proxy;
+mod service;
 use clap::{Parser, Subcommand};
 use std::{net::SocketAddr, path::PathBuf};
 
@@ -13,6 +15,17 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
+    /// Serve Token Saver tools to a trusted local MCP client over stdio.
+    McpProxy,
+    /// Manage user autostart. A service-dir override never activates a service.
+    Service {
+        #[arg(value_enum)]
+        action: service::Action,
+        #[arg(long)]
+        service_dir: Option<PathBuf>,
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Run a program directly, preserving its status and combining both output streams.
     Exec {
         #[arg(long, default_value_t = 4096)]
@@ -65,10 +78,20 @@ impl LocalConfirmation for Console {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    #[cfg(windows)]
+    if std::env::var_os("NEGIKO_AUTH_COOKIE").is_some() {
+        return negiko_node::ssh::askpass_helper();
+    }
     let cli = Cli::parse();
     let paths = ConfigPaths::resolve(cli.config)?;
     let state = paths.directory.join("negikod.lock");
     match cli.command {
+        Action::McpProxy => proxy::run(&paths.directory).await?,
+        Action::Service {
+            action,
+            service_dir,
+            dry_run,
+        } => service::run(&paths, action, service_dir, dry_run)?,
         Action::Exec { budget, command } => {
             use std::io::Read;
             let (mut read, write) = std::io::pipe()?;

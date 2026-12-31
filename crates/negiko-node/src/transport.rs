@@ -29,6 +29,40 @@ impl Packet {
         })
     }
 }
+// Keep auth replies, cancellation and heartbeat on the socket task. Operations
+// that wait on a process, a remote peer or an approval share its four job slots.
+fn background_request(origin: Origin, op: &Op) -> bool {
+    (origin == Origin::Hub && matches!(op, Op::SftpTransferEnqueue { .. }))
+        || matches!(
+            op,
+            Op::LocalExec { .. }
+                | Op::LocalWorkspaceGit { .. }
+                | Op::LocalFsWrite { .. }
+                | Op::SftpReadFile { .. }
+                | Op::SftpWriteFile { .. }
+                | Op::SftpListDir { .. }
+                | Op::SftpRemove { .. }
+                | Op::SftpRename { .. }
+                | Op::SftpMkdir { .. }
+                | Op::SftpDiff { .. }
+                | Op::SftpScanScope { .. }
+                | Op::SftpRemoveTree { .. }
+                | Op::SshExec { .. }
+                | Op::SshGitDiff { .. }
+                | Op::SshGitStatus { .. }
+                | Op::AcpSpawn {
+                    ssh_host_id: Some(_),
+                    ..
+                }
+                | Op::LocalMcpResourcesList { .. }
+                | Op::LocalMcpResourceRead { .. }
+                | Op::LocalMcpPromptsList { .. }
+                | Op::LocalMcpPromptGet { .. }
+                | Op::LocalMcpProbe { .. }
+                | Op::LocalMcpToolsList { .. }
+                | Op::LocalMcpToolCall { .. }
+        )
+}
 impl NodeHandle {
     /// Native loopback clients only. Reject browser-origin requests and DNS
     /// rebinding hosts: the loopback endpoint carries local operator privileges.
@@ -164,7 +198,7 @@ impl NodeHandle {
                         if let Op::LocalExecCancel { request_id } = frame.payload {
                             if let Some(stop) = cancels.get(&request_id) { stop.cancel(); }
                             Packet::control(&frame.id, Op::Ack)
-                        } else if matches!(frame.payload, Op::LocalExec { .. } | Op::LocalWorkspaceGit { .. } | Op::LocalFsWrite { .. }) {
+                        } else if background_request(origin, &frame.payload) {
                             if jobs.len() >= 4 || cancels.contains_key(&frame.id) {
                                 Packet::error(&frame.id, "workspace operation busy")
                             } else {

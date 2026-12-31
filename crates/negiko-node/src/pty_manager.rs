@@ -186,12 +186,15 @@ fn configure_pty_env(cmd: &mut CommandBuilder) {
     cmd.env("LC_TERMINAL_VERSION", env!("CARGO_PKG_VERSION"));
 }
 
+const CHUNK: usize = 8192;
+const OUTPUT_WINDOW: usize = 1024 * 1024;
+struct Input(Vec<u8>, tokio::sync::oneshot::Sender<std::io::Result<()>>);
 struct Session {
     shared: bool,
     shell_pid: Option<u32>,
     screen: Arc<Mutex<ScreenState>>,
     master: Mutex<Box<dyn MasterPty + Send>>,
-    writer: Mutex<Box<dyn Write + Send>>,
+    writer: std::sync::mpsc::SyncSender<Input>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
 }
 
@@ -233,7 +236,7 @@ impl PtyManager {
                 ..Default::default()
             })?;
             let mut reader = pair.master.try_clone_reader()?;
-            let writer = pair.master.take_writer()?;
+            let mut writer = pair.master.take_writer()?;
             let mut cmd = if let Some(program) = program {
                 let mut cmd = CommandBuilder::new(program);
                 cmd.args(args);
@@ -250,20 +253,36 @@ impl PtyManager {
             let shell_pid = child.process_id();
             drop(pair.slave);
             let session_id = Uuid::new_v4();
+            // Blocking PTY writes must never pin a Tokio blocking-pool worker
+            // during shutdown. At most one active and one pending input frame.
+            let (input, queue) = std::sync::mpsc::sync_channel::<Input>(1);
+            std::thread::spawn(move || {
+                for Input(data, reply) in queue {
+                    if reply.is_closed() {
+                        continue;
+                    }
+                    let result = writer.write_all(&data).and_then(|_| writer.flush());
+                    let _ = reply.send(result);
+                }
+            });
             let session = Session {
                 shared: bus.hub.is_some(),
                 shell_pid,
                 screen: screen.clone(),
                 master: Mutex::new(pair.master),
-                writer: Mutex::new(writer),
+                writer: input,
                 killer: Mutex::new(child.clone_killer()),
             };
             pool.lock().unwrap().insert(session_id, Arc::new(session));
             let weak = Arc::downgrade(&pool);
             let events = bus.clone();
             let (drained, rx) = std::sync::mpsc::channel();
+            // A full byte window blocks the reader, propagating pressure to
+            // the kernel PTY instead of discarding bytes before screen parsing.
+            let (send, output) =
+                std::sync::mpsc::sync_channel::<Vec<u8>>(OUTPUT_WINDOW / CHUNK - 2);
             std::thread::spawn(move || {
-                let mut buffer = [0; 16384];
+                let mut buffer = [0; CHUNK];
                 loop {
                     let n = match reader.read(&mut buffer) {
                         Ok(0) => break,
@@ -271,13 +290,34 @@ impl PtyManager {
                         Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                         Err(_) => break,
                     };
-                    let mut state = screen.lock().unwrap();
-                    state.process(&buffer[..n]);
-                    events.send(Packet::binary(
-                        FrameKind::PtyStdout,
-                        session_id,
-                        &buffer[..n],
-                    ));
+                    if send.send(buffer[..n].to_vec()).is_err() {
+                        break;
+                    }
+                }
+            });
+            std::thread::spawn(move || {
+                while let Ok(mut data) = output.recv() {
+                    // Coalesce a burst for at most 1ms. Bound both publication
+                    // rate and bytes retained per slot in the broadcast ring.
+                    let until = std::time::Instant::now() + Duration::from_millis(1);
+                    while data.len() < CHUNK {
+                        let Ok(next) = output.recv_timeout(
+                            until.saturating_duration_since(std::time::Instant::now()),
+                        ) else {
+                            break;
+                        };
+                        data.extend(next);
+                    }
+                    {
+                        let mut state = screen.lock().unwrap();
+                        state.process(&data);
+                        events.send(Packet::binary(FrameKind::PtyStdout, session_id, &data));
+                    }
+                    if data.len() >= CHUNK {
+                        std::thread::sleep(
+                            until.saturating_duration_since(std::time::Instant::now()),
+                        );
+                    }
                 }
                 let _ = drained.send(());
             });
@@ -321,13 +361,15 @@ impl PtyManager {
     }
     pub async fn write(&self, id: Uuid, bytes: &[u8]) -> Result<()> {
         let session = self.session(id)?;
-        let data = bytes.to_vec();
-        tokio::task::spawn_blocking(move || {
-            let mut writer = session.writer.lock().unwrap();
-            writer.write_all(&data)?;
-            writer.flush()
-        })
-        .await??;
+        ensure!(bytes.len() <= 4 * 1024 * 1024, "PTY input exceeds limit");
+        let (reply, done) = tokio::sync::oneshot::channel();
+        session
+            .writer
+            .try_send(Input(bytes.to_vec(), reply))
+            .map_err(|_| anyhow::anyhow!("PTY input busy or closed"))?;
+        tokio::time::timeout(Duration::from_millis(500), done)
+            .await
+            .context("PTY write timed out")???;
         Ok(())
     }
     pub fn resize(&self, id: Uuid, rows: u16, cols: u16) -> Result<()> {
@@ -392,6 +434,14 @@ impl PtyManager {
             Packet::binary(FrameKind::ScreenSnapshot, id, &screen.encode_snapshot())
         }));
         packets
+    }
+    pub fn live_cwd(&self, id: Uuid, origin: Origin) -> Result<Option<String>> {
+        let session = self.session(id)?;
+        ensure!(origin == Origin::Local || session.shared, "private PTY");
+        Ok(session
+            .shell_pid
+            .and_then(negiko_monitor::process_cwd)
+            .map(|p| p.to_string_lossy().into_owned()))
     }
     pub fn foreground(&self, id: Uuid) -> Result<Option<String>> {
         let session = self.session(id)?;

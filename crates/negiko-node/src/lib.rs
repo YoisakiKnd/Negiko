@@ -10,6 +10,7 @@ pub mod sftp;
 pub mod ssh;
 
 mod acp_terminal;
+mod askpass;
 mod cli_host;
 mod definitions;
 mod git_ops;
@@ -129,6 +130,9 @@ struct Policy {
 }
 
 struct Core {
+    mcp: mcp::Clients,
+    auth: askpass::Broker,
+    transfers: sftp::SftpTransferService,
     savings: Arc<savings::Savings>,
     config: NodeConfig,
     definitions: Mutex<config::Definitions>,
@@ -148,6 +152,7 @@ struct Core {
 }
 impl Drop for Core {
     fn drop(&mut self) {
+        self.transfers.shutdown();
         self.ptys.shutdown();
         self.acp.shutdown();
         self.turns.lock().unwrap().clear();
@@ -187,6 +192,9 @@ impl NodeHandle {
             hub: Some(broadcast::channel(EVENT_CAPACITY).0),
         };
         Ok(Self(Arc::new(Core {
+            mcp: Default::default(),
+            auth: Default::default(),
+            transfers: sftp::SftpTransferService::new()?,
             savings: bus.savings.clone(),
             policy: watch::channel(Policy {
                 mode: config.security_mode,
@@ -228,6 +236,7 @@ impl NodeHandle {
             let previous = state.mode;
             state.mode = security_mode;
             if security_mode == SecurityMode::LocalOnly {
+                self.0.transfers.cancel_shared();
                 state.disconnect_epoch += 1;
             }
             let update = Op::NodePolicy { security_mode };
@@ -405,7 +414,11 @@ impl NodeHandle {
         self.0.ptys.write(frame.session_id, frame.payload).await
     }
     pub async fn request(&self, origin: Origin, frame: ControlFrame) -> Packet {
-        match self.dispatch(origin, &frame.id, frame.payload).await {
+        let auth = askpass::Channel(self.0.auth.clone(), self.0.bus.scoped(origin), origin);
+        match askpass::AUTH
+            .scope(auth, self.dispatch(origin, &frame.id, frame.payload))
+            .await
+        {
             Ok(reply) => reply,
             Err(e) => Packet::error(&frame.id, e),
         }
@@ -414,6 +427,15 @@ impl NodeHandle {
         self.authorize(origin)?;
         let core = &self.0;
         let reply = match op {
+            Op::SshAuthReply { prompt_id, secret } => {
+                core.auth.reply(origin, prompt_id, secret)?;
+                Op::Ack
+            }
+            op @ (Op::SftpScanScope { .. }
+            | Op::SftpRemoveTree { .. }
+            | Op::SftpTransferEnqueue { .. }
+            | Op::SftpTransferCancel { .. }
+            | Op::SftpQueueQuery) => self.transfer_op(origin, op).await?,
             Op::TokenSavingsQuery => Op::TokenSavingsState {
                 snapshot: core.savings.snapshot(None),
             },
@@ -496,9 +518,11 @@ impl NodeHandle {
             }
             Op::PtyForegroundQuery { session_id } => {
                 let ptys = core.ptys.clone();
+                let live_cwd = ptys.live_cwd(session_id, origin)?;
                 let foreground_program =
                     tokio::task::spawn_blocking(move || ptys.foreground(session_id)).await??;
                 Op::PtyForegroundState {
+                    live_cwd,
                     session_id,
                     foreground_program,
                 }
@@ -985,6 +1009,11 @@ impl NodeHandle {
             | Op::LocalRecipeRemove { .. }
             | Op::LocalMcpUpsert { .. }
             | Op::LocalMcpRemove { .. } => self.edit_definitions(origin, op).await?,
+            op @ (Op::LocalMcpResourcesList { .. }
+            | Op::LocalMcpResourceRead { .. }
+            | Op::LocalMcpPromptsList { .. }
+            | Op::LocalMcpPromptGet { .. }
+            | Op::LocalMcpProbe { .. }) => self.mcp_extra(origin, op).await?,
             Op::LocalMcpToolsList { server_id } => {
                 let servers: Vec<_> = {
                     let defs = core.definitions.lock().unwrap();
@@ -992,7 +1021,7 @@ impl NodeHandle {
                         let s = defs
                             .mcp_servers
                             .iter()
-                            .find(|m| &m.id == sid)
+                            .find(|m| &m.id == sid && m.enabled)
                             .context("unknown MCP server")?
                             .clone();
                         vec![s]
@@ -1006,7 +1035,7 @@ impl NodeHandle {
                 };
                 let mut tools = Vec::new();
                 for server in &servers {
-                    tools.extend(mcp::list_tools(server).await?);
+                    tools.extend(mcp::list_tools(core.mcp.slot(origin, &server.id), server).await?);
                 }
                 Op::LocalMcpTools { tools }
             }
@@ -1032,8 +1061,14 @@ impl NodeHandle {
                     .await?;
                     self.authorize(origin)?;
                 }
-                let (content, is_error) =
-                    mcp::call_tool(&server, &tool_name, arguments, &core.savings).await?;
+                let (content, is_error) = mcp::call_tool(
+                    core.mcp.slot(origin, &server.id),
+                    &server,
+                    &tool_name,
+                    arguments,
+                    &core.savings,
+                )
+                .await?;
                 Op::LocalMcpToolResult { content, is_error }
             }
             Op::LocalWebFetch { url } => {

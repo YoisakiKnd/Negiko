@@ -2,6 +2,18 @@ use crate::{NodeHandle, Origin, config::AgentConfig};
 use anyhow::{Result, bail, ensure};
 use negiko_protocol::{AgentDefinition, ControlOp as Op, McpTransport};
 use std::path::Path;
+const MASK: &str = "••••••••";
+fn sensitive(header: &str) -> bool {
+    let h = header.to_ascii_lowercase();
+    matches!(
+        h.as_str(),
+        "authorization" | "proxy-authorization" | "cookie" | "set-cookie"
+    ) || h.ends_with("-key")
+        || h.contains("apikey")
+        || h.contains("password")
+        || h.contains("token")
+        || h.contains("secret")
+}
 
 impl NodeHandle {
     pub(crate) fn config_state(&self) -> Op {
@@ -27,7 +39,21 @@ impl NodeHandle {
                 .iter()
                 .map(|p| p.to_string_lossy().into_owned())
                 .collect(),
-            mcp_servers: defs.mcp_servers.clone(),
+            mcp_servers: defs
+                .mcp_servers
+                .iter()
+                .cloned()
+                .map(|mut server| {
+                    if let McpTransport::Http { headers, .. } = &mut server.transport {
+                        for (name, v) in headers {
+                            if sensitive(name) {
+                                *v = MASK.into();
+                            }
+                        }
+                    }
+                    server
+                })
+                .collect(),
         }
     }
     pub(crate) async fn edit_definitions(&self, origin: Origin, op: Op) -> Result<Op> {
@@ -108,6 +134,11 @@ impl NodeHandle {
         }
         let mut current = self.0.definitions.lock().unwrap();
         let mut next = current.clone();
+        let reset = match &op {
+            Op::LocalMcpUpsert { server } => Some(server.id.clone()),
+            Op::LocalMcpRemove { server_id } => Some(server_id.clone()),
+            _ => None,
+        };
         match op {
             Op::LocalAgentUpsert { agent: a } => {
                 next.acp_agents.insert(
@@ -128,7 +159,30 @@ impl NodeHandle {
                     next.recipes.push(recipe);
                 }
             }
-            Op::LocalMcpUpsert { server } => {
+            Op::LocalMcpUpsert { mut server } => {
+                if let McpTransport::Http { url, headers } = &mut server.transport {
+                    for (name, v) in headers {
+                        if v == MASK && sensitive(name) {
+                            // Never transfer a masked credential to a new endpoint.
+                            *v = current
+                                .mcp_servers
+                                .iter()
+                                .find(|m| m.id == server.id)
+                                .and_then(|m| match &m.transport {
+                                    McpTransport::Http { url: old, headers } if old == url => {
+                                        headers
+                                            .iter()
+                                            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                                            .map(|(_, value)| value.clone())
+                                    }
+                                    _ => None,
+                                })
+                                .ok_or_else(|| {
+                                    anyhow::anyhow!("re-enter credential for changed MCP endpoint")
+                                })?;
+                        }
+                    }
+                }
                 if let Some(old) = next.mcp_servers.iter_mut().find(|m| m.id == server.id) {
                     *old = server;
                 } else {
@@ -158,6 +212,9 @@ impl NodeHandle {
             paths.save_definitions(&next)?;
         }
         *current = next;
+        if let Some(id) = reset {
+            self.0.mcp.reset(&id);
+        }
         drop(current);
         // A slow Hub connection needs only the latest catalog, not the full
         // history of edits. Do not put environment values in presence events.

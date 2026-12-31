@@ -30,6 +30,7 @@ pub fn routes() -> Router<App> {
 #[derive(Deserialize)]
 struct Token {
     token: Option<String>,
+    resume_seq: Option<u64>,
 }
 
 fn bounded(upgrade: WebSocketUpgrade) -> WebSocketUpgrade {
@@ -49,7 +50,14 @@ async fn web(
     let session = auth::authenticate(&app, hash).await?;
     let tasks = app.tasks.clone();
     Ok(bounded(upgrade).on_upgrade(move |socket| {
-        tasks.track_future(serve(app, socket, session.user.id, session.hash, None))
+        tasks.track_future(serve(
+            app,
+            socket,
+            session.user.id,
+            session.hash,
+            None,
+            query.resume_seq,
+        ))
     }))
 }
 
@@ -67,8 +75,9 @@ async fn node(
             .await?
             .ok_or(UNAUTHORIZED)?;
     let tasks = app.tasks.clone();
-    Ok(bounded(upgrade)
-        .on_upgrade(move |socket| tasks.track_future(serve(app, socket, uid, hash, Some(nid)))))
+    Ok(bounded(upgrade).on_upgrade(move |socket| {
+        tasks.track_future(serve(app, socket, uid, hash, Some(nid), None))
+    }))
 }
 
 async fn hello(socket: &mut WebSocket, nid: &str) -> Result<(String, NodeSummary)> {
@@ -114,6 +123,7 @@ async fn attach(
     peer: &Peer,
     hash: String,
     node: Option<&str>,
+    resume: Option<u64>,
 ) -> Result<()> {
     // Check revocation again after upgrade (and hello) in the same critical
     // section as registration. DELETE/logout cannot race a stale socket in.
@@ -149,12 +159,19 @@ async fn attach(
         auth::authenticate(app, hash.clone()).await?;
         let nodes = relay.summaries(&app.db, &peer.uid).await?;
         peer.send(frame("", ControlOp::NodePresence { nodes }));
-        relay.attach_client(peer.clone(), hash);
+        relay.attach_client(peer.clone(), hash, resume);
     }
     Ok(())
 }
 
-async fn serve(app: App, mut socket: WebSocket, uid: String, hash: String, node: Option<String>) {
+async fn serve(
+    app: App,
+    mut socket: WebSocket,
+    uid: String,
+    hash: String,
+    node: Option<String>,
+    resume: Option<u64>,
+) {
     // Absorb short PTY bursts without unbounded buffering for stalled peers.
     let (tx, mut rx) = mpsc::channel(4096);
     let peer = Peer {
@@ -165,7 +182,10 @@ async fn serve(app: App, mut socket: WebSocket, uid: String, hash: String, node:
     };
     let nid = node.as_deref();
     let connection = async {
-        if attach(&app, &mut socket, &peer, hash, nid).await.is_err() {
+        if attach(&app, &mut socket, &peer, hash, nid, resume)
+            .await
+            .is_err()
+        {
             return;
         }
         // A silent node should not stay online forever after network loss.

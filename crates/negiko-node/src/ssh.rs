@@ -11,6 +11,24 @@ const MAX_SSH_CONFIG_BYTES: u64 = 256 * 1024;
 const MAX_REMOTE_DIFF_BYTES: usize = 512 * 1024;
 const MAX_EXEC_OUTPUT_BYTES: usize = 256 * 1024;
 
+#[cfg(windows)]
+pub fn askpass_helper() -> Result<()> {
+    use std::io::{Read, Write};
+    let addr =
+        std::net::SocketAddr::from(([127, 0, 0, 1], std::env::var("NEGIKO_AUTH_PORT")?.parse()?));
+    let mut socket = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(2))?;
+    socket.set_read_timeout(Some(Duration::from_secs(32)))?;
+    write!(
+        socket,
+        "{}\0{}\0",
+        std::env::var("NEGIKO_AUTH_COOKIE")?,
+        std::env::args().nth(1).unwrap_or_default()
+    )?;
+    let mut buf = zeroize::Zeroizing::new(Vec::with_capacity(8200));
+    socket.take(8200).read_to_end(&mut buf)?;
+    std::io::stdout().write_all(buf.strip_prefix(b"OK\n").context("SSH prompt declined")?)?;
+    Ok(())
+}
 pub fn ssh_program() -> String {
     if let Ok(program) = std::env::var("NEGIKO_TEST_SSH_PROGRAM")
         && !program.trim().is_empty()
@@ -287,9 +305,16 @@ pub async fn ssh_exec(
     command: &str,
     timeout_ms: Option<u64>,
 ) -> Result<Op> {
-    let (program, args) = exec_command_args(profile, cwd, command)?;
+    let (program, mut args) = exec_command_args(profile, cwd, command)?;
+    let mut cmd = Command::new(&program);
+    let _auth = crate::askpass::install(
+        cmd.as_std_mut(),
+        &mut args,
+        &profile.id,
+        crate::askpass::current(),
+    )?;
     let timeout = Duration::from_millis(timeout_ms.unwrap_or(30_000).clamp(500, 120_000));
-    let child = Command::new(&program)
+    let child = cmd
         .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -325,11 +350,17 @@ pub async fn ssh_git_status(profile: &SshHostProfile, cwd: &str) -> Result<Op> {
         "git -C {} --no-optional-locks status --porcelain=v1 -b -z",
         posix_single_quote(dir)
     );
-    let (program, args) = exec_command_args(profile, ".", &remote_cmd)?;
+    let (program, mut args) = exec_command_args(profile, ".", &remote_cmd)?;
+    let mut cmd = Command::new(&program);
+    let _auth = crate::askpass::install(
+        cmd.as_std_mut(),
+        &mut args,
+        &profile.id,
+        crate::askpass::current(),
+    )?;
     let out = tokio::time::timeout(
-        Duration::from_secs(15),
-        Command::new(&program)
-            .args(&args)
+        Duration::from_secs(35),
+        cmd.args(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -376,11 +407,17 @@ pub async fn ssh_git_diff(profile: &SshHostProfile, cwd: &str, path: Option<&str
         remote_cmd.push_str(" -- ");
         remote_cmd.push_str(&posix_single_quote(p));
     }
-    let (program, args) = exec_command_args(profile, ".", &remote_cmd)?;
+    let (program, mut args) = exec_command_args(profile, ".", &remote_cmd)?;
+    let mut cmd = Command::new(&program);
+    let _auth = crate::askpass::install(
+        cmd.as_std_mut(),
+        &mut args,
+        &profile.id,
+        crate::askpass::current(),
+    )?;
     let out = tokio::time::timeout(
-        Duration::from_secs(15),
-        Command::new(&program)
-            .args(&args)
+        Duration::from_secs(35),
+        cmd.args(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
