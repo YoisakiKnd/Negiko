@@ -862,8 +862,10 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
     }
   };
 
+  let queryingEpoch: number | undefined;
   const queryMonitor = (includeDisk: boolean, epoch: number, showBusy = false) => {
-    if (disposed || epoch !== pollEpoch) return;
+    if (disposed || epoch !== pollEpoch || queryingEpoch === epoch) return;
+    queryingEpoch = epoch;
     if (showBusy) monitorLoading.set(true);
     void s
       .request(p.node, {
@@ -884,7 +886,8 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
         monitorError.set(err instanceof Error ? err.message : String(err));
       })
       .finally(() => {
-        if (showBusy && !disposed && epoch === pollEpoch) monitorLoading.set(false);
+        if (queryingEpoch === epoch) queryingEpoch = undefined;
+        if (!disposed && epoch === pollEpoch) monitorLoading.set(false);
       });
   };
 
@@ -912,7 +915,7 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
       queueMicrotask(() => {
         if (!disposed && tab() === 'Git & Worktrees') refreshBranches();
       });
-    } else if (current === 'Monitor') {
+    } else if (current === 'Monitor' && s.w.uiActive() && s.online().includes(p.node)) {
       const epoch = pollEpoch;
       let tick = 0;
       const poll = () => {
@@ -2688,11 +2691,10 @@ export function WorkspaceInspector(props: { studio: Studio; pane: Pane; close: (
                   }}
                 >
                   {isSsh()
-                    ? '🖥 ' +
-                      t('monitor.remoteSampling', {
+                    ? t('monitor.remoteSampling', {
                         host: s.sshHostLabel(p.node, p.sshHostId),
                       })
-                    : '💻 ' + t('monitor.localSampling')}
+                    : t('monitor.localSampling')}
                 </Text>
                 <If when={monitorSnap()?.latency_ms != null}>
                   <View

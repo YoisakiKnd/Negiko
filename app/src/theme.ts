@@ -29,7 +29,7 @@ export type Palette = {
 
 export type ThemePresetId =
   | 'negiko-obsidian'
-  | 'congminal-slate'
+  | 'negiko-slate'
   | 'catppuccin-mocha'
   | 'catppuccin-latte'
   | 'tokyo-night'
@@ -118,8 +118,8 @@ export const THEMES: ThemePreset[] = [
     palette: dark,
   },
   {
-    id: 'congminal-slate',
-    name: 'Congminal Slate',
+    id: 'negiko-slate',
+    name: 'Negiko Slate',
     kind: 'dark',
     swatches: ['#11151C', '#18202C', '#38BDF8', '#E2E8F0'],
     palette: {
@@ -401,9 +401,43 @@ export function cornerRadiusPx(base = 10): number {
   return base;
 }
 
+/** Background painted by the native Negiko terminal renderer (negiko-term palette BG). */
+export const TERMINAL_BG = '#171B22';
+
+/** Older builds stored the terminal theme under its pre-rename id. */
+function migratePresetId(id: string | null | undefined): string | null | undefined {
+  return id === 'congminal-slate' ? 'negiko-slate' : id;
+}
+
+let paletteCache: {
+  preset: ThemePresetId;
+  mode: Scheme;
+  system: string;
+  custom: CustomThemeOverrides;
+  value: Palette;
+} | null = null;
+
+/**
+ * `colors()` is read by almost every style getter, so it must not allocate a
+ * new palette per call. Signals are still read on every call (so callers stay
+ * reactive), but the palette object is rebuilt only when an input changes.
+ */
 export const colors = (): Palette => {
-  const preset = THEMES.find((t) => t.id === themePresetId()) ?? THEMES[0];
+  const presetId = themePresetId();
   const mode = scheme();
+  const system = mode === 'system' ? colorScheme() : '';
+  const custom = customTheme();
+  const c = paletteCache;
+  if (c && c.preset === presetId && c.mode === mode && c.system === system && c.custom === custom) {
+    return c.value;
+  }
+  const value = buildPalette(presetId, mode, custom);
+  paletteCache = { preset: presetId, mode, system, custom, value };
+  return value;
+};
+
+function buildPalette(presetId: ThemePresetId, mode: Scheme, ov: CustomThemeOverrides): Palette {
+  const preset = THEMES.find((t) => t.id === presetId) ?? THEMES[0];
   let base: Palette;
   if (mode === 'light') {
     base = preset.kind === 'light' ? preset.palette : light;
@@ -432,7 +466,6 @@ export const colors = (): Palette => {
     base = preset.kind === 'dark' ? preset.palette : preset.palette;
   }
 
-  const ov = customTheme();
   const accent = isValidHex(ov.accent) ? ov.accent.trim() : base.accent;
   const canvas = isValidHex(ov.canvas) ? ov.canvas.trim() : base.canvas;
   const card = isValidHex(ov.card) ? ov.card.trim() : base.card;
@@ -507,9 +540,10 @@ export function importThemeJson(raw: string) {
     custom?: CustomThemeOverrides;
     prefs?: Partial<UiAppearancePrefs>;
   };
-  if (parsed.preset && THEMES.some((t) => t.id === parsed.preset)) {
-    themePresetId.set(parsed.preset);
-    void Storage.setItem('negiko.theme.preset', parsed.preset);
+  const preset = migratePresetId(parsed.preset) as ThemePresetId | undefined;
+  if (preset && THEMES.some((t) => t.id === preset)) {
+    themePresetId.set(preset);
+    void Storage.setItem('negiko.theme.preset', preset);
   }
   if (
     parsed.scheme &&
@@ -540,8 +574,10 @@ export async function initTheme() {
     Storage.getItem('negiko.theme.custom'),
     Storage.getItem('negiko.ui.prefs'),
   ]);
-  if (savedPreset && THEMES.some((t) => t.id === savedPreset)) {
-    themePresetId.set(savedPreset as ThemePresetId);
+  const preset = migratePresetId(savedPreset);
+  if (preset && THEMES.some((t) => t.id === preset)) {
+    themePresetId.set(preset as ThemePresetId);
+    if (preset !== savedPreset) void Storage.setItem('negiko.theme.preset', preset);
   }
   if (value === 'light' || value === 'system' || value === 'dark' || value === 'soft-dark') {
     scheme.set(value);

@@ -49,7 +49,7 @@ const PAGES: PageMeta[] = [
     icon: 'terminal',
     labelKey: 'settings.tab.terminal',
     subKey: 'settings.sub.terminal',
-    keywords: 'terminal congminal font ligatures cursor blink scrollback shell integration osc133 startup switcher 终端 字体 连字 光标 闪烁 回滚 命令块 启动 切换',
+    keywords: 'terminal negiko font ligatures cursor blink scrollback shell integration osc133 startup switcher 终端 字体 连字 光标 闪烁 回滚 命令块 启动 切换',
   },
   {
     id: 'Chat & Studio',

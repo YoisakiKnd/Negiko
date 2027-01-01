@@ -1,11 +1,10 @@
-import { colors } from '../theme';
+import { colors, TERMINAL_BG } from '../theme';
 import { t } from '../i18n';
 import {
   Clipboard,
   Scroll,
   Text,
   View,
-  effect,
   signal,
   cleanup,
   keymap,
@@ -19,10 +18,9 @@ import type { Pane, Point, Studio } from '../studio';
 import type { CommandBlock } from '../types';
 import { Icon } from './icons';
 import { Action, Sheet, card, label, row, typeScale } from './kit';
-import { CommandBlocksStrip } from './CommandBlocksStrip';
+import { CommandBlocksPanel, CommandBlocksToggle, setBlocksPanelOpen } from './CommandBlocksStrip';
 import { InlineBlockAiPopover } from './InlineBlockAiPopover';
 
-const TERMINAL_BG = '#101217';
 
 const keys: Record<string, string> = {
   enter: '\r',
@@ -76,7 +74,7 @@ function posixQuoteToken(value: string): string {
 
 /**
  * Convert dropped `file://` URIs and `http(s)://` links into POSIX shell-quoted tokens
- * safe to inject into a terminal line (Congminal drag-and-drop convention).
+ * safe to inject into a terminal line (Negiko terminal drag-and-drop convention).
  */
 export function formatDroppedFileUris(uris: string[], links: string[] = []): string {
   const tokens: string[] = [];
@@ -211,8 +209,8 @@ export function TerminalPane(props: {
     // only for this focused input. Leave Compose and OS paste to the IME.
     const bindings: Record<string, () => void> = {};
     for (const k of Object.keys(keys)) bindings[k] = () => special(k);
-    bindings['shift+pageup'] = () => scroll(p.meta().size[0]);
-    bindings['shift+pagedown'] = () => scroll(-p.meta().size[0]);
+    bindings['shift+pageup'] = () => scroll(p.screen().size[0]);
+    bindings['shift+pagedown'] = () => scroll(-p.screen().size[0]);
     bindings['mod+='] = bindings['mod+shift+='] = () => zoom(1);
     bindings['mod+-'] = () => zoom(-1);
     bindings['mod+0'] = () => zoom(0);
@@ -265,7 +263,7 @@ export function TerminalPane(props: {
     input?.focus();
   }
   function zoom(step: number) {
-    grid.setZoom(step ? Math.round(p.meta().zoom * 10 + step) / 10 : 1);
+    grid.setZoom(step ? Math.round(p.screen().zoom * 10 + step) / 10 : 1);
     p.selection.set(null);
     p.paint();
     layout(width, height);
@@ -273,7 +271,7 @@ export function TerminalPane(props: {
   function layout(w: number, h: number) {
     width = w;
     height = h;
-    const [cw, ch] = p.meta().cell;
+    const [cw, ch] = p.screen().cell;
     if (width < cw || height < ch) return;
     const cols = Math.min(1024, Math.floor(width / cw)),
       rows = Math.min(1024, Math.floor(262144 / cols), Math.floor(height / ch));
@@ -308,42 +306,34 @@ export function TerminalPane(props: {
     }
   }
   const searchBadge = () => {
-    const st = p.meta().search;
+    const st = p.screen().search;
     if (!st || st.total === 0) return '0/0';
     return ((st.current_index ?? 0) + 1) + '/' + st.total;
   };
 
-  let lastHandledNonce = s.w.commandAction()?.nonce ?? 0;
-  effect(() => {
-    const cmd = s.w.commandAction();
+  s.w.onCommand((command) => {
+    if (!command.startsWith('term-')) return;
     const isFocusedHere =
       s.w.appMode() === 'terminal'
         ? s.w.terminalPool.focusedPane() === p
         : s.w.view() === 'Studio' && s.focused() === p;
-    if (!cmd || cmd.nonce === lastHandledNonce || !isFocusedHere) {
+    if (!isFocusedHere) {
       return;
     }
-    if (cmd.kind === 'term-clear') {
-      lastHandledNonce = cmd.nonce;
+    if (command === 'term-clear') {
       clearTerminal();
-    } else if (cmd.kind === 'term-transcript') {
-      lastHandledNonce = cmd.nonce;
+    } else if (command === 'term-transcript') {
       transcript.set(true);
-    } else if (cmd.kind === 'term-search') {
-      lastHandledNonce = cmd.nonce;
+    } else if (command === 'term-search') {
       if (searchOpen()) closeSearch();
       else openSearch();
-    } else if (cmd.kind === 'term-copy') {
-      lastHandledNonce = cmd.nonce;
+    } else if (command === 'term-copy') {
       void copy().catch(s.fail);
-    } else if (cmd.kind === 'term-zoom-in') {
-      lastHandledNonce = cmd.nonce;
+    } else if (command === 'term-zoom-in') {
       zoom(1);
-    } else if (cmd.kind === 'term-zoom-out') {
-      lastHandledNonce = cmd.nonce;
+    } else if (command === 'term-zoom-out') {
       zoom(-1);
-    } else if (cmd.kind === 'term-zoom-reset') {
-      lastHandledNonce = cmd.nonce;
+    } else if (command === 'term-zoom-reset') {
       zoom(0);
     }
   });
@@ -355,11 +345,6 @@ export function TerminalPane(props: {
 
   return (
     <View style={{ flex: 1, minHeight: 0, backgroundColor: TERMINAL_BG }}>
-      <CommandBlocksStrip
-        studio={s}
-        pane={p}
-        onAskAi={(block) => inlineAiBlock.set(block)}
-      />
       <ContextMenu
         open={menuOpen()}
         onOpenChange={(e) => menuOpen.set(e.open)}
@@ -377,7 +362,8 @@ export function TerminalPane(props: {
               flex: 1,
               minHeight: 0,
               backgroundColor: TERMINAL_BG,
-              padding: 6,
+              paddingHorizontal: 10,
+              paddingVertical: 6,
               borderWidth: dragOver() ? 1 : 0,
               borderColor: dragOver() ? colors().jade : 'transparent',
             }}
@@ -400,7 +386,7 @@ export function TerminalPane(props: {
               onLayout={(e) => layout(e.bounds.size.width, e.bounds.size.height)}
               onWheel={(e) => {
                 remainder -=
-                  e.deltaMode === 'lines' ? e.delta.y * 3 : e.delta.y / p.meta().cell[1];
+                  e.deltaMode === 'lines' ? e.delta.y * 3 : e.delta.y / p.screen().cell[1];
                 const rows = Math.trunc(remainder);
                 remainder -= rows;
                 scroll(rows);
@@ -517,8 +503,8 @@ export function TerminalPane(props: {
                   height: 1,
                   padding: 0,
                   opacity: 0,
-                  left: Math.min(p.meta().cursor[1], Math.max(0, p.meta().size[1] - 1)) * p.meta().cell[0],
-                  top: Math.min(p.meta().cursor[0], Math.max(0, p.meta().size[0] - 1)) * p.meta().cell[1],
+                  left: Math.min(p.screen().cursor[1], Math.max(0, p.screen().size[1] - 1)) * p.screen().cell[0],
+                  top: Math.min(p.screen().cursor[0], Math.max(0, p.screen().size[0] - 1)) * p.screen().cell[1],
                 }}
               />
               <If when={searchOpen()}>
@@ -573,7 +559,7 @@ export function TerminalPane(props: {
                     style={{
                       fontSize: 11,
                       fontVariant: ['tabular-nums'],
-                      color: p.meta().search.total > 0 ? colors().jade : colors().muted,
+                      color: p.screen().search.total > 0 ? colors().jade : colors().muted,
                       minWidth: 30,
                     }}
                   >
@@ -665,6 +651,12 @@ export function TerminalPane(props: {
                   </View>
                 )}
               </If>
+              <CommandBlocksToggle studio={s} pane={p} />
+              <CommandBlocksPanel
+                studio={s}
+                pane={p}
+                onAskAi={(block) => inlineAiBlock.set(block)}
+              />
               <If when={inlineAiBlock()}>
                 {(blk) => (
                   <InlineBlockAiPopover
@@ -678,7 +670,7 @@ export function TerminalPane(props: {
                   />
                 )}
               </If>
-              <If when={p.meta().scrollback > 0}>
+              <If when={p.screen().scrollback > 0}>
                 <View
                   style={{
                     position: 'absolute',
@@ -694,7 +686,7 @@ export function TerminalPane(props: {
                   <Action
                     size="xs"
                     id="terminal-live"
-                    text={t('term.liveTail', { n: p.meta().scrollback })}
+                    text={t('term.liveTail', { n: p.screen().scrollback })}
                     on={live}
                   />
                 </View>
@@ -730,6 +722,15 @@ export function TerminalPane(props: {
             text={t('term.search') + '  ⌘F'}
             on={() => runMenu(() => (searchOpen() ? closeSearch() : openSearch()))}
           />
+          <If when={s.w.terminalPool.blocksForSession(p.sessionId).length > 0}>
+            <Action
+              size="xs"
+              icon="clock"
+              id="terminal-blocks-menu"
+              text={t('blocks.title', { count: s.w.terminalPool.blocksForSession(p.sessionId).length })}
+              on={() => runMenu(() => setBlocksPanelOpen(p.sessionId, true))}
+            />
+          </If>
           <View style={{ height: 1, backgroundColor: colors().line, marginVertical: 2 }} />
           <Action
             size="xs"
@@ -750,7 +751,7 @@ export function TerminalPane(props: {
             <Action size="xs" text="A-" on={() => runMenu(() => zoom(-1))} />
             <Action
               size="xs"
-              text={Math.round(100 * p.meta().zoom) + '%'}
+              text={Math.round(100 * p.screen().zoom) + '%'}
               on={() => runMenu(() => zoom(0))}
             />
             <Action size="xs" text="A+" on={() => runMenu(() => zoom(1))} />

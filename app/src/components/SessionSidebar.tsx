@@ -1,4 +1,4 @@
-import { cleanup, computed, signal, Scroll, View, Text } from 'nsh';
+import { computed, effect, signal, Scroll, View, Text } from 'nsh';
 import { ContextMenu, Popover, Tooltip } from 'nsh/base';
 import { colors } from '../theme';
 import { appLocale, t, tPolicy } from '../i18n';
@@ -87,9 +87,7 @@ function BranchRow(props: {
       .finally(() => deciding.set(false));
   };
   const depthCount = () => Math.min(props.item.lines.length, 6);
-  const completedLabel = () =>
-    (props.item.expanded ? '▾ ' : '▸ ') +
-    t('sidebar.completedCount', { count: props.item.completed ?? 0 });
+  const completedLabel = () => t('sidebar.completedCount', { count: props.item.completed ?? 0 });
 
   return (
     <View style={{ ...row, alignItems: 'stretch', gap: 0 }}>
@@ -248,17 +246,21 @@ function BranchRow(props: {
                     </Text>
                   </If>
                   <If when={pane().kind === 'pty' && pane().meta().last_exit_code != null}>
-                    <Text
+                    <View
                       testID={'exit-badge-' + pane().id}
+                      accessibilityLabel={
+                        pane().meta().last_exit_code === 0
+                          ? t('term.exitOk')
+                          : t('term.exitFail', { code: pane().meta().last_exit_code ?? '' })
+                      }
                       style={{
-                        fontSize: 11,
-                        fontWeight: 700,
-                        color:
+                        width: 6,
+                        height: 6,
+                        borderRadius: 3,
+                        backgroundColor:
                           pane().meta().last_exit_code === 0 ? colors().jade : colors().danger,
                       }}
-                    >
-                      {pane().meta().last_exit_code === 0 ? '✓' : '!'}
-                    </Text>
+                    />
                   </If>
                   <If when={!props.p2 && pane().git()?.branch}>
                     {(branch) => (
@@ -377,6 +379,7 @@ function BranchRow(props: {
             <If when={pane().pending[0]}>
               {(q) => (
                 <View style={{ ...row, paddingHorizontal: 8, paddingBottom: 6, gap: 4 }}>
+                  <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: colors().amber }} />
                   <Text
                     style={{
                       flex: 1,
@@ -386,7 +389,7 @@ function BranchRow(props: {
                       fontWeight: 600,
                     }}
                   >
-                    {'● ' + q().title}
+                    {q().title}
                   </Text>
                   <If when={q().options.find((o) => o.kind === 'allow_once')}>
                     {(once) => (
@@ -419,12 +422,19 @@ function BranchRow(props: {
             onPress={() => props.toggle(pane().id)}
             hoverStyle={{ backgroundColor: colors().hover }}
             style={{
+              ...row,
+              gap: 4,
               paddingHorizontal: 7,
               paddingVertical: 3,
               borderRadius: 6,
               cursor: 'pointer',
             }}
           >
+            <Icon
+              name={props.item.expanded ? 'chevronDown' : 'chevronRight'}
+              size={11}
+              color={colors().muted}
+            />
             <Text style={{ fontSize: 11, color: colors().muted, fontWeight: 500 }}>
               {completedLabel()}
             </Text>
@@ -688,8 +698,12 @@ export function SessionSidebar(props: SidebarProps) {
     optionsOpen = signal(false),
     now = signal(Date.now()),
     machines = signal(false);
-  const timer = setInterval(() => now.set(Date.now()), 30000);
-  cleanup(() => clearInterval(timer));
+  const showAges = computed(() => s.w.uiActive() && s.panes().length > 0);
+  effect(() => {
+    if (!showAges()) return;
+    const timer = setInterval(() => now.set(Date.now()), 30000);
+    return () => clearInterval(timer);
+  });
 
   const isInternalBotWorkspaces = (p: string) =>
     /[\\/]\.config[\\/]negiko[\\/]workspaces[\\/]?$/i.test(p);

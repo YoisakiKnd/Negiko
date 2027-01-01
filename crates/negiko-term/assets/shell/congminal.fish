@@ -3,7 +3,7 @@ set -q CONGMINAL_FISH_INTEGRATION; and return
 set -g CONGMINAL_FISH_INTEGRATION 1
 
 function _congminal_preexec --on-event fish_preexec
-    printf '\033]133;C\007'
+    printf '\033]133;E;%s\007\033]133;C\007' (string replace -ra '[[:cntrl:]]' ' ' -- "$argv[1]")
 end
 function _congminal_postexec --on-event fish_postexec
     printf '\033]133;D;%d\007' $status

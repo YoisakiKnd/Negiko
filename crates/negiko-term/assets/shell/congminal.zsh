@@ -17,7 +17,9 @@ _congminal_zsh_cwd() {
 }
 _congminal_zsh_preexec() {
     typeset -g _congminal_zsh_running=1
-    printf '\033]133;C\007'
+    # 显式上报命令文本（OSC 133;E），避免 ZLE 重画（语法高亮/自动建议）让回显被记录两次。
+    local cmd=${1//[[:cntrl:]]/ }
+    printf '\033]133;E;%s\007\033]133;C\007' "$cmd"
 }
 # 可选的美化提示符：`CONGMINAL_PROMPT=pretty` 才替换 PROMPT，默认保留用户自己的提示符。
 # 分支名每 2 秒最多查一次 git；`CONGMINAL_PROMPT_GIT=0` 彻底关掉。

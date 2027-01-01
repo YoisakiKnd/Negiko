@@ -369,8 +369,8 @@ export class Pane {
   readonly mode: Mode;
   /** Live backend session UUID (equals `id` initially; updated in place when resumed). */
   sessionId: string;
-  readonly historical = signal(false);
-  readonly closed = signal('');
+  readonly historical;
+  readonly closed;
   readonly running = signal(false);
   readonly turns = signal<Turn[]>([]);
   readonly permissions = signal<Approval[]>([]);
@@ -389,9 +389,9 @@ export class Pane {
   ptyPinned?: boolean;
   readonly closing = signal(false);
   readonly unreadOutput = signal(false);
-  readonly driver = signal<AgentDriver | null>(null);
-  readonly externalSessionId = signal<string | null>(null);
-  readonly worktreePath = signal<string | null>(null);
+  readonly driver;
+  readonly externalSessionId;
+  readonly worktreePath;
   readonly sessionState = signal<CliSessionState | null>(null);
   readonly plan = signal<PlanItem[]>([]);
   readonly subagentReports = signal<SubagentReport[]>([]);
@@ -407,7 +407,14 @@ export class Pane {
   readonly grid?: TerminalBuffer;
   readonly revision = signal(0);
   readonly selection = signal<[Point, Point] | null>(null);
+  // Tabs, sidebar and block history need only these stable fields. Cursor,
+  // scrollback and search changes belong to the mounted terminal alone.
   readonly meta = signal({
+    shell_cwd: null as string | null,
+    last_exit_code: null as number | null,
+    zoom: 1,
+  });
+  readonly screen = signal({
     cursor: [0, 0],
     cursor_shape: 'block' as 'block' | 'underline' | 'bar',
     size: [24, 80],
@@ -449,13 +456,13 @@ export class Pane {
     this.parentId = info.parentId;
     this.recipeId = info.recipeId;
     this.sshHostId = info.sshHostId ?? null;
-    this.driver.set(info.driver ?? null);
-    this.externalSessionId.set(info.externalSessionId ?? null);
-    this.worktreePath.set(info.worktreePath ?? null);
-    this.historical.set(historical);
+    this.driver = signal<AgentDriver | null>(info.driver ?? null);
+    this.externalSessionId = signal<string | null>(info.externalSessionId ?? null);
+    this.worktreePath = signal<string | null>(info.worktreePath ?? null);
+    this.historical = signal(historical);
+    this.closed = signal(historical ? info.closedReason || 'History' : '');
     this.transcriptLoaded = !historical;
-    if (historical) this.closed.set(info.closedReason || 'History');
-    else if (kind === 'pty') this.grid = new TerminalBuffer(24, 80);
+    if (!historical && kind === 'pty') this.grid = new TerminalBuffer(24, 80);
   }
   record(): SessionInfo {
     return {
@@ -525,18 +532,59 @@ export class Pane {
           ? 'Running'
           : 'Idle';
   }
+  // Keep recent activity useful to the sidebar without regrouping the entire
+  // history or scheduling persistence on every frame of a long-running job.
+  touchOutput() {
+    if (Date.now() - this.updatedAt() >= 30000) this.touch();
+  }
   private metaTitle = '';
+  private outputFrame?: number;
+  private onOutput?: (pane: Pane, completed: boolean) => void;
+  scheduleOutput(onOutput: (pane: Pane, completed: boolean) => void, fail: (error: unknown) => void) {
+    if (this.outputFrame !== undefined) return;
+    this.onOutput = onOutput;
+    this.outputFrame = requestAnimationFrame(() => {
+      this.outputFrame = undefined;
+      try {
+        this.paint();
+      } catch (error) {
+        this.onOutput = undefined;
+        fail(error);
+      }
+    });
+  }
+  cancelOutput() {
+    if (this.outputFrame !== undefined) cancelAnimationFrame(this.outputFrame);
+    this.outputFrame = undefined;
+    this.onOutput = undefined;
+  }
   paint() {
+    // Synchronous user actions (scroll/search/resize) also publish any pending
+    // output. Consume that frame here so it cannot paint a second time.
+    const onOutput = this.onOutput;
+    this.cancelOutput();
+    const prev = this.screen();
     const meta = JSON.parse(this.grid!.metadata());
-    this.meta.set({ ...meta, scrollback: meta.scrollback_offset, history: meta.scrollback_max });
+    this.screen.set({ ...meta, scrollback: meta.scrollback_offset, history: meta.scrollback_max });
+    const { shell_cwd, last_exit_code, zoom } = meta;
+    if (shell_cwd !== prev.shell_cwd || last_exit_code !== prev.last_exit_code || zoom !== prev.zoom) {
+      this.meta.set({ shell_cwd, last_exit_code, zoom });
+    }
     if (!this.renamed && meta.title && meta.title !== this.metaTitle) {
       this.metaTitle = meta.title;
       this.title.set(String(meta.title).slice(0, 96));
       this.changed?.();
     }
     this.revision.update((n) => n + 1);
+    if (onOutput) {
+      const completed = meta.last_command_id != null
+        ? meta.last_command_id !== prev.last_command_id
+        : last_exit_code != null && last_exit_code !== prev.last_exit_code;
+      onOutput(this, completed);
+    }
   }
   finish(reason: string) {
+    if (this.outputFrame !== undefined) this.paint();
     this.closed.set(reason);
     this.closing.set(false);
     this.touch();
@@ -1517,6 +1565,7 @@ export class Studio {
       this.select(null);
     this.syncVisible();
     this.clearSnapshot(p);
+    p.cancelOutput();
     p.grid?.dispose();
   }
   close() {
@@ -2264,7 +2313,11 @@ export class Studio {
     });
   }
   private agentEvent(p: Pane, e: AgentEvent) {
-    p.touch();
+    if (e.kind === 'text_delta' || e.kind === 'thinking_delta' || e.kind === 'tool_call_args_delta') {
+      p.touchOutput();
+    } else {
+      p.touch();
+    }
     const unfocused = this.focused() !== p || this.w.view() !== 'Studio';
     if (
       unfocused &&
@@ -2490,49 +2543,46 @@ export class Studio {
     const p = this.panes().find((p) => p.mode === mode && p.sessionId === b.session_id);
     if (!p?.grid || p.closed()) return;
     try {
-      const prevCmdId = p.meta().last_command_id;
-      const prevExit = p.meta().last_exit_code;
       if (b.kind === 3) {
         this.clearSnapshot(p);
+        p.cancelOutput();
         p.grid.restore(b.payload);
         const { size } = JSON.parse(p.grid.metadata());
-        if (size[0] !== p.desired[0] || size[1] !== p.desired[1])
+        if (size[0] !== p.desired[0] || size[1] !== p.desired[1]) {
           this.resize(p, p.desired[0], p.desired[1], true);
-      } else if (b.kind === 2) p.grid.process(b.payload);
-      else return;
-      p.paint();
-      p.touch();
-      if (b.kind === 2) {
-        const unfocused =
-          this.w.appMode() === 'terminal'
-            ? this.w.terminalPool.focusedSessionId() !== p.sessionId
-            : this.focused() !== p || this.w.view() !== 'Studio';
-        if (unfocused && b.payload.length > 0) {
-          p.unreadOutput.set(true);
+        } else {
+          p.paint();
         }
-        const nextCmdId = p.meta().last_command_id;
-        const nextExit = p.meta().last_exit_code;
-        const cmdCompleted =
-          (nextCmdId != null && nextCmdId !== prevCmdId) ||
-          (nextCmdId == null && nextExit != null && nextExit !== prevExit);
-        if (unfocused && cmdCompleted) {
-          p.unreadOutput.set(true);
-          const ok = nextExit === 0;
-          this.w.pushNotification({
-            kind: 'command',
-            title: ok
-              ? t('notice.cmdOk', { pane: p.title() })
-              : t('notice.cmdFail', { pane: p.title(), code: nextExit ?? '?' }),
-            detail: p.cwd,
-            tone: ok ? 'success' : 'danger',
-            paneId: p.id,
-          });
-        }
+        return;
       }
+      if (b.kind !== 2 || !b.payload.length) return;
+      // Feed every byte immediately and in order (paste mode, OSC and selection
+      // depend on this), but read metadata and repaint only once per frame.
+      p.grid.process(b.payload);
+      p.scheduleOutput(this.publishOutput, this.fail);
     } catch (e) {
       this.fail(e);
     }
   }
+  private publishOutput = (p: Pane, completed: boolean) => {
+    p.touchOutput();
+    const focused = this.w.appMode() === 'terminal'
+      ? this.w.terminalPool.focusedSessionId() === p.sessionId
+      : this.focused() === p && this.w.view() === 'Studio';
+    if (focused) return;
+    if (!p.unreadOutput()) p.unreadOutput.set(true);
+    if (!completed) return;
+    const exit = p.meta().last_exit_code;
+    this.w.pushNotification({
+      kind: 'command',
+      title: exit === 0
+        ? t('notice.cmdOk', { pane: p.title() })
+        : t('notice.cmdFail', { pane: p.title(), code: exit ?? '?' }),
+      detail: p.cwd,
+      tone: exit === 0 ? 'success' : 'danger',
+      paneId: p.id,
+    });
+  };
   private clearSnapshot(p: Pane) {
     for (const [id, pane] of this.snapshotIds) if (p === pane) this.snapshotIds.delete(id);
   }
@@ -2563,7 +2613,7 @@ export class Studio {
   }
   typeBytes(p: Pane, bytes: Uint8Array) {
     if (!p.closed() && bytes.length) {
-      if (p.meta().scrollback) {
+      if (p.screen().scrollback) {
         p.grid?.setScrollback(0);
         p.paint();
       }

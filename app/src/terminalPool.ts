@@ -1,4 +1,4 @@
-import { signal } from 'nsh';
+import { signal, type Signal } from 'nsh';
 import {
   Pane,
   pruneLeaf,
@@ -37,11 +37,19 @@ export type TerminalSessionEntry = {
  * closes the PTY — only an explicit close sends `pty.close`.
  */
 export class TerminalPool {
-  readonly sessions = signal<TerminalSessionEntry[]>([]);
+  // The index changes only on add/remove. Updating one title or CWD must not
+  // invalidate other panes, tabs or their command strips.
+  private readonly entries = signal(new Map<string, Signal<TerminalSessionEntry>>());
+  sessions() {
+    return Array.from(this.entries().values(), (read) => read());
+  }
   readonly tabs = signal<StudioTab[]>([]);
   readonly activeTabId = signal<string | null>(null);
   readonly focusedSessionId = signal<string | null>(null);
-  readonly blocksBySession = signal<Record<string, CommandBlock[]>>({});
+  private readonly blocks = new Map<string, Signal<CommandBlock[]>>();
+  private readonly pendingBlocks = new Map<string, Map<string, CommandBlock>>();
+  private readonly pendingSessions = new Map<string, { nodeId: string; info: PtySessionInfo }>();
+  private updateTimer?: number;
   readonly mirrorBlocksByWorkspace = signal<Record<string, CommandBlock[]>>({});
   readonly selectedBlockBySession = signal<Record<string, string | null>>({});
   readonly ghostCommandBySession = signal<Record<string, string>>({});
@@ -55,18 +63,33 @@ export class TerminalPool {
     return `${nodeId}|${cwd.replace(/[\\/]+$/, '') || '/'}`;
   }
 
+  private sessionBlocks(id: string) {
+    let blocks = this.blocks.get(id);
+    if (!blocks) this.blocks.set(id, (blocks = signal<CommandBlock[]>([])));
+    return blocks;
+  }
+
+  private scheduleUpdates() {
+    this.updateTimer ??= setTimeout(() => {
+      this.updateTimer = undefined;
+      for (const { nodeId, info } of this.pendingSessions.values()) this.upsertFromWire(nodeId, info);
+      this.pendingSessions.clear();
+      for (const [id, changes] of this.pendingBlocks) {
+        const blocks = this.sessionBlocks(id);
+        const merged = new Map(blocks().map((b) => [b.block_id, b]));
+        for (const [key, block] of changes) merged.set(key, block);
+        blocks.set([...merged.values()].sort((a, b) => a.seq - b.seq || a.started_at_ms - b.started_at_ms));
+      }
+      this.pendingBlocks.clear();
+    }, 16);
+  }
+
   upsertBlocks(sessionId: string, incoming: CommandBlock[]) {
     if (!incoming.length) return;
-    this.blocksBySession.update((prev) => {
-      const existing = prev[sessionId] ?? [];
-      const map = new Map<string, CommandBlock>();
-      for (const b of existing) map.set(b.block_id, b);
-      for (const b of incoming) map.set(b.block_id, b);
-      const merged = [...map.values()].sort((a, b) =>
-        a.seq !== b.seq ? a.seq - b.seq : a.started_at_ms - b.started_at_ms,
-      );
-      return { ...prev, [sessionId]: merged };
-    });
+    let changes = this.pendingBlocks.get(sessionId);
+    if (!changes) this.pendingBlocks.set(sessionId, (changes = new Map()));
+    for (const block of incoming) changes.set(block.block_id, block);
+    this.scheduleUpdates();
   }
 
   recordMirrorCommand(
@@ -114,7 +137,7 @@ export class TerminalPool {
       for (const b of prevList) maxSeq = Math.max(maxSeq, b.seq);
       for (const s of this.sessions()) {
         if (s.node === nodeId && this.workspaceKey(s.node, s.cwd) === key) {
-          for (const b of this.blocksBySession()[s.sessionId] ?? []) {
+          for (const b of this.sessionBlocks(s.sessionId)()) {
             maxSeq = Math.max(maxSeq, b.seq);
           }
         }
@@ -148,7 +171,7 @@ export class TerminalPool {
   }
 
   blocksForSession(sessionId: string): CommandBlock[] {
-    const real = this.blocksBySession()[sessionId] ?? [];
+    const real = this.sessionBlocks(sessionId)();
     const entry = this.get(sessionId);
     const pane = entry?.pane ?? this.paneBySessionId(sessionId);
     const node = entry?.node ?? pane?.node;
@@ -190,7 +213,7 @@ export class TerminalPool {
     // Also check real blocks in any live session for that workspace
     for (const s of this.sessions()) {
       if (s.node === nodeId && this.workspaceKey(s.node, s.cwd) === key) {
-        const list = this.blocksBySession()[s.sessionId] ?? [];
+        const list = this.sessionBlocks(s.sessionId)();
         if (command) {
           const hit = [...list].reverse().find((b) => b.command.trim() === command.trim());
           if (hit) return hit;
@@ -322,7 +345,7 @@ export class TerminalPool {
   }
 
   get(sessionId: string): TerminalSessionEntry | undefined {
-    return this.sessions().find((item) => item.sessionId === sessionId);
+    return this.entries().get(sessionId)?.();
   }
 
   paneBySessionId(sessionId: string): Pane | undefined {
@@ -397,9 +420,10 @@ export class TerminalPool {
     pane.ptyPinned = entry.pinned;
 
     if (existing) {
-      this.sessions.update((list) => list.map((x) => (x.sessionId === sid ? entry : x)));
+      const keys = Object.keys(entry) as (keyof TerminalSessionEntry)[];
+      if (keys.some((key) => existing[key] !== entry[key])) this.entries().get(sid)!.set(entry);
     } else {
-      this.sessions.update((list) => [...list, entry]);
+      this.entries.update((prev) => new Map(prev).set(sid, signal(entry)));
     }
 
     if (!entry.exited && !opts?.skipTab) {
@@ -429,7 +453,7 @@ export class TerminalPool {
 
   ensureVisibleSession() {
     for (const p of this.w.studio.panes()) {
-      if (p.kind === 'pty' && !p.closed() && p.grid) {
+      if (p.kind === 'pty' && !p.closed() && p.grid && !this.entries().has(p.sessionId)) {
         this.registerPane(p);
       }
     }
@@ -529,11 +553,8 @@ export class TerminalPool {
   }
 
   markClosed(sessionId: string, exitCode: number | null = null) {
-    this.sessions.update((list) =>
-      list.map((item) =>
-        item.sessionId === sessionId ? { ...item, exited: true, exitCode } : item,
-      ),
-    );
+    this.pendingSessions.delete(sessionId);
+    this.entries().get(sessionId)?.update((item) => ({ ...item, exited: true, exitCode }));
     this.detachPane(sessionId);
   }
 
@@ -687,17 +708,7 @@ export class TerminalPool {
         list.map((t) => (treeContains(t.tree, sessionId) ? { ...t, pinned: patch.pinned! } : t)),
       );
     }
-    this.sessions.update((list) =>
-      list.map((item) =>
-        item.sessionId === sessionId
-          ? {
-              ...item,
-              ...(patch.title !== undefined ? { title: patch.title } : {}),
-              ...(patch.pinned !== undefined ? { pinned: patch.pinned } : {}),
-            }
-          : item,
-      ),
-    );
+    this.entries().get(sessionId)?.update((item) => ({ ...item, ...patch }));
     const payload: Record<string, unknown> = { op: 'pty.set_meta', session_id: sessionId };
     if (patch.title !== undefined) payload.title = patch.title;
     if (patch.pinned !== undefined) payload.pinned = patch.pinned;
@@ -756,17 +767,32 @@ export class TerminalPool {
   }
 
   handleSessionUpdated(nodeId: string, info: PtySessionInfo) {
-    this.upsertFromWire(nodeId, info);
+    if (info.exited) {
+      this.pendingSessions.delete(info.session_id);
+      this.upsertFromWire(nodeId, info);
+      return;
+    }
+    this.pendingSessions.set(info.session_id, { nodeId, info });
+    this.scheduleUpdates();
   }
 
   reset(mode: Mode) {
+    for (const [id, { nodeId }] of this.pendingSessions) {
+      if ((nodeId === 'local') === (mode === 'Local')) this.pendingSessions.delete(id);
+    }
     const removed = new Set(
       this.sessions()
         .filter((s) => (s.node === 'local') === (mode === 'Local'))
         .map((s) => s.sessionId),
     );
     if (!removed.size) return;
-    this.sessions.update((list) => list.filter((s) => !removed.has(s.sessionId)));
-    for (const sid of removed) this.detachPane(sid);
+    const next = new Map(this.entries());
+    for (const sid of removed) {
+      next.delete(sid);
+      this.blocks.delete(sid);
+      this.pendingBlocks.delete(sid);
+      this.detachPane(sid);
+    }
+    this.entries.set(next);
   }
 }

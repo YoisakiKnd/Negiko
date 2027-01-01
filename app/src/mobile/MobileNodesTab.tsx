@@ -124,7 +124,7 @@ function CloudCloneSheet(props: {
           </Text>
           <Action size="xs" icon="close" id="mobile-cloud-clone-close" text={t('common.close')} on={close} />
         </View>
-        <Text style={label}>{`☁️ ${cloudNode.display_name}`}</Text>
+        <Text style={label}>{cloudNode.display_name}</Text>
         <If when={error()}>
           <Text style={{ fontSize: 12, color: colors().danger }}>{error()}</Text>
         </If>
@@ -200,11 +200,13 @@ export function MobileNodesTab(props: { w: Workspace }) {
       ...sshRefresh,
     ]).finally(() => loading.set(false));
   };
-  queueMicrotask(() => loadTelemetry());
   effect(() => {
-    if (w.nodes.length > 0 && !monitor()) {
-      loadTelemetry();
-    }
+    if (!w.uiActive() || !w.nodes.length || monitor()) return;
+    let stale = false;
+    queueMicrotask(() => {
+      if (!stale && !loading()) loadTelemetry();
+    });
+    return () => { stale = true; };
   });
 
   const selectHost = (node: NodeInfo) => {
@@ -309,7 +311,7 @@ export function MobileNodesTab(props: { w: Workspace }) {
                     <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: colors().jade }} />
                     <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
                       <Text style={{ fontSize: 14, fontWeight: 700, color: colors().ink }}>
-                        {`☁️ ${node().display_name}`}
+                        {node().display_name}
                       </Text>
                       <Text style={{ ...label, numberOfLines: 1 }}>
                         {node().allowed_roots.join(', ') || '/work'}
@@ -395,7 +397,7 @@ export function MobileNodesTab(props: { w: Workspace }) {
               <Each of={clonedPaths()}>
                 {(p) => (
                   <Text style={{ fontFamily: 'monospace', fontSize: 11.5, color: colors().jade }}>
-                    {`✓ ${p()}`}
+                    {p()}
                   </Text>
                 )}
               </Each>
@@ -427,7 +429,7 @@ export function MobileNodesTab(props: { w: Workspace }) {
                   <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: colors().jade }} />
                   <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
                     <Text style={{ fontSize: 14, fontWeight: 600, color: colors().ink }}>
-                      {`💻 ${node().display_name}`}
+                      {node().display_name}
                     </Text>
                     <Text style={{ ...label, numberOfLines: 1 }}>
                       {t('mobile.desktopCaps')}
@@ -516,7 +518,6 @@ export function MobileNodesTab(props: { w: Workspace }) {
             {(entry) => {
               const safeId = () => entry().host.id.replace(/:/g, '-');
               const viaNode = () => w.nodes.find((n) => n.node_id === entry().node);
-              const viaIcon = () => (viaNode() && isCloudHost(viaNode()!) ? '☁️' : '💻');
               return (
                 <View
                   testID={'mobile-ssh-host-' + safeId()}
@@ -530,10 +531,10 @@ export function MobileNodesTab(props: { w: Workspace }) {
                 >
                   <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
                     <Text style={{ fontSize: 13.5, fontWeight: 600, color: colors().ink, numberOfLines: 1 }}>
-                      {`🔑 ${entry().host.label || entry().host.host}`}
+                      {entry().host.label || entry().host.host}
                     </Text>
                     <Text style={{ ...label, numberOfLines: 1 }}>
-                      {`${entry().host.user ? entry().host.user + '@' : ''}${entry().host.host} · via ${viaIcon()} ${viaNode()?.display_name ?? entry().node}`}
+                      {`${entry().host.user ? entry().host.user + '@' : ''}${entry().host.host} · via ${viaNode()?.display_name ?? entry().node}`}
                     </Text>
                   </View>
                   <Action

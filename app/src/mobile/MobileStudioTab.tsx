@@ -105,15 +105,13 @@ function MobileNewSessionSheet(props: {
             <View style={wrap}>
               <Each of={w.nodes} key={(n) => n.node_id}>
                 {(n) => {
-                  const icon = () =>
-                    n().is_cloud_workspace || n().node_id === 'cloud-server' ? '☁️ ' : '💻 ';
                   return (
                     <Action
                       size="xs"
                       variant="subtle"
                       id={'mobile-node-chip-' + n().node_id.replace(/:/g, '-')}
                       active={nodeId() === n().node_id}
-                      text={icon() + n().display_name}
+                      text={n().display_name}
                       on={() => {
                         nodeId.set(n().node_id);
                         w.mobileTargetNodeId.set(n().node_id);

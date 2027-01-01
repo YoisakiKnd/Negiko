@@ -1,4 +1,5 @@
 import { signal, Text, View } from 'nsh';
+import { Input } from 'nsh/base';
 import { colors, updateUiPrefs } from '../theme';
 import { t } from '../i18n';
 import type {
@@ -8,13 +9,14 @@ import type {
 } from '../workspace';
 import {
   Action,
-  Field,
   Flag,
   SectionBlock,
   Segments,
   StyledSlider,
   label,
+  radii,
   row,
+  typeScale,
   wrap,
 } from '../components/kit';
 
@@ -137,18 +139,33 @@ export function TerminalSettingsTab(props: { w: Workspace }) {
             )}
           </Each>
         </View>
-        <View style={{ ...row, gap: 6 }}>
-          <View style={{ flex: 1 }}>
-            <Field
-              id="terminal-font-family-input"
-              title={t('termSettings.fontFamily')}
-              value={customFont}
-              placeholder="Maple Mono NF CN"
-              submit={() => saveFont(customFont())}
-            />
-          </View>
+        <View style={{ ...row, gap: 8 }}>
+          <Input
+            testID="terminal-font-family-input"
+            accessibilityLabel={t('termSettings.fontFamily')}
+            value={customFont()}
+            placeholder="Maple Mono NF CN"
+            autoCorrect={false}
+            autoCapitalize="none"
+            onChange={(e) => customFont.set(e.value)}
+            onSubmit={() => saveFont(customFont())}
+            style={{
+              flex: 1,
+              height: 32,
+              fontSize: typeScale.sm,
+              color: colors().ink,
+              placeholderColor: colors().muted,
+              paddingHorizontal: 10,
+              borderRadius: radii.control,
+              borderCurve: 'continuous',
+              borderWidth: 1,
+              borderColor: colors().lineStrong,
+              backgroundColor: colors().subtle,
+            }}
+            focusStyle={{ borderColor: colors().accent, backgroundColor: colors().canvas }}
+          />
           <Action
-            size="xs"
+            size="sm"
             primary
             id="terminal-font-family-save"
             text={t('common.save')}

@@ -98,7 +98,9 @@ export function Action(p: {
   const minHeight = sz === 'xs' ? 26 : sz === 'md' ? 32 : 30;
   const fontSize = sz === 'xs' ? typeScale.xs : sz === 'md' ? typeScale.base : typeScale.sm;
   const iconSize = sz === 'xs' ? 13 : sz === 'md' ? 15 : 14;
-  const radius = p.pill ? 999 : radii.control;
+  // `pill` is kept for API compatibility but renders as a regular control: full
+  // capsules everywhere made the UI read as a wall of chips.
+  const radius = radii.control;
 
   const bg = () => {
     if (p.primary || variant === 'solid') return p.danger ? colors().danger : colors().accent;
@@ -514,6 +516,7 @@ export function Segments(p: {
     <ToggleGroup
       style={{
         ...row,
+        alignSelf: 'flex-start',
         gap: 2,
         padding: 2,
         backgroundColor: colors().subtle,

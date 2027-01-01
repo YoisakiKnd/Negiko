@@ -4,7 +4,7 @@ import { colors } from '../theme';
 import { t, tConnectionStatus } from '../i18n';
 import type { Workspace } from '../workspace';
 import { Action, row } from './kit';
-import { Icon } from './icons';
+import { Icon, type Glyph } from './icons';
 
 export function useTitleBar() {
   let win: ReturnType<typeof currentWindow> | null = null;
@@ -22,197 +22,108 @@ export function useTitleBar() {
   };
 }
 
+function ModeTab(props: {
+  id: string;
+  label: string;
+  icon: Glyph;
+  active: boolean;
+  on: () => void;
+  badge?: number;
+}) {
+  return (
+    <View
+      role="button"
+      testID={props.id}
+      accessibilityLabel={props.label}
+      onPress={props.on}
+      hoverStyle={props.active ? undefined : { backgroundColor: colors().hover }}
+      style={{
+        ...row,
+        gap: 6,
+        height: 24,
+        paddingHorizontal: 9,
+        borderRadius: 6,
+        borderCurve: 'continuous',
+        backgroundColor: props.active ? colors().activeRow : 'transparent',
+        cursor: 'pointer',
+      }}
+    >
+      <Icon name={props.icon} size={13} color={props.active ? colors().ink : colors().muted} />
+      <Text
+        style={{
+          fontSize: 12,
+          fontWeight: props.active ? 600 : 500,
+          color: props.active ? colors().ink : colors().muted,
+          fontSmoothing: 'antialiased',
+        }}
+      >
+        {props.label}
+      </Text>
+      <If when={(props.badge ?? 0) > 0}>
+        <View
+          testID="app-mode-ai-badge"
+          style={{
+            minWidth: 15,
+            height: 15,
+            paddingHorizontal: 4,
+            borderRadius: 8,
+            backgroundColor: '#A78BFA33',
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+        >
+          <Text style={{ fontSize: 10, fontWeight: 600, color: '#C4B5FD', fontVariant: ['tabular-nums'] }}>
+            {String(props.badge)}
+          </Text>
+        </View>
+      </If>
+    </View>
+  );
+}
+
+/** Top-left switch between the daily terminal and the AI workbench: two quiet tabs, no boxed pill. */
 export function AppModeSwitch(props: { w: Workspace }) {
   const { w } = props;
   const isTerm = () => w.appMode() === 'terminal';
-  const runningCount = () => w.runningAgentsCount();
   return (
-    <View
-      testID="app-mode-switcher"
-      style={{
-        ...row,
-        gap: 2,
-        height: 28,
-        padding: 2,
-        borderRadius: 8,
-        borderCurve: 'continuous',
-        backgroundColor: colors().subtle,
-        borderWidth: 1,
-        borderColor: colors().line,
-        flexShrink: 0,
-      }}
-    >
-      <View
-        role="button"
-        testID="app-mode-terminal"
-        accessibilityLabel={t('appMode.terminal')}
-        onPress={() => w.setAppMode('terminal')}
-        hoverStyle={isTerm() ? undefined : { backgroundColor: colors().hover }}
-        style={{
-          ...row,
-          gap: 5,
-          height: 22,
-          paddingHorizontal: 9,
-          borderRadius: 6,
-          borderCurve: 'continuous',
-          alignItems: 'center',
-          justifyContent: 'center',
-          backgroundColor: isTerm() ? colors().activeRow : 'transparent',
-          borderWidth: isTerm() ? 1 : 0,
-          borderColor: isTerm() ? colors().lineStrong : 'transparent',
-          cursor: 'pointer',
-          transitionProperty: 'colors',
-          transitionDuration: 120,
-        }}
-      >
-        <Text
-          style={{
-            fontFamily: 'monospace',
-            fontSize: 11.5,
-            fontWeight: 600,
-            color: isTerm() ? colors().jade : colors().muted,
-          }}
-        >
-          ›_
-        </Text>
-        <Text
-          style={{
-            fontSize: 12,
-            fontWeight: isTerm() ? 600 : 500,
-            color: isTerm() ? colors().ink : colors().secondary,
-            fontSmoothing: 'antialiased',
-          }}
-        >
-          {t('appMode.terminal')}
-        </Text>
-      </View>
-      <View
-        role="button"
-        testID="app-mode-ai"
-        accessibilityLabel={t('appMode.ai')}
-        onPress={() => w.setAppMode('ai')}
-        hoverStyle={!isTerm() ? undefined : { backgroundColor: colors().hover }}
-        style={{
-          ...row,
-          gap: 5,
-          height: 22,
-          paddingHorizontal: 9,
-          borderRadius: 6,
-          borderCurve: 'continuous',
-          alignItems: 'center',
-          justifyContent: 'center',
-          backgroundColor: !isTerm() ? colors().activeRow : 'transparent',
-          borderWidth: !isTerm() ? 1 : 0,
-          borderColor: !isTerm() ? colors().lineStrong : 'transparent',
-          cursor: 'pointer',
-          transitionProperty: 'colors',
-          transitionDuration: 120,
-        }}
-      >
-        <Text
-          style={{
-            fontSize: 11.5,
-            fontWeight: 600,
-            color: !isTerm() ? '#A78BFA' : colors().muted,
-          }}
-        >
-          ✦
-        </Text>
-        <Text
-          style={{
-            fontSize: 12,
-            fontWeight: !isTerm() ? 600 : 500,
-            color: !isTerm() ? colors().ink : colors().secondary,
-            fontSmoothing: 'antialiased',
-          }}
-        >
-          {t('appMode.ai')}
-        </Text>
-        <If when={runningCount() > 0}>
-          <View
-            testID="app-mode-ai-badge"
-            style={{
-              minWidth: 16,
-              height: 16,
-              paddingHorizontal: 4,
-              borderRadius: 8,
-              backgroundColor: '#A78BFA',
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
-          >
-            <Text
-              style={{
-                fontSize: 10,
-                fontWeight: 700,
-                color: '#120C24',
-                fontVariant: ['tabular-nums'],
-              }}
-            >
-              {String(runningCount())}
-            </Text>
-          </View>
-        </If>
-      </View>
+    <View testID="app-mode-switcher" style={{ ...row, gap: 2, flexShrink: 0 }}>
+      <ModeTab
+        id="app-mode-terminal"
+        label={t('appMode.terminal')}
+        icon="terminal"
+        active={isTerm()}
+        on={() => w.setAppMode('terminal')}
+      />
+      <ModeTab
+        id="app-mode-ai"
+        label={t('appMode.ai')}
+        icon="sparkles"
+        active={!isTerm()}
+        badge={w.runningAgentsCount()}
+        on={() => w.setAppMode('ai')}
+      />
     </View>
   );
 }
 
 export function ModeSwitch(props: { w: Workspace }) {
   const { w } = props;
-  const active = (mode: 'Bot' | 'Studio') => w.view() === mode;
   return (
-    <View
-      style={{
-        ...row,
-        gap: 2,
-        height: 28,
-        padding: 2,
-        borderRadius: 8,
-        borderCurve: 'continuous',
-        backgroundColor: colors().subtle,
-        borderWidth: 1,
-        borderColor: colors().line,
-      }}
-    >
-      <Each of={['Bot', 'Studio'] as const}>
-        {(mode) => {
-          const labelText = () => (mode() === 'Bot' ? t('nav.bot') : t('nav.studio'));
-          return (
-            <View
-              role="button"
-              testID={mode()}
-              accessibilityLabel={labelText()}
-              onPress={() => w.setAiView(mode())}
-              hoverStyle={active(mode()) ? undefined : { backgroundColor: colors().hover }}
-              style={{
-                height: 22,
-                paddingHorizontal: 9,
-                borderRadius: 6,
-                borderCurve: 'continuous',
-                alignItems: 'center',
-                justifyContent: 'center',
-                backgroundColor: active(mode()) ? colors().activeRow : 'transparent',
-                boxShadow: active(mode()) ? colors().shadowSm : undefined,
-                cursor: 'pointer',
-                transitionProperty: 'colors',
-                transitionDuration: 120,
-              }}
-            >
-              <Text
-                style={{
-                  fontSize: 12,
-                  fontWeight: active(mode()) ? 600 : 500,
-                  color: active(mode()) ? colors().ink : colors().secondary,
-                  fontSmoothing: 'antialiased',
-                }}
-              >
-                {labelText()}
-              </Text>
-            </View>
-          );
-        }}
-      </Each>
+    <View style={{ ...row, gap: 2 }}>
+      <ModeTab
+        id="Bot"
+        label={t('nav.bot')}
+        icon="bot"
+        active={w.view() === 'Bot'}
+        on={() => w.setAiView('Bot')}
+      />
+      <ModeTab
+        id="Studio"
+        label={t('nav.studio')}
+        icon="studio"
+        active={w.view() === 'Studio'}
+        on={() => w.setAiView('Studio')}
+      />
     </View>
   );
 }

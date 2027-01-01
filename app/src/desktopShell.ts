@@ -79,7 +79,8 @@ export function initDesktopShell(w: Workspace): () => void {
             shortcut: 'mod+,',
             onSelect: () => {
               focusMainWindow();
-              w.openSettings();
+              if (w.settings()) w.settings.set(null);
+              else w.openSettings(w.appMode() === 'terminal' ? 'Terminal' : undefined);
             },
           },
           { type: 'separator' },
@@ -98,8 +99,12 @@ export function initDesktopShell(w: Workspace): () => void {
             shortcut: 'mod+n',
             onSelect: () => {
               focusMainWindow();
-              w.view.set('Bot');
-              w.dispatchCommand('new-bot');
+              if (w.appMode() === 'terminal') {
+                w.dispatchCommand('open-launcher');
+              } else {
+                w.view.set('Bot');
+                w.dispatchCommand('new-bot');
+              }
             },
           },
           {
@@ -107,8 +112,12 @@ export function initDesktopShell(w: Workspace): () => void {
             shortcut: 'mod+t',
             onSelect: () => {
               focusMainWindow();
-              w.view.set('Studio');
-              w.dispatchCommand('new-pty');
+              if (w.appMode() === 'terminal') {
+                void w.terminalPool.openNewLocalTab().catch(w.studio.fail);
+              } else {
+                w.view.set('Studio');
+                w.dispatchCommand('new-pty');
+              }
             },
           },
           { type: 'separator' },

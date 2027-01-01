@@ -2531,31 +2531,33 @@ function Client() {
     queueMicrotask(() => w.local.open('ws://127.0.0.1/api/v1/ws?token=session'));
   }
   if (host.params.localScenario === true) {
-    w.mode.set('Local');
-    w.localProviders.set([
-      {
-        display_name: 'Local',
-        badge: 'local',
+    queueMicrotask(() => {
+      w.mode.set('Local');
+      w.localProviders.set([
+        {
+          display_name: 'Local',
+          badge: 'local',
+          provider_id: 'local-p',
+          protocol: 'openai_responses',
+          models: [{ id: 'Alpha' }],
+        },
+      ]);
+      const spec = {
+        ...newBot('Negiko', 'local'),
         provider_id: 'local-p',
-        protocol: 'openai_responses',
-        models: [{ id: 'Alpha' }],
-      },
-    ]);
-    const spec = {
-      ...newBot('Negiko', 'local'),
-      provider_id: 'local-p',
-      model: 'Alpha',
-      workspace_dir: '/work/main',
-    };
-    const bot = new Resident(w, spec);
-    w.bots.set([bot]);
-    w.selected.set(bot);
-    // Real embedded startup restores the local storage scope before connecting.
-    void w.studio.restore('Local').then(() => {
-      w.local.open('ws://127.0.0.1/api/v1/ws?token=session');
-      if (host.params.withCloudServer === true) {
-        w.cloud.open('ws://127.0.0.1:8787/api/v1/ws?token=session');
-      }
+        model: 'Alpha',
+        workspace_dir: '/work/main',
+      };
+      const bot = new Resident(w, spec);
+      w.bots.set([bot]);
+      w.selected.set(bot);
+      // Real embedded startup restores the local storage scope before connecting.
+      void w.studio.restore('Local').then(() => {
+        w.local.open('ws://127.0.0.1/api/v1/ws?token=session');
+        if (host.params.withCloudServer === true) {
+          w.cloud.open('ws://127.0.0.1:8787/api/v1/ws?token=session');
+        }
+      });
     });
   }
   return <Shell w={w} />;

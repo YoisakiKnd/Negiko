@@ -426,7 +426,7 @@ export function WindowCaptureButton(props: {
         window_id: windowId,
       });
       if (r.op === 'computer.window_captured' && r.png_base64) {
-        props.onAttach(`🪟 ${r.app_name || labelText}`, {
+        props.onAttach(r.app_name || labelText, {
           type: 'image',
           mime_type: 'image/png',
           data_base64: r.png_base64,

@@ -374,14 +374,16 @@ export function LaunchColumns(props: { s: Studio; target: LaunchTarget; close: (
   // Lazily probe git status whenever selectedPath changes, and auto-load root if machine arrives late
   effect(() => {
     const mach = selectedMachine();
-    if (mach && mach.online && !currentDir() && mach.defaultRoot) {
-      void browseDir(mach, mach.defaultRoot);
-      return;
-    }
+    if (!mach?.online) return;
+    const root = !currentDir() && mach.defaultRoot;
     const sel = selectedPath();
-    if (mach && !mach.sshHost && sel) {
-      probeGit(mach, sel);
-    }
+    let stale = false;
+    queueMicrotask(() => {
+      if (stale) return;
+      if (root && !currentDir()) void browseDir(mach, root);
+      else if (sel && !mach.sshHost) probeGit(mach, sel);
+    });
+    return () => { stale = true; };
   });
 
   const selectMachine = (m: MachineOption) => {
@@ -662,7 +664,7 @@ export function LaunchColumns(props: { s: Studio; target: LaunchTarget; close: (
     if (!native) return label;
     const modeLabel =
       agentModeFor(aid) === 'native_pty' ? t('launcher.modeNative') : t('launcher.modeStructured');
-    return `${label} (${modeLabel.replace(/^[›_✦]\s*/, '')})`;
+    return `${label} (${modeLabel})`;
   };
 
   return (
@@ -727,7 +729,7 @@ export function LaunchColumns(props: { s: Studio; target: LaunchTarget; close: (
               ? t('launcher.splitContext', { title: splitFrom.pane.title() })
               : parent
                 ? t('launcher.parentContext', { title: parent.title() })
-                : t('launcher.subtitle')}
+                : ''}
           </Text>
           <Action
             size="xs"
@@ -784,14 +786,15 @@ export function LaunchColumns(props: { s: Studio; target: LaunchTarget; close: (
                   width: 18,
                   height: 18,
                   borderRadius: 9,
-                  backgroundColor: colors().jade,
+                  borderWidth: 1,
+                  borderColor: colors().lineStrong,
                   alignItems: 'center',
                   justifyContent: 'center',
                 }}
               >
-                <Text style={{ fontSize: 10, fontWeight: 700, color: '#04110C' }}>1</Text>
+                <Text style={{ fontSize: 10, fontWeight: 600, color: colors().secondary }}>1</Text>
               </View>
-              <Text style={{ fontSize: 11.5, fontWeight: 700, color: colors().jade }}>
+              <Text style={{ fontSize: 12, fontWeight: 600, color: colors().ink }}>
                 {t('launcher.stepMachine')}
               </Text>
             </View>
@@ -909,7 +912,8 @@ export function LaunchColumns(props: { s: Studio; target: LaunchTarget; close: (
                   width: 18,
                   height: 18,
                   borderRadius: 9,
-                  backgroundColor: selectedPath() ? colors().jade : colors().subtle,
+                  borderWidth: 1,
+                  borderColor: colors().lineStrong,
                   alignItems: 'center',
                   justifyContent: 'center',
                 }}
@@ -917,8 +921,8 @@ export function LaunchColumns(props: { s: Studio; target: LaunchTarget; close: (
                 <Text
                   style={{
                     fontSize: 10,
-                    fontWeight: 700,
-                    color: selectedPath() ? '#04110C' : colors().secondary,
+                    fontWeight: 600,
+                    color: colors().secondary,
                   }}
                 >
                   2
@@ -926,9 +930,9 @@ export function LaunchColumns(props: { s: Studio; target: LaunchTarget; close: (
               </View>
               <Text
                 style={{
-                  fontSize: 11.5,
-                  fontWeight: 700,
-                  color: selectedPath() ? colors().jade : colors().muted,
+                  fontSize: 12,
+                  fontWeight: 600,
+                  color: colors().ink,
                 }}
               >
                 {t('launcher.stepFolder')}
@@ -937,7 +941,8 @@ export function LaunchColumns(props: { s: Studio; target: LaunchTarget; close: (
               <Action
                 size="xs"
                 id="launcher-up-btn"
-                text={'⬆ ' + t('launcher.upDir')}
+                icon="arrowUp"
+                text={t('launcher.upDir')}
                 disabled={!canGoUp(selectedMachine(), currentDir())}
                 on={() => {
                   const mach = selectedMachine();
@@ -948,7 +953,8 @@ export function LaunchColumns(props: { s: Studio; target: LaunchTarget; close: (
               <Action
                 size="xs"
                 id="launcher-new-folder-btn"
-                text={'＋ ' + t('launcher.newFolder')}
+                icon="folderPlus"
+                text={t('launcher.newFolder')}
                 disabled={!selectedMachine()?.online}
                 on={() => {
                   addingFolder.set(true);
@@ -1004,7 +1010,7 @@ export function LaunchColumns(props: { s: Studio; target: LaunchTarget; close: (
                   const allowed = () => canNavigateTo(selectedMachine(), crumb().path);
                   return (
                     <View style={{ ...row, gap: 2 }}>
-                      <If when={idx() > 0}>
+                      <If when={idx() > 0 && !(idx() === 1 && splitBreadcrumbs(currentDir())[0]?.label === '/')}>
                         <Text style={{ fontFamily: 'monospace', fontSize: 11, color: colors().muted }}>
                           /
                         </Text>
@@ -1177,7 +1183,7 @@ export function LaunchColumns(props: { s: Studio; target: LaunchTarget; close: (
                                   color: '#A78BFA',
                                 }}
                               >
-                                {'⎇ ' + br()}
+                                {br()}
                               </Text>
                             </View>
                           )}
@@ -1276,14 +1282,15 @@ export function LaunchColumns(props: { s: Studio; target: LaunchTarget; close: (
                   width: 18,
                   height: 18,
                   borderRadius: 9,
-                  backgroundColor: colors().jade,
+                  borderWidth: 1,
+                  borderColor: colors().lineStrong,
                   alignItems: 'center',
                   justifyContent: 'center',
                 }}
               >
-                <Text style={{ fontSize: 10, fontWeight: 700, color: '#04110C' }}>3</Text>
+                <Text style={{ fontSize: 10, fontWeight: 600, color: colors().secondary }}>3</Text>
               </View>
-              <Text style={{ fontSize: 11.5, fontWeight: 700, color: colors().jade }}>
+              <Text style={{ fontSize: 12, fontWeight: 600, color: colors().ink }}>
                 {t('launcher.stepLaunch')}
               </Text>
             </View>
@@ -1301,11 +1308,11 @@ export function LaunchColumns(props: { s: Studio; target: LaunchTarget; close: (
                 hoverStyle={{ backgroundColor: colors().hover }}
                 style={{
                   ...row,
-                  minHeight: 38,
+                  minHeight: 34,
                   paddingHorizontal: 9,
-                  paddingVertical: 6,
+                  paddingVertical: 4,
                   gap: 9,
-                  borderRadius: 8,
+                  borderRadius: 7,
                   borderCurve: 'continuous',
                   backgroundColor: harness() === 'term' ? colors().subtle : 'transparent',
                   borderWidth: harness() === 'term' ? 1 : 0,
@@ -1313,9 +1320,9 @@ export function LaunchColumns(props: { s: Studio; target: LaunchTarget; close: (
                   cursor: 'pointer',
                 }}
               >
-                <Text style={{ fontFamily: 'monospace', fontSize: 13, color: colors().jade, width: 20 }}>
-                  ›_
-                </Text>
+                <View style={{ width: 20, alignItems: 'center' }}>
+                  <Icon name="terminal" size={16} color={colors().secondary} />
+                </View>
                 <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
                   <Text
                     style={{
@@ -1354,11 +1361,11 @@ export function LaunchColumns(props: { s: Studio; target: LaunchTarget; close: (
                       hoverStyle={{ backgroundColor: colors().hover }}
                       style={{
                         ...row,
-                        minHeight: 38,
+                        minHeight: 34,
                         paddingHorizontal: 9,
-                        paddingVertical: 6,
+                        paddingVertical: 4,
                         gap: 9,
-                        borderRadius: 8,
+                        borderRadius: 7,
                         borderCurve: 'continuous',
                         backgroundColor: active() ? colors().subtle : 'transparent',
                         borderWidth: active() ? 1 : 0,
@@ -1398,11 +1405,11 @@ export function LaunchColumns(props: { s: Studio; target: LaunchTarget; close: (
                   hoverStyle={{ backgroundColor: colors().hover }}
                   style={{
                     ...row,
-                    minHeight: 38,
+                    minHeight: 34,
                     paddingHorizontal: 9,
-                    paddingVertical: 6,
+                    paddingVertical: 4,
                     gap: 9,
-                    borderRadius: 8,
+                    borderRadius: 7,
                     borderCurve: 'continuous',
                     backgroundColor: harness() === 'pin' ? colors().subtle : 'transparent',
                     borderWidth: harness() === 'pin' ? 1 : 0,
@@ -1609,66 +1616,31 @@ export function LaunchColumns(props: { s: Studio; target: LaunchTarget; close: (
           <View testID="launcher-summary" style={{ ...row, flex: 1, minWidth: 0, gap: 6 }}>
             <If when={selectedMachine()}>
               {(m) => (
-                <View
-                  style={{
-                    ...row,
-                    gap: 5,
-                    paddingHorizontal: 8,
-                    paddingVertical: 3,
-                    borderRadius: 6,
-                    backgroundColor: colors().subtle,
-                    borderWidth: 1,
-                    borderColor: colors().line,
-                    maxWidth: 170,
-                  }}
-                >
-                  <Icon name={m().icon} size={12} color={colors().jade} />
-                  <Text style={{ fontSize: 11.5, color: colors().ink, numberOfLines: 1 }}>
+                <View style={{ ...row, gap: 5, maxWidth: 160 }}>
+                  <Icon name={m().icon} size={13} color={colors().secondary} />
+                  <Text style={{ fontSize: 12, color: colors().secondary, numberOfLines: 1 }}>
                     {m().name}
                   </Text>
                 </View>
               )}
             </If>
-            <Text style={{ fontSize: 11.5, color: colors().muted }}>›</Text>
-            <View
+            <Icon name="chevronRight" size={12} color={colors().muted} />
+            <Text
               style={{
-                paddingHorizontal: 8,
-                paddingVertical: 3,
-                borderRadius: 6,
-                backgroundColor: colors().subtle,
-                borderWidth: 1,
-                borderColor: colors().line,
+                fontFamily: 'monospace',
+                fontSize: 11.5,
+                color: colors().ink,
                 flexShrink: 1,
-                maxWidth: 280,
+                maxWidth: 300,
+                numberOfLines: 1,
               }}
             >
-              <Text
-                style={{
-                  fontFamily: 'monospace',
-                  fontSize: 11.5,
-                  color: colors().ink,
-                  numberOfLines: 1,
-                }}
-              >
-                {selectedPath() + (selectedGit()?.branch ? ' ⎇ ' + selectedGit()!.branch : '')}
-              </Text>
-            </View>
-            <Text style={{ fontSize: 11.5, color: colors().muted }}>›</Text>
-            <View
-              style={{
-                paddingHorizontal: 8,
-                paddingVertical: 3,
-                borderRadius: 6,
-                backgroundColor: colors().subtle,
-                borderWidth: 1,
-                borderColor: colors().line,
-                maxWidth: 200,
-              }}
-            >
-              <Text style={{ fontSize: 11.5, color: colors().ink, numberOfLines: 1 }}>
-                {summaryLaunchLabel()}
-              </Text>
-            </View>
+              {selectedPath() + (selectedGit()?.branch ? ' · ' + selectedGit()!.branch : '')}
+            </Text>
+            <Icon name="chevronRight" size={12} color={colors().muted} />
+            <Text style={{ fontSize: 12, fontWeight: 500, color: colors().ink, maxWidth: 200, numberOfLines: 1 }}>
+              {summaryLaunchLabel()}
+            </Text>
           </View>
           <Action
             size="sm"

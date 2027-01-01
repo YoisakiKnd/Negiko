@@ -2,7 +2,8 @@ import { Resident, newBot, type BotSpec, type RecordBot } from './resident';
 import { inside } from './sessions';
 import { Studio } from './studio';
 import { TerminalPool } from './terminalPool';
-import { signal, Storage, UrlScheme, host, platform } from 'nsh';
+import { cleanup, signal, Storage, UrlScheme, host, platform } from 'nsh';
+import { windowState } from 'nsh/desktop';
 import * as Native from 'negiko-native';
 import { Hub, Transport, hubOrigin, type Dial } from './Transport';
 import {
@@ -211,7 +212,31 @@ export type Detail = {
   usage?: import('./types').Usage | null;
 };
 export type Draft = Detail & { reason: string; text: string; since?: number; model: string; firstTokenAt?: number };
+type Command =
+  | 'new-acp'
+  | 'new-pty'
+  | 'new-pin'
+  | 'new-ssh'
+  | 'new-bot'
+  | 'open-launcher'
+  | 'switch-model'
+  | 'split-harness'
+  | 'save-template'
+  | 'rename-pane'
+  | 'subsession'
+  | 'term-clear'
+  | 'term-transcript'
+  | 'term-search'
+  | 'term-copy'
+  | 'term-zoom-in'
+  | 'term-zoom-out'
+  | 'term-zoom-reset';
+
 export class Workspace {
+  uiActive() {
+    const win = windowState();
+    return !this.settings() && (!win || (win.focused && win.visible && !win.minimized));
+  }
   readonly appMode = signal<AppMode>('ai');
   readonly view = signal<'Bot' | 'Studio'>('Bot');
   readonly terminalPrefs = signal<TerminalPrefs>({ ...DEFAULT_TERMINAL_PREFS });
@@ -257,51 +282,17 @@ export class Workspace {
   readonly mobileState = signal<MobileState | null>(null);
   readonly mobileApprovals = signal<PendingApprovalSummary[]>([]);
   readonly pairedMobileCred = signal<PairedMacCredential | null>(null);
-  readonly commandAction = signal<{
-    kind:
-      | 'new-acp'
-      | 'new-pty'
-      | 'new-pin'
-      | 'new-ssh'
-      | 'new-bot'
-      | 'open-launcher'
-      | 'switch-model'
-      | 'split-harness'
-      | 'save-template'
-      | 'rename-pane'
-      | 'subsession'
-      | 'term-clear'
-      | 'term-transcript'
-      | 'term-search'
-      | 'term-copy'
-      | 'term-zoom-in'
-      | 'term-zoom-out'
-      | 'term-zoom-reset';
-    nonce: number;
-  } | null>(null);
-  private commandSeq = 0;
-  dispatchCommand(
-    kind:
-      | 'new-acp'
-      | 'new-pty'
-      | 'new-pin'
-      | 'new-ssh'
-      | 'new-bot'
-      | 'open-launcher'
-      | 'switch-model'
-      | 'split-harness'
-      | 'save-template'
-      | 'rename-pane'
-      | 'subsession'
-      | 'term-clear'
-      | 'term-transcript'
-      | 'term-search'
-      | 'term-copy'
-      | 'term-zoom-in'
-      | 'term-zoom-out'
-      | 'term-zoom-reset',
-  ) {
-    this.commandAction.set({ kind, nonce: ++this.commandSeq });
+  private readonly commandListeners = new Set<(command: Command) => void>();
+  onCommand(listener: (command: Command) => void) {
+    this.commandListeners.add(listener);
+    cleanup(() => this.commandListeners.delete(listener));
+  }
+  dispatchCommand(command: Command) {
+    // Palette/menu commands can switch views first. Deliver once, after mount,
+    // never replay the previous command on a later tab or focus change.
+    queueMicrotask(() => {
+      for (const listener of this.commandListeners) listener(command);
+    });
   }
   setAppMode(mode: AppMode) {
     this.appMode.set(mode);
@@ -854,15 +845,20 @@ export class Workspace {
       /* ignore */
     }
   }
+  private queryingPorts = false;
   async refreshActivePorts() {
-    if (this.closed) return;
+    if (this.closed || this.queryingPorts) return;
+    this.queryingPorts = true;
     try {
       const r = await this.requestLocal({ op: 'probe.active_ports' });
-      if (!this.closed && r.op === 'probe.ports') {
+      if (!this.closed && r.op === 'probe.ports' &&
+          JSON.stringify(r.ports) !== JSON.stringify(this.activePorts())) {
         this.activePorts.set(r.ports);
       }
     } catch {
       /* optional */
+    } finally {
+      this.queryingPorts = false;
     }
   }
   readonly notice = signal('');
@@ -1366,7 +1362,9 @@ export class Workspace {
         target_node_id: frame.target_node_id ?? null,
       });
     }
-    for (const b of this.bots()) b.receive(mode, frame);
+    if (p.op === 'bot.event' || p.op === 'acp.event' || p.op === 'acp.closed' || p.op === 'error') {
+      for (const b of this.bots()) b.receive(mode, frame);
+    }
   }
   handoff(
     nodeId: string,

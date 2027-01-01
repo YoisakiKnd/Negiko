@@ -146,7 +146,7 @@ export function QuickChatSurface(props: { w: Workspace }) {
         if (cap) {
           bot.attachments.update((list) => [
             ...list,
-            { name: `🪟 ${cap.appName}`, block: cap.block },
+            { name: cap.appName, block: cap.block },
           ]);
         }
         if (draft) {

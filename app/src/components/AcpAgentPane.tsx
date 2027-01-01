@@ -290,23 +290,36 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
               <View style={{ gap: 3, paddingLeft: 10, paddingBottom: 2 }}>
                 <Each of={p.plan()} key="index">
                   {(item) => (
-                    <Text
-                      style={{
-                        fontSize: 12,
-                        color:
-                          item().status === 'completed'
-                            ? colors().jade
-                            : item().status === 'in_progress'
-                              ? colors().amber
-                              : colors().secondary,
-                      }}
-                    >
-                      {(item().status === 'completed'
-                        ? '✓ '
-                        : item().status === 'in_progress'
-                          ? '● '
-                          : '○ ') + item().content}
-                    </Text>
+                    <View style={{ ...row, gap: 7, alignItems: 'center' }}>
+                      <If
+                        when={item().status === 'completed'}
+                        else={
+                          <View
+                            style={{
+                              width: 7,
+                              height: 7,
+                              marginHorizontal: 2.5,
+                              borderRadius: 4,
+                              borderWidth: item().status === 'in_progress' ? 0 : 1,
+                              borderColor: colors().muted,
+                              backgroundColor:
+                                item().status === 'in_progress' ? colors().amber : 'transparent',
+                            }}
+                          />
+                        }
+                      >
+                        <Icon name="check" size={12} color={colors().jade} />
+                      </If>
+                      <Text
+                        style={{
+                          flex: 1,
+                          fontSize: 12,
+                          color: item().status === 'completed' ? colors().muted : colors().ink,
+                        }}
+                      >
+                        {item().content}
+                      </Text>
+                    </View>
                   )}
                 </Each>
               </View>

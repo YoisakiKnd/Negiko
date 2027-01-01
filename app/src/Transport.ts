@@ -80,6 +80,8 @@ export class Transport {
   private epoch = 0;
   private retry?: number;
   private listeners = new Set<(frame: BinaryPacket) => void>();
+  private deltas = new Map<string, Frame>();
+  private flushTimer?: number;
   constructor(
     readonly mode: Mode,
     private receive: (frame: Frame) => void,
@@ -90,7 +92,48 @@ export class Transport {
     this.listeners.add(fn);
     return () => this.listeners.delete(fn);
   }
+  // Merge only like deltas on the same authenticated route. A tool, completion,
+  // or error must see all preceding text, even between two display frames.
+  private deliver(frame: Frame) {
+    const p = frame.payload;
+    if (p.op === 'bot.event' || p.op === 'acp.event') {
+      const route = p.op === 'bot.event' ? [p.thread_id, frame.id] : [p.session_id];
+      const key = JSON.stringify([frame.target_node_id, p.op, ...route]);
+      const pending = this.deltas.get(key);
+      const prev = pending?.payload;
+      const e = p.event;
+      // Signed thinking fragments delimit blocks in the native turn fold.
+      if (e.kind === 'text_delta' ||
+          (e.kind === 'thinking_delta' && !('signature_delta' in e && e.signature_delta != null))) {
+        if ((prev?.op === 'bot.event' || prev?.op === 'acp.event') && prev.event.kind === e.kind) {
+          prev.event.text += e.text;
+          return;
+        }
+        if (pending) this.receive(pending);
+        this.deltas.set(key, frame);
+        // The socket must keep draining even when background windows suspend RAF.
+        this.flushTimer ??= setTimeout(() => this.flushDeltas(), 16);
+        return;
+      }
+      if (pending) {
+        this.deltas.delete(key);
+        this.receive(pending);
+      }
+    } else if (p.op === 'error' || p.op === 'acp.closed') {
+      this.flushDeltas();
+    }
+    this.receive(frame);
+  }
+  private flushDeltas() {
+    clearTimeout(this.flushTimer);
+    this.flushTimer = undefined;
+    for (const frame of this.deltas.values()) this.receive(frame);
+    this.deltas.clear();
+  }
   close() {
+    clearTimeout(this.flushTimer);
+    this.flushTimer = undefined;
+    this.deltas.clear();
     this.codec = undefined;
     this.epoch++;
     clearTimeout(this.retry);
@@ -123,7 +166,7 @@ export class Transport {
         if (typeof data === 'string') {
           const frame: Frame = JSON.parse(Protocol.decodeControl(this.codec ? this.codec.open(data) : data));
           if (frame.payload.op === 'node.presence') this.nodes.set(frame.payload.nodes);
-          this.receive(frame);
+          this.deliver(frame);
         } else if (this.listeners.size) {
           const header = JSON.parse(Protocol.decodeBinary(data));
           for (const fn of this.listeners)
@@ -135,6 +178,7 @@ export class Transport {
     } finally {
       if (socket) void socket.close().catch(() => {});
       if (epoch === this.epoch) {
+        this.flushDeltas();
         this.socket = undefined;
         this.nodes.set([]);
         this.status.set('Offline');

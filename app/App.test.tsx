@@ -872,11 +872,11 @@ test('Studio v2 parent, child and recipe PTY survive layout changes and collapse
     historyOf(app).sessions.some((x) => x.title === 'Tab 2' && x.parentId === root.id),
   );
   await runCmd(app, 'close-pane');
-  await app.waitFor('▸ 1 completed');
+  await app.waitFor('1 completed');
   expect(app.texts()).not.toContain('Tab 2');
-  await app.press('▸ 1 completed');
+  await app.press('1 completed');
   await app.waitFor('Tab 2');
-  await app.press('▾ 1 completed');
+  await app.press('1 completed');
   await app.press('session-' + root.id);
   await app.press('toggle-inspector');
   await app.waitFor('workspace-inspector');
@@ -891,7 +891,7 @@ test('Studio v2 parent, child and recipe PTY survive layout changes and collapse
   await app.waitFor('Exit 0');
   await app.press('watch');
   await runCmd(app, 'close-pane');
-  await app.waitFor('▸ 2 completed');
+  await app.waitFor('2 completed');
   await app.press('studio-view-options');
   await app.press('By time');
   await app.waitFor('Today');
@@ -1088,8 +1088,8 @@ test('Stage 3 Studio CLI controls: Pi RPC model/thinking/mode, Plan, slash autoc
   await app.press('/fix-tests · Fix failing tests');
   await app.press('Prompt');
   await app.waitFor('cli-plan-drawer');
-  expect(app.texts().join(' ')).toContain('✓ Analyze code');
-  expect(app.texts().join(' ')).toContain('● Verify patch');
+  expect(app.texts().join(' ')).toContain('Analyze code');
+  expect(app.texts().join(' ')).toContain('Verify patch');
   expect(app.texts().join(' ')).toContain('model=gpt-5.4:think=xhigh:mode=architect');
 
   // Compact updates context window percentage
@@ -1338,7 +1338,7 @@ test('Stage 3 BotView multi-topic, 1/N branching, Web/Rules/MCP tools, Definitio
   await app.press('Save MCP server');
   await app.waitFor('nodes-cli-card-mcp-demo');
   await app.press('nodes-cli-run-test');
-  await app.waitFor('✓ Tools: ping');
+  await app.waitFor('Tools: ping');
   await app.waitFor('• ping: Ping MCP probe');
 });
 
@@ -1352,7 +1352,7 @@ test('Default zh-CN launch, 1-click provider presets & live language toggle', as
   await app.waitFor('在线');
   const initialTexts = app.texts();
   expect(initialTexts).toContain('工作台');
-  expect(initialTexts).toContain('+ 新建 Bot');
+  expect(initialTexts).toContain('新建 Bot');
   expect(initialTexts).toContain('今天想做点什么？');
   expect(initialTexts).toContain('助手列表');
   expect(initialTexts).toContain('本机');
@@ -1468,13 +1468,13 @@ test('Studio P2 Project-Folder Tree in default zh-CN', async () => {
   expect(texts).toContain('app-a');
   expect(texts).toContain('7d');
   expect(texts).toContain('1mo');
-  expect(texts).toContain('▸ 1 个已完成');
+  expect(texts).toContain('1 个已完成');
   expect(texts).not.toContain('已完成子任务');
 
   // Expand completed sub-session inside the project folder
-  await app.press('▸ 1 个已完成');
+  await app.press('1 个已完成');
   await app.waitFor('已完成子任务');
-  await app.press('▾ 1 个已完成');
+  await app.press('1 个已完成');
   await app.waitUntil(() => !app.texts().includes('已完成子任务'));
 
   // Collapse and expand a project folder
@@ -1517,7 +1517,7 @@ test('Stage M1: Pure-P2 brand icons, terminal search pill, multiline paste guard
   await app.paste('terminal-input', { text: payload });
   await app.waitFor('terminal-paste-guard');
   await app.press('confirm-multiline-paste');
-  await app.waitFor('✓');
+  await app.waitFor('label:Exit 0');
 
   // Open Cmd+F search pill via Command Palette, search for "needle", step matches 1/2 -> 2/2, then close
   await runCmd(app, 'terminal-search');
@@ -1545,7 +1545,7 @@ test('Stage M1: Pure-P2 brand icons, terminal search pill, multiline paste guard
   });
   await app.waitFor('terminal-paste-guard');
   await app.press('confirm-multiline-paste');
-  await app.waitFor('!');
+  await app.waitFor('label:Exit 2');
 });
 
 test('Stage M2: VS Code Command Palette with right-aligned shortcut keycaps', async () => {
@@ -1771,10 +1771,10 @@ test('Stage M3: Zero-sysinfo Monitor tab (local + remote SSH), zero-idle polling
 
   const noticeTexts = app.texts().join(' ');
   expect(noticeTexts).toContain('超过 90% 阈值');
-  expect(noticeTexts).toContain('✓ 退出码 0');
+  expect(noticeTexts).toContain('退出码 0');
 
   // 6. Click the command notification -> jumps focus back to Terminal #1 and clears unread dot!
-  await app.press('Tab 1 · ✓ 退出码 0');
+  await app.press('Tab 1 · 退出码 0');
   await app.waitUntil(() => !app.layout('unread-' + term1.id));
 
   // 7. Clear notifications
@@ -1815,7 +1815,7 @@ test('Stage M4: Multi-Tab Bar, MRU toggle (⌘⌥M) & pinned-tab close protectio
   // Pin Tab 1 -> renders pinned badge, hides close button, blocks ⌘W with protection toast
   await app.press('1 · Tab 1');
   await app.press('固定标签页 >> nth=0');
-  await app.waitFor('📌');
+  await app.waitFor('label:已固定');
 
   await app.press('command-palette-btn');
   await app.waitFor('global-command-palette');
@@ -1828,14 +1828,14 @@ test('Stage M4: Multi-Tab Bar, MRU toggle (⌘⌥M) & pinned-tab close protectio
 
   // Unpin Tab 1 -> now closing succeeds
   await app.press('取消固定标签页');
-  await app.waitUntil(() => !app.texts().includes('📌'));
+  await app.waitUntil(() => app.layout('label:已固定') === null);
   await app.press('关闭标签页 >> nth=0');
   await app.waitUntil(() => !app.texts().includes('1 · Tab 1'));
   await app.waitFor('tile-' + secondId);
 });
 
 test('Stage M4: Arbitrary nested hybrid split tree (2 PTY + 1 Harness), OSC 7 CWD inheritance, temporary zoom & file drop escaping', async () => {
-  // Unit assertion for Congminal-style POSIX shell quoting of dropped file:// URIs & links
+  // Unit assertion for Negiko-style POSIX shell quoting of dropped file:// URIs & links
   expect(formatDroppedFileUris(['file:///tmp/my%20file.rs', "file:///tmp/it's.txt"])).toBe(
     "'/tmp/my file.rs' '/tmp/it'\\''s.txt'",
   );
@@ -1919,7 +1919,7 @@ test('Stage M4: Save & 1-click restore Named Workspace Template (multi-tab + hyb
 
   // Pin Tab 1
   await app.press('固定标签页');
-  await app.waitFor('📌');
+  await app.waitFor('label:已固定');
 
   // Add Tab 2
   await app.press('new-studio-tab');
@@ -1952,18 +1952,18 @@ test('Stage M4: Save & 1-click restore Named Workspace Template (multi-tab + hyb
   // Verify pinned Tab 1 with ×2 hybrid split (Terminal + Harness) and Tab 2 are reconstructed!
   await app.waitFor('已恢复工作区「全栈联调工作区」');
   await app.waitFor('studio-tab-bar');
-  await app.waitFor('📌');
+  await app.waitFor('label:已固定');
   await app.waitFor('×2');
   await app.waitFor('terminal-grid');
   await app.waitFor('acp-input');
 });
 
-test('Congminal UI polish: zero legacy terminal toolbar, collapsed clean Inspector & uncrushed multi-tabs', async () => {
+test('Negiko UI polish: zero legacy terminal toolbar, collapsed clean Inspector & uncrushed multi-tabs', async () => {
   await using app = await signedIn('macos', { 'negiko.locale': 'zh-CN' }, 1280);
   await app.press('Close');
   await app.press('Studio');
 
-  // Launch single-pane terminal -> clean Congminal chrome without triple-stacked toolbars
+  // Launch single-pane terminal -> clean Negiko chrome without triple-stacked toolbars
   await app.press('launch-pty-in-n1-/work');
   await app.waitFor('launch-columns-modal');
   await app.press('launcher-submit');
@@ -2385,7 +2385,7 @@ test('v7 Productivity Suite: Artifacts, Window Capture, Universal @Mention, In-f
   await app.press('capture-window-btn');
   await app.waitFor('capture-window-popover');
   await app.press('capture-win-7001');
-  await app.waitUntil(() => app.texts().join(' ').includes('🪟 Notes'));
+  await app.waitUntil(() => app.texts().join(' ').includes('Notes'));
 
   // 3. Universal @ mention (@git-diff)
   await app.press('Mention file');
@@ -2488,7 +2488,7 @@ for (const locale of ['zh-CN', 'en']) {
     await app.waitFor('copy-secret-BRAVE_API_KEY');
     await app.press('copy-secret-BRAVE_API_KEY');
     expect(app.clipboard()).toBe('${SECRET:BRAVE_API_KEY}');
-    await app.waitFor(zh ? '✓ 已复制' : '✓ Copied');
+    await app.waitFor(zh ? '已复制' : 'Copied');
     await app.type('secret-search-input', 'nomatch');
     expect(app.layout('copy-secret-BRAVE_API_KEY')).toBeNull();
     await app.clear('secret-search-input');
@@ -2525,7 +2525,7 @@ for (const locale of ['zh-CN', 'en']) {
     await app.waitFor('settings-page-data');
     await app.waitFor(zh ? '数据与备份' : 'Data & Backup');
     await app.press('export-config-json');
-    await app.waitFor(zh ? '✓ 已复制' : '✓ Copied');
+    await app.waitFor(zh ? '已复制' : 'Copied');
     const backup = JSON.parse(app.clipboard()!);
     expect(backup.v7Settings.proxy.scope_llm).toBe(true);
     expect(Array.isArray(backup.promptTemplates)).toBe(true);
@@ -2553,7 +2553,7 @@ test('Settings: validate the whole backup before applying preferences and theme,
   await app.press('Data & Backup');
   await app.waitFor('export-config-json');
   await app.press('export-config-json');
-  await app.waitFor('✓ Copied');
+  await app.waitFor('Copied');
   const backup = JSON.parse(app.clipboard()!);
   const prefs = () => JSON.parse(app.storage()['negiko.v7.settings']);
   backup.v7Settings.memory.enabled = false;
@@ -2566,7 +2566,7 @@ test('Settings: validate the whole backup before applying preferences and theme,
   backup.customTheme = { accent: '#abcdef' };
   await app.paste('import-config-input', { text: JSON.stringify(backup) });
   await app.press('import-config-json');
-  await app.waitFor('✓ Settings imported');
+  await app.waitFor('Settings imported');
   expect(prefs().memory.enabled).toBe(false);
   expect(JSON.parse(app.storage()['negiko.theme.custom']).accent).toBe('#abcdef');
   await app.press('reset-all-settings');
@@ -2651,7 +2651,7 @@ test('v0.2.0 fresh mobile install can sign into a Hub and work without a desktop
   await app.waitFor('terminal-grid');
 });
 
-test('v0.2.0 iOS Mobile: 4-tab shell, unified Cloud/Desktop/SSH Hosts, Cloud Git Clone, PIN pairing, Pocket Approval, Congminal keybar & Remote Peek', async () => {
+test('v0.2.0 iOS Mobile: 4-tab shell, unified Cloud/Desktop/SSH Hosts, Cloud Git Clone, PIN pairing, Pocket Approval, Negiko keybar & Remote Peek', async () => {
   await using app = await open('./tests/Scenario.tsx', {
     width: 390,
     height: 844,
@@ -2682,7 +2682,7 @@ test('v0.2.0 iOS Mobile: 4-tab shell, unified Cloud/Desktop/SSH Hosts, Cloud Git
   await app.press('mobile-cloud-clone-confirm');
   await app.waitFor('mobile-cloud-cloned-list');
   expect(app.texts().join(' ')).toContain('/work/demo-app');
-  expect(app.texts().join(' ')).toContain('☁️ Self-Hosted Cloud');
+  expect(app.texts().join(' ')).toContain('Self-Hosted Cloud');
 
   // 3. Direct Computer Remote: switch back to Desktop host & pair iPhone via 6-digit PIN
   await app.press('mobile-host-local');
@@ -2707,7 +2707,7 @@ test('v0.2.0 iOS Mobile: 4-tab shell, unified Cloud/Desktop/SSH Hosts, Cloud Git
   await app.press('native-agent-deny-' + waitingNativeId);
   await app.waitUntil(() => app.layout('mobile-approval-card-' + waitingNativeId) === null);
 
-  // 5. Open Studio PTY, operate Congminal Mobile keybar (Ctrl+C + Send to AI)
+  // 5. Open Studio PTY, operate Negiko Mobile keybar (Ctrl+C + Send to AI)
   await app.press('mobile-tab-studio');
   await app.waitFor('mobile-page-studio');
   await app.press('mobile-new-session-btn');
@@ -2729,7 +2729,7 @@ test('v0.2.0 iOS Mobile: 4-tab shell, unified Cloud/Desktop/SSH Hosts, Cloud Git
   await app.waitFor('mobile-peek-image');
   await app.press('mobile-peek-attach-ai');
   await app.waitFor('mobile-bot-chat');
-  expect(app.texts().join(' ')).toContain('🪟 Notes');
+  expect(app.texts().join(' ')).toContain('Notes');
 });
 
 test('v0.2.0 Android Mobile: responsive layout, Bot master-detail chat & Cloud Server Studio Agent', async () => {
@@ -2874,7 +2874,7 @@ test('v0.3-C: Studio Multi-Agent Mission Board (AI DAG -> Launch -> Live Event -
   await app.press('mission-parallel-2');
   await app.press('mission-start-btn');
   await app.waitFor('mission-merge-t-api');
-  expect(app.texts().join(' ')).toContain('✓ 测试通过');
+  expect(app.texts().join(' ')).toContain('测试通过');
   expect(app.texts().join(' ')).toContain('+42 / -8');
 
   // 4. 1-click merge task branch
@@ -2978,7 +2978,7 @@ test('alpha.2 (a): Mode switcher ⌘⇧E round-trip shares exact PTY session_id,
   await app.keyboard.press('mod+shift+e');
   await app.waitFor('terminal-mode-view');
   await app.waitFor('terminal-mode-pane-' + sid);
-  await app.waitFor('terminal-status-bar');
+  await app.waitFor('terminal-mode-tabs');
   expect(app.storage()['negiko.app.mode']).toBe('terminal');
   expect(app.layout('ssh-hosts-section')).toBeNull();
 
@@ -3124,7 +3124,22 @@ test('alpha.2 (c): Settings Terminal page toggles shell_integration via settings
     storage: savedStorage,
   });
   await relaunched.waitFor('terminal-mode-view');
-  await relaunched.waitFor('terminal-status-bar');
+  await relaunched.waitFor('terminal-mode-tabs');
+
+  // Opening Settings from Daily Terminal works via gear button AND ⌘, even with terminal focused
+  await relaunched.press('terminal-settings-btn');
+  await relaunched.waitFor('settings-modal');
+  await relaunched.waitFor('settings-page-terminal');
+  await relaunched.press('Close');
+  await relaunched.waitUntil(() => relaunched.layout('settings-modal') === null);
+
+  await relaunched.press('terminal-new-tab-btn');
+  await relaunched.waitFor('terminal-grid');
+  await relaunched.press('terminal-grid');
+  await relaunched.keyboard.press('mod+,');
+  await relaunched.waitFor('settings-modal');
+  await relaunched.waitFor('settings-page-terminal');
+  await relaunched.press('Close');
 });
 
 test('alpha.2 (d): Command Blocks filters, Inline AI Ghost Paste (no newline), Mirror Blocks & Workspace Terminal Drawer', async () => {
@@ -3142,7 +3157,8 @@ test('alpha.2 (d): Command Blocks filters, Inline AI Ghost Paste (no newline), M
   await app.waitFor('launch-columns-modal');
   await app.press('launcher-submit');
   await app.waitFor('terminal-grid');
-  await app.waitFor('terminal-blocks-strip');
+  await app.press('terminal-blocks-toggle');
+  await app.waitFor('terminal-blocks-panel');
   await app.waitFor('cmd-block-0');
   await app.waitFor('cmd-block-1');
 

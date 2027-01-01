@@ -303,77 +303,133 @@ export function Shell(props: { w: Workspace; nativeQuickChatWindow?: boolean }) 
   const stopDesktopShell = initDesktopShell(w);
   const togglePalette = () => w.commandPalette.set(!w.commandPalette());
   const stops = [
-    keymap.bind('mod+shift+e', () => {
-      if (!w.settings()) w.toggleAppMode();
-    }),
-    keymap.bind('alt+space', () => w.toggleQuakeTerminal()),
-    keymap.bind('ctrl+`', () => {
-      if (!w.settings() && w.appMode() === 'ai') w.toggleTerminalDrawer();
-    }),
-    keymap.bind('mod+shift+m', () => {
-      if (!w.settings()) w.toggleMissionBoard();
-    }),
-    keymap.bind('mod+shift+p', togglePalette),
-    keymap.bind('mod+p', () => {
-      if (!w.settings()) togglePalette();
-    }),
-    keymap.bind('f1', togglePalette),
-    keymap.bind('mod+b', () => {
-      if (w.appMode() === 'ai') w.sidebarVisible.set(!w.sidebarVisible());
-    }),
-    keymap.bind('mod+shift+f', () => {
-      if (!w.settings()) w.globalSearchOpen.set(!w.globalSearchOpen());
-    }),
-    keymap.bind('mod+j', () => {
-      if (w.appMode() === 'ai' && w.view() === 'Studio') w.toggleInspector();
-    }),
-    keymap.bind('mod+i', () => {
-      if (w.appMode() === 'ai' && w.view() === 'Studio') w.toggleInspector();
-    }),
-    keymap.bind('mod+,', () => {
-      if (w.settings()) w.settings.set(null);
-      else w.openSettings();
-    }),
-    keymap.bind('mod+t', () => {
-      if (w.settings() || w.commandPalette()) return;
-      if (w.appMode() === 'terminal') {
-        void w.terminalPool.openNewLocalTab().catch(w.studio.fail);
-      } else if (w.view() === 'Studio') {
-        w.dispatchCommand('new-pty');
-      }
-    }),
-    keymap.bind('mod+n', () => {
-      if (w.settings() || w.commandPalette()) return;
-      if (w.appMode() === 'terminal') {
-        w.dispatchCommand('open-launcher');
-      } else {
-        w.dispatchCommand(w.view() === 'Studio' ? 'new-acp' : 'new-bot');
-      }
-    }),
-    keymap.bind('mod+w', () => {
-      if (w.settings() || w.commandPalette()) return;
-      if (w.appMode() === 'terminal') {
-        w.terminalPool.closeFocusedPane();
-      } else if (w.view() === 'Studio') {
-        w.studio.closeFocusedPane();
-      }
-    }),
-    keymap.bind('mod+d', () => {
-      if (w.settings() || w.commandPalette()) return;
-      if (w.appMode() === 'terminal') {
-        void w.terminalPool.splitFocused('horizontal').catch(w.studio.fail);
-      } else if (w.view() === 'Studio') {
-        w.studio.splitWithTerminal('horizontal');
-      }
-    }),
-    keymap.bind('mod+shift+d', () => {
-      if (w.settings() || w.commandPalette()) return;
-      if (w.appMode() === 'terminal') {
-        void w.terminalPool.splitFocused('vertical').catch(w.studio.fail);
-      } else if (w.view() === 'Studio') {
-        w.studio.splitWithTerminal('vertical');
-      }
-    }),
+    keymap.bind(
+      'mod+shift+e',
+      () => {
+        if (!w.settings()) w.toggleAppMode();
+      },
+      { when: 'always' },
+    ),
+    keymap.bind('alt+space', () => w.toggleQuakeTerminal(), { when: 'always' }),
+    keymap.bind(
+      'ctrl+`',
+      () => {
+        if (!w.settings() && w.appMode() === 'ai') w.toggleTerminalDrawer();
+      },
+      { when: 'always' },
+    ),
+    keymap.bind(
+      'mod+shift+m',
+      () => {
+        if (!w.settings()) w.toggleMissionBoard();
+      },
+      { when: 'always' },
+    ),
+    keymap.bind('mod+shift+p', togglePalette, { when: 'always' }),
+    keymap.bind(
+      'mod+p',
+      () => {
+        if (!w.settings()) togglePalette();
+      },
+      { when: 'always' },
+    ),
+    keymap.bind('f1', togglePalette, { when: 'always' }),
+    keymap.bind(
+      'mod+b',
+      () => {
+        if (w.appMode() === 'ai') w.sidebarVisible.set(!w.sidebarVisible());
+      },
+      { when: 'always' },
+    ),
+    keymap.bind(
+      'mod+shift+f',
+      () => {
+        if (!w.settings()) w.globalSearchOpen.set(!w.globalSearchOpen());
+      },
+      { when: 'always' },
+    ),
+    keymap.bind(
+      'mod+j',
+      () => {
+        if (w.appMode() === 'ai' && w.view() === 'Studio') w.toggleInspector();
+      },
+      { when: 'always' },
+    ),
+    keymap.bind(
+      'mod+i',
+      () => {
+        if (w.appMode() === 'ai' && w.view() === 'Studio') w.toggleInspector();
+      },
+      { when: 'always' },
+    ),
+    keymap.bind(
+      'mod+,',
+      () => {
+        if (w.settings()) w.settings.set(null);
+        else w.openSettings(w.appMode() === 'terminal' ? 'Terminal' : undefined);
+      },
+      { when: 'always' },
+    ),
+    keymap.bind(
+      'mod+t',
+      () => {
+        if (w.settings() || w.commandPalette()) return;
+        if (w.appMode() === 'terminal') {
+          void w.terminalPool.openNewLocalTab().catch(w.studio.fail);
+        } else if (w.view() === 'Studio') {
+          w.dispatchCommand('new-pty');
+        }
+      },
+      { when: 'always' },
+    ),
+    keymap.bind(
+      'mod+n',
+      () => {
+        if (w.settings() || w.commandPalette()) return;
+        if (w.appMode() === 'terminal') {
+          w.dispatchCommand('open-launcher');
+        } else {
+          w.dispatchCommand(w.view() === 'Studio' ? 'new-acp' : 'new-bot');
+        }
+      },
+      { when: 'always' },
+    ),
+    keymap.bind(
+      'mod+w',
+      () => {
+        if (w.settings() || w.commandPalette()) return;
+        if (w.appMode() === 'terminal') {
+          w.terminalPool.closeFocusedPane();
+        } else if (w.view() === 'Studio') {
+          w.studio.closeFocusedPane();
+        }
+      },
+      { when: 'always' },
+    ),
+    keymap.bind(
+      'mod+d',
+      () => {
+        if (w.settings() || w.commandPalette()) return;
+        if (w.appMode() === 'terminal') {
+          void w.terminalPool.splitFocused('horizontal').catch(w.studio.fail);
+        } else if (w.view() === 'Studio') {
+          w.studio.splitWithTerminal('horizontal');
+        }
+      },
+      { when: 'always' },
+    ),
+    keymap.bind(
+      'mod+shift+d',
+      () => {
+        if (w.settings() || w.commandPalette()) return;
+        if (w.appMode() === 'terminal') {
+          void w.terminalPool.splitFocused('vertical').catch(w.studio.fail);
+        } else if (w.view() === 'Studio') {
+          w.studio.splitWithTerminal('vertical');
+        }
+      },
+      { when: 'always' },
+    ),
     keymap.bind('mod+enter', () => {
       if (
         w.appMode() === 'ai' &&

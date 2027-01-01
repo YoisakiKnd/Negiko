@@ -86,7 +86,7 @@ export function MobilePeekSheet(props: { w: Workspace; close: () => void }) {
     if (!cap) return;
     hapticImpact('medium');
     w.openMobileComposerWithAttachment(
-      `🪟 ${cap.app_name}`,
+      cap.app_name,
       {
         type: 'image',
         mime_type: 'image/png',

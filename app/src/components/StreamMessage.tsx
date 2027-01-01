@@ -1,4 +1,4 @@
-import { AudioPlayer, cleanup, signal, Scroll, Text, View, effect, Clipboard, Image } from 'nsh';
+import { AudioPlayer, cleanup, computed, signal, Scroll, Text, View, effect, Clipboard, Image } from 'nsh';
 import { source } from './Composer';
 import { colors } from '../theme';
 import { appLocale, t } from '../i18n';
@@ -473,16 +473,21 @@ export function StreamMessage(p: {
     clock = signal(Date.now()),
     ttsPlaying = signal(false);
   let ttsPlayer: AudioPlayer | null = null;
-  const stopTts = () => {
+  let playback = 0;
+  const disposePlayer = () => {
+    playback++;
     try {
       ttsPlayer?.dispose();
     } catch {
       /* ignore */
     }
     ttsPlayer = null;
+  };
+  cleanup(disposePlayer);
+  const stopTts = () => {
+    disposePlayer();
     ttsPlaying.set(false);
   };
-  cleanup(stopTts);
   const toggleTts = () => {
     if (ttsPlaying()) {
       stopTts();
@@ -490,32 +495,26 @@ export function StreamMessage(p: {
     }
     const text = answer().trim();
     if (!text || !p.w) return;
+    const request = ++playback;
+    const finish = () => {
+      if (request === playback) stopTts();
+    };
     ttsPlaying.set(true);
     void p.w
       .requestLocal({ op: 'voice.synthesize', text: text.slice(0, 1200) })
       .then(async (r) => {
-        if (r.op === 'voice.synthesized' && await AudioPlayer.available() && ttsPlaying()) {
-          const src =
-            r.file_url ||
-            (r.audio_base64 ? `data:${r.mime_type || 'audio/wav'};base64,${r.audio_base64}` : '');
-          if (src) {
-            try {
-              const player = new AudioPlayer(src);
-              ttsPlayer = player;
-              player.on('end', () => stopTts());
-              player.on('error', () => stopTts());
-              void player.play().catch(() => stopTts());
-            } catch {
-              stopTts();
-            }
-          } else {
-            stopTts();
-          }
-        } else {
-          stopTts();
-        }
+        if (r.op !== 'voice.synthesized' || !(await AudioPlayer.available())) return finish();
+        if (request !== playback) return;
+        const src = r.file_url ||
+          (r.audio_base64 ? `data:${r.mime_type || 'audio/wav'};base64,${r.audio_base64}` : '');
+        if (!src) return finish();
+        const player = new AudioPlayer(src);
+        ttsPlayer = player;
+        player.on('end', finish);
+        player.on('error', finish);
+        await player.play();
       })
-      .catch(() => stopTts());
+      .catch(finish);
   };
   const msgArtifacts = () =>
     !user() && answer() ? extractArtifactsFromText(answer(), p.message?.id || 'draft') : [];
@@ -526,10 +525,13 @@ export function StreamMessage(p: {
     const total = read + (u.cache_creation_input_tokens ?? 0) + u.input_tokens;
     return total > 0 ? Math.round((read / total) * 100) : 0;
   };
-  const thinking = () => !!p.draft && !p.completed && !answer();
+  const thinking = computed(() => !!p.draft && !p.completed && !answer());
+  const timeReasoning = computed(() =>
+    thinking() && !!p.draft?.since && !!reason() && p.draft.elapsed == null && !!p.w?.uiActive(),
+  );
   effect(() => {
-    if (!thinking() || !reason()) return;
-    const tick = setInterval(() => clock.set(Date.now()), 250);
+    if (!timeReasoning()) return;
+    const tick = setInterval(() => clock.set(Date.now()), 1000);
     return () => clearInterval(tick);
   });
   const elapsed = () =>
@@ -585,8 +587,9 @@ export function StreamMessage(p: {
                   accessibilityLabel={thinking() ? t('msg.thinking') : t('msg.reasoning')}
                   onPress={() => expanded.set(!open())}
                   hoverStyle={{ opacity: 0.85 }}
-                  style={{ ...row, gap: 6, paddingVertical: 2, cursor: 'pointer' }}
+                  style={{ ...row, gap: 5, paddingVertical: 2, cursor: 'pointer' }}
                 >
+                  <Icon name={open() ? 'chevronDown' : 'chevronRight'} size={12} color={colors().muted} />
                   <Text
                     style={{
                       fontSize: 12.5,
@@ -595,8 +598,7 @@ export function StreamMessage(p: {
                       fontSmoothing: 'antialiased',
                     }}
                   >
-                    {(open() ? '▾ ' : '▸ ') +
-                      (thinking() ? t('msg.thinking') : t('msg.reasoning')) +
+                    {(thinking() ? t('msg.thinking') : t('msg.reasoning')) +
                       (elapsed() === null
                         ? ''
                         : ' · ' + t('msg.seconds', { sec: (elapsed()! / 1000).toFixed(1) }))}
@@ -697,7 +699,7 @@ export function StreamMessage(p: {
                 borderColor: colors().line,
               }}
             >
-              <Action size="xs" text="◀" id="branch-prev" on={() => p.branch?.prev()} />
+              <Action size="xs" compact icon="chevronLeft" text={t('msg.branchPrev')} id="branch-prev" on={() => p.branch?.prev()} />
               <Text
                 style={{
                   fontSize: 11,
@@ -708,7 +710,7 @@ export function StreamMessage(p: {
               >
                 {p.branch!.current + ' / ' + p.branch!.total}
               </Text>
-              <Action size="xs" text="▶" id="branch-next" on={() => p.branch?.next()} />
+              <Action size="xs" compact icon="chevronRight" text={t('msg.branchNext')} id="branch-next" on={() => p.branch?.next()} />
             </View>
           </If>
           <Action

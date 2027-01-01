@@ -537,7 +537,7 @@ export function BrowserUseTab(props: { w: Workspace }) {
                 text={t('browser.copyExtensionsUrl')}
                 on={() => {
                   void Clipboard.writeText('chrome://extensions');
-                  statusMsg.set('✓ chrome://extensions');
+                  statusMsg.set('chrome://extensions');
                 }}
               />
               <Action
@@ -801,7 +801,7 @@ export function ComputerUseTab(props: { w: Workspace }) {
         report.set(r.output.doctor);
         const d = r.output.doctor;
         selfCheckSummary.set(
-          `Engine: ✓ (${d.platform}) · AX: ${d.ax_trusted ? '✓' : '✗'} · Capture: ${d.window_capture_ready ? '✓' : '✗'}`,
+          `Engine: ready (${d.platform}) · AX: ${d.ax_trusted ? 'granted' : 'missing'} · Capture: ${d.window_capture_ready ? 'ready' : 'missing'}`,
         );
       }
     });

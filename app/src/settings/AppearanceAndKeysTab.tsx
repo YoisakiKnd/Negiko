@@ -217,7 +217,7 @@ export function AppearanceTab(props: { w: Workspace }) {
             text={t('appearance.exportJson')}
             on={() => {
               void Clipboard.writeText(exportThemeJson());
-              status.set('✓ JSON');
+              status.set('JSON OK');
             }}
           />
           <Action

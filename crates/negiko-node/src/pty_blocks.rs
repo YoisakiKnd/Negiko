@@ -204,13 +204,10 @@ impl Scanner {
             b"C" => {
                 let mut cmd = command();
                 if cmd.is_empty() {
-                    cmd = self
-                        .explicit
-                        .take()
-                        .or(self.echo.take())
-                        .unwrap_or_default()
-                        .trim()
-                        .to_owned();
+                    cmd = match self.explicit.take() {
+                        Some(explicit) => explicit.trim().to_owned(),
+                        None => collapse_redraw(self.echo.take().unwrap_or_default().trim()),
+                    };
                 }
                 self.finish(None);
                 let meta = CommandBlock {
@@ -327,9 +324,53 @@ impl Perform for Scanner {
     }
 }
 
+/// Line editors (zsh ZLE with syntax highlighting or autosuggestions, fish)
+/// redraw the whole input line on Enter. Without cursor emulation the B..C
+/// echo then holds the command twice, e.g. `lsls`. Collapse an exact repeat.
+fn collapse_redraw(echo: &str) -> String {
+    let len = echo.len();
+    if len >= 2 && len.is_multiple_of(2) && echo.is_char_boundary(len / 2) {
+        let (a, b) = echo.split_at(len / 2);
+        if a == b {
+            return a.to_owned();
+        }
+    }
+    echo.to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn scanner() -> Scanner {
+        Scanner::new(
+            serde_json::from_value(serde_json::json!({
+                "session_id":Uuid::new_v4(),"title":"test","cwd":"/tmp","created_at_ms":0
+            }))
+            .unwrap(),
+        )
+    }
+    #[test]
+    fn explicit_command_wins_over_redrawn_echo() {
+        let mut scanner = scanner();
+        let mut parser = negiko_term::vt::Parser::new();
+        parser.advance(
+            &mut scanner,
+            b"\x1b]133;A\x07$ \x1b]133;B\x07fastfetch\rfastfetch\x1b]133;E;fastfetch\x07\x1b]133;C\x07out",
+        );
+        assert_eq!(scanner.history.0[0].meta.command, "fastfetch");
+    }
+    #[test]
+    fn redrawn_echo_without_explicit_command_is_collapsed() {
+        let mut scanner = scanner();
+        let mut parser = negiko_term::vt::Parser::new();
+        parser.advance(
+            &mut scanner,
+            b"\x1b]133;A\x07$ \x1b]133;B\x07fastfetch\rfastfetch\x1b]133;C\x07out",
+        );
+        assert_eq!(scanner.history.0[0].meta.command, "fastfetch");
+        assert_eq!(collapse_redraw("echo hi"), "echo hi");
+        assert_eq!(collapse_redraw("界界"), "界");
+    }
     #[test]
     fn split_controls_and_utf8_are_bounded_per_block_and_session() {
         let mut scanner = Scanner::new(

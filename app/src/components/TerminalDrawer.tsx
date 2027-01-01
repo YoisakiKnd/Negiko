@@ -1,5 +1,5 @@
 import { effect, signal, Text, View } from 'nsh';
-import { colors } from '../theme';
+import { colors, TERMINAL_BG } from '../theme';
 import { t } from '../i18n';
 import { leaf } from '../sessions';
 import type { Workspace } from '../workspace';
@@ -23,17 +23,24 @@ export function TerminalDrawer(props: {
     const cwd = props.cwd;
     const ssh = props.sshHostId ?? null;
     if (!node || !cwd) return;
-    loading.set(true);
-    void w.terminalPool
-      .ensureSessionForWorkspace(node, cwd, ssh)
-      .then((pane) => {
-        if (pane) {
+    let stale = false;
+    // Session creation reads/writes the pool. Only the route above is a dependency.
+    queueMicrotask(async () => {
+      if (stale) return;
+      loading.set(true);
+      try {
+        const pane = await w.terminalPool.ensureSessionForWorkspace(node, cwd, ssh);
+        if (!stale && pane) {
           sessionId.set(pane.sessionId);
           w.terminalDrawerSessionId.set(pane.sessionId);
         }
-      })
-      .catch(w.studio.fail)
-      .finally(() => loading.set(false));
+      } catch (err) {
+        if (!stale) w.studio.fail(err);
+      } finally {
+        if (!stale) loading.set(false);
+      }
+    });
+    return () => { stale = true; };
   });
 
   const activePane = () => {
@@ -53,22 +60,22 @@ export function TerminalDrawer(props: {
         minHeight: 180,
         borderTopWidth: 1,
         borderColor: colors().lineStrong,
-        backgroundColor: colors().sidebar,
+        backgroundColor: TERMINAL_BG,
       }}
     >
       {/* Drawer Header */}
       <View
         style={{
           ...row,
-          height: 32,
+          height: 30,
           paddingHorizontal: 12,
           borderBottomWidth: 1,
-          borderColor: colors().line,
-          backgroundColor: colors().canvas,
+          borderColor: '#FFFFFF0F',
+          backgroundColor: TERMINAL_BG,
           gap: 8,
         }}
       >
-        <Icon name="drawerBottom" size={13} color={colors().jade} />
+        <Icon name="drawerBottom" size={13} color={colors().secondary} />
         <Text
           style={{
             fontSize: typeScale.sm,

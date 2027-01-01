@@ -681,7 +681,7 @@ const runtime = 'Longbridge NSH 0.10.1';
 export function AboutTab(props: { w: Workspace }) {
   const { w } = props;
   const components = () => [
-    ['negiko-term', 'Congminal TrueType GPU'],
+    ['negiko-term', 'Negiko GPU terminal (TrueType)'],
     ['negiko-toksave', 'Zero-LLM Token Saver'],
     ['negiko-browser', 'Direct CDP + MV3 Relay'],
     ['negiko-computer', 'Zero-Focus-Steal macOS AX'],

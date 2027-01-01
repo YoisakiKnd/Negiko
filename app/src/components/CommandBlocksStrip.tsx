@@ -4,7 +4,7 @@ import { t } from '../i18n';
 import type { Pane, Studio } from '../studio';
 import type { CommandBlock } from '../types';
 import { Icon } from './icons';
-import { Action, radii, row, typeScale } from './kit';
+import { Action, row, typeScale } from './kit';
 
 type BlockFilter = 'all' | 'shell' | 'agent';
 
@@ -12,17 +12,65 @@ function formatDuration(b: CommandBlock): string {
   if (b.finished_at_ms == null || b.finished_at_ms < b.started_at_ms) return '';
   const ms = b.finished_at_ms - b.started_at_ms;
   if (ms < 1000) return `${ms}ms`;
-  return `${(ms / 1000).toFixed(1)}s`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
+  return `${Math.floor(ms / 60_000)}m${Math.round((ms % 60_000) / 1000)}s`;
 }
 
-function statusStripeColor(b: CommandBlock): string {
+function statusColor(b: CommandBlock): string {
   if (b.exit_code != null && b.exit_code !== 0) return colors().danger;
   if (b.finished_at_ms == null && b.exit_code == null) return colors().amber;
   if (b.source === 'agent_pty' || b.source === 'agent_mirror') return '#A78BFA';
-  return colors().accent;
+  return colors().jade;
 }
 
-export function CommandBlocksStrip(props: {
+/** Which panes currently show their command history panel (keyed by session id). */
+const openPanels = signal<Record<string, boolean>>({});
+
+export function blocksPanelOpen(sessionId: string): boolean {
+  return !!openPanels()[sessionId];
+}
+
+export function setBlocksPanelOpen(sessionId: string, open: boolean) {
+  openPanels.update((cur) => ({ ...cur, [sessionId]: open }));
+}
+
+/**
+ * Faint history button in the terminal's top-right corner. It only exists once the
+ * shell has reported OSC 133 command blocks, and hides while the panel is open.
+ */
+export function CommandBlocksToggle(props: { studio: Studio; pane: Pane }) {
+  const { studio: s, pane: p } = props;
+  const count = () => s.w.terminalPool.blocksForSession(p.sessionId).length;
+  return (
+    <If when={count() > 0 && !blocksPanelOpen(p.sessionId)}>
+      <View
+        role="button"
+        testID="terminal-blocks-toggle"
+        accessibilityLabel={t('blocks.title', { count: count() })}
+        onPress={() => setBlocksPanelOpen(p.sessionId, true)}
+        hoverStyle={{ backgroundColor: '#FFFFFF14', opacity: 1 }}
+        style={{
+          position: 'absolute',
+          top: 6,
+          right: 8,
+          zIndex: 15,
+          width: 24,
+          height: 24,
+          borderRadius: 6,
+          alignItems: 'center',
+          justifyContent: 'center',
+          opacity: 0.55,
+          cursor: 'pointer',
+        }}
+      >
+        <Icon name="clock" size={14} color={colors().secondary} />
+      </View>
+    </If>
+  );
+}
+
+/** Floating command history for one pane: quiet rows, actions on the row itself. */
+export function CommandBlocksPanel(props: {
   studio: Studio;
   pane: Pane;
   onAskAi: (block: CommandBlock) => void;
@@ -34,10 +82,16 @@ export function CommandBlocksStrip(props: {
   const filteredBlocks = () => {
     const f = filter();
     const list = allBlocks();
-    if (f === 'shell') return list.filter((b) => b.source === 'shell');
-    if (f === 'agent') return list.filter((b) => b.source === 'agent_pty' || b.source === 'agent_mirror');
-    return list;
+    const shown =
+      f === 'shell'
+        ? list.filter((b) => b.source === 'shell')
+        : f === 'agent'
+          ? list.filter((b) => b.source === 'agent_pty' || b.source === 'agent_mirror')
+          : list;
+    return shown.slice().reverse();
   };
+  const hasAgentBlocks = () =>
+    allBlocks().some((b) => b.source === 'agent_pty' || b.source === 'agent_mirror');
   const selectedId = () => s.w.terminalPool.selectedBlockBySession()[p.sessionId] ?? null;
 
   const copyBlock = (b: CommandBlock) => {
@@ -54,92 +108,73 @@ export function CommandBlocksStrip(props: {
     void s.w.terminalPool.pasteText(p.sessionId, b.command).catch(s.fail);
   };
 
-  return (
-    <If when={allBlocks().length > 0}>
-      <View
-        testID="terminal-blocks-strip"
+  const filterTab = (id: BlockFilter, testId: string, text: string) => (
+    <View
+      role="button"
+      testID={testId}
+      accessibilityLabel={text}
+      onPress={() => filter.set(id)}
+      style={{ paddingHorizontal: 6, paddingVertical: 2, borderRadius: 5, cursor: 'pointer',
+        backgroundColor: filter() === id ? colors().activeRow : 'transparent' }}
+    >
+      <Text
         style={{
-          borderBottomWidth: 1,
-          borderColor: colors().line,
-          backgroundColor: colors().sidebar,
-          paddingHorizontal: 10,
-          paddingVertical: 6,
-          gap: 6,
+          fontSize: typeScale.xs,
+          fontWeight: filter() === id ? 600 : 500,
+          color: filter() === id ? colors().ink : colors().muted,
         }}
       >
-        {/* Header & Filter Chips */}
-        <View style={{ ...row, gap: 6 }}>
-          <Icon name="terminal" size={12} color={colors().jade} />
-          <Text
-            style={{
-              fontSize: typeScale.xs,
-              fontWeight: 600,
-              color: colors().secondary,
-              fontVariant: ['tabular-nums'],
-            }}
-          >
+        {text}
+      </Text>
+    </View>
+  );
+
+  return (
+    <If when={blocksPanelOpen(p.sessionId) && allBlocks().length > 0}>
+      <View
+        testID="terminal-blocks-panel"
+        style={{
+          position: 'absolute',
+          top: 6,
+          right: 8,
+          zIndex: 22,
+          width: 340,
+          maxHeight: '60%',
+          borderRadius: 10,
+          borderCurve: 'continuous',
+          borderWidth: 1,
+          borderColor: colors().lineStrong,
+          backgroundColor: colors().card,
+          boxShadow: colors().shadowMd,
+          overflow: 'hidden',
+        }}
+      >
+        <View style={{ ...row, height: 34, paddingLeft: 12, paddingRight: 4, gap: 4 }}>
+          <Text style={{ fontSize: 12, fontWeight: 600, color: colors().ink, flex: 1 }}>
             {t('blocks.title', { count: allBlocks().length })}
           </Text>
-          <View style={{ ...row, gap: 3 }}>
-            {(
-              [
-                { id: 'all', testId: 'block-filter-all', label: t('blocks.filterAll') },
-                { id: 'shell', testId: 'block-filter-shell', label: t('blocks.filterShell') },
-                { id: 'agent', testId: 'block-filter-agent', label: t('blocks.filterAgent') },
-              ] as const
-            ).map((chip) => {
-              const active = () => filter() === chip.id;
-              return (
-                <View
-                  role="button"
-                  testID={chip.testId}
-                  accessibilityLabel={chip.label}
-                  onPress={() => filter.set(chip.id)}
-                  hoverStyle={{ backgroundColor: colors().hover }}
-                  style={{
-                    height: 22,
-                    paddingHorizontal: 8,
-                    borderRadius: radii.control,
-                    borderCurve: 'continuous',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    backgroundColor: active() ? colors().activeRow : 'transparent',
-                    borderWidth: 1,
-                    borderColor: active() ? colors().lineStrong : colors().line,
-                    cursor: 'pointer',
-                  }}
-                >
-                  <Text
-                    style={{
-                      fontSize: typeScale.xs,
-                      fontWeight: active() ? 600 : 500,
-                      color: active() ? colors().ink : colors().secondary,
-                    }}
-                  >
-                    {chip.label}
-                  </Text>
-                </View>
-              );
-            })}
-          </View>
-          <View style={{ flex: 1 }} />
-          <If when={selectedId()}>
-            <Text style={{ fontFamily: 'monospace', fontSize: 10.5, color: colors().muted }}>
-              ⌘K AI
-            </Text>
+          <If when={hasAgentBlocks()}>
+            <View style={{ ...row, gap: 1 }}>
+              {filterTab('all', 'block-filter-all', t('blocks.filterAll'))}
+              {filterTab('shell', 'block-filter-shell', t('blocks.filterShell'))}
+              {filterTab('agent', 'block-filter-agent', t('blocks.filterAgent'))}
+            </View>
           </If>
+          <Action
+            size="xs"
+            compact
+            icon="close"
+            id="terminal-blocks-close"
+            text={t('blocks.closePanel')}
+            on={() => setBlocksPanelOpen(p.sessionId, false)}
+          />
         </View>
-
-        {/* Command Block Cards */}
-        <Scroll
-          horizontal
-          style={{ maxHeight: 74 }}
-          contentStyle={{ ...row, gap: 6, alignItems: 'stretch' }}
-        >
+        <View style={{ height: 1, backgroundColor: colors().line }} />
+        <Scroll style={{ flexShrink: 1 }} contentStyle={{ padding: 4, gap: 1 }}>
           <If
             when={filteredBlocks().length > 0}
             else={
-              <Text style={{ fontSize: typeScale.xs, color: colors().muted, paddingVertical: 6 }}>
+              <Text style={{ fontSize: typeScale.xs, color: colors().muted, padding: 10 }}>
                 {t('blocks.filterEmpty')}
               </Text>
             }
@@ -148,115 +183,72 @@ export function CommandBlocksStrip(props: {
               {(item) => {
                 const isSelected = () => selectedId() === item().block_id;
                 const isMirror = () => item().source === 'agent_mirror';
-                const isAgentPty = () => item().source === 'agent_pty';
-                const stripe = () => statusStripeColor(item());
-                const dur = () => formatDuration(item());
-                const isRunning = () =>
-                  item().finished_at_ms == null && item().exit_code == null;
+                const failed = () => item().exit_code != null && item().exit_code !== 0;
                 return (
                   <View
                     role="button"
                     testID={'cmd-block-' + item().seq}
-                    accessibilityLabel={`#${item().seq + 1} ${item().command}`}
+                    accessibilityLabel={item().command}
                     onPress={() => s.w.terminalPool.selectBlock(p.sessionId, item().block_id)}
                     hoverStyle={{ backgroundColor: colors().hover }}
                     style={{
-                      minWidth: 224,
-                      maxWidth: 320,
-                      paddingHorizontal: 9,
-                      paddingVertical: 6,
-                      gap: 5,
-                      borderRadius: radii.control,
-                      borderCurve: 'continuous',
-                      backgroundColor: isSelected() ? colors().activeRow : colors().card,
-                      borderWidth: 1,
-                      borderColor: isSelected() ? colors().focusRing : colors().line,
-                      borderLeftWidth: 3,
-                      borderLeftColor: stripe(),
+                      ...row,
+                      minHeight: 30,
+                      paddingLeft: 8,
+                      paddingRight: 2,
+                      gap: 8,
+                      borderRadius: 6,
+                      backgroundColor: isSelected() ? colors().activeRow : 'transparent',
                       cursor: 'pointer',
                     }}
                   >
-                    {/* Top Line: #seq command + source badge + exit/duration */}
-                    <View style={{ ...row, gap: 5 }}>
-                      <Text
-                        style={{
-                          fontFamily: 'monospace',
-                          fontSize: typeScale.xs,
-                          fontWeight: 600,
-                          color: colors().ink,
-                          flex: 1,
-                          numberOfLines: 1,
-                        }}
-                      >
-                        {`#${item().seq + 1} ${item().command}`}
-                      </Text>
-                      <If when={isMirror() || isAgentPty()}>
-                        <View
-                          style={{
-                            paddingHorizontal: 5,
-                            paddingVertical: 1,
-                            borderRadius: 4,
-                            backgroundColor: '#A78BFA22',
-                          }}
-                        >
-                          <Text style={{ fontSize: 10, fontWeight: 600, color: '#A78BFA' }}>
-                            {isMirror() ? t('blocks.mirrorBadge') : t('blocks.agentBadge')}
-                          </Text>
-                        </View>
-                      </If>
-                      <If when={dur()}>
-                        <Text
-                          style={{
-                            fontFamily: 'monospace',
-                            fontSize: 10,
-                            color: colors().muted,
-                            fontVariant: ['tabular-nums'],
-                          }}
-                        >
-                          {dur()}
-                        </Text>
-                      </If>
-                      <Text
-                        style={{
-                          fontFamily: 'monospace',
-                          fontSize: 10.5,
-                          fontWeight: 700,
-                          color: isRunning()
-                            ? colors().amber
-                            : item().exit_code === 0
-                              ? colors().jade
-                              : colors().danger,
-                        }}
-                      >
-                        {isRunning()
-                          ? '●'
-                          : item().exit_code === 0
-                            ? '✓'
-                            : `✕ ${item().exit_code}`}
-                      </Text>
-                    </View>
-
-                    {/* Quick Actions */}
-                    <View style={{ ...row, gap: 4 }}>
+                    <View
+                      style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: statusColor(item()) }}
+                    />
+                    <Text
+                      style={{
+                        fontFamily: 'monospace',
+                        fontSize: 12,
+                        color: colors().ink,
+                        flex: 1,
+                        numberOfLines: 1,
+                      }}
+                    >
+                      {item().command || '—'}
+                    </Text>
+                    <If when={isMirror()}>
+                      <Text style={{ fontSize: 10.5, color: '#A78BFA' }}>{t('blocks.mirrorBadge')}</Text>
+                    </If>
+                    <Text
+                      style={{
+                        fontSize: 10.5,
+                        color: failed() ? colors().danger : colors().muted,
+                        fontVariant: ['tabular-nums'],
+                      }}
+                    >
+                      {failed() ? `exit ${item().exit_code}` : formatDuration(item())}
+                    </Text>
+                    <View style={{ ...row, gap: 0 }}>
                       <Action
                         size="xs"
-                        variant="ghost"
+                        compact
+                        icon="copy"
                         id={'block-copy-' + item().seq}
                         text={t('blocks.copy')}
                         on={() => copyBlock(item())}
                       />
                       <Action
                         size="xs"
-                        variant="ghost"
+                        compact
+                        icon="rotateCcw"
                         id={'block-rerun-' + item().seq}
                         disabled={isMirror()}
                         text={t('blocks.rerun')}
                         on={() => rerunBlock(item())}
                       />
-                      <View style={{ flex: 1 }} />
                       <Action
                         size="xs"
-                        variant="subtle"
+                        compact
                         icon="wand"
                         id={'block-ask-ai-' + item().seq}
                         text={t('blocks.askAi')}

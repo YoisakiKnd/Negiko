@@ -255,7 +255,7 @@ async function run() {
     assert.equal(fs.existsSync(join(root, 'bot.txt')), false);
     await button('Allow once');
     await visible('Hello browser');
-    await button('▸ Reasoning');
+    await button('Reasoning');
     await visible('inner process');
     await page.getByRole('button', { name: 'Send to Studio', exact: true }).last().click();
     await button('probe');
@@ -367,7 +367,7 @@ async function run() {
     await drag('Resize rows', 0, -35);
     await eventually(async () => (await childGrid.boundingBox()).height > oldHeight + 14);
     await page.getByRole('button', { name: 'Close PTY', exact: true }).last().click();
-    await visible('▸ 1 个已完成');
+    await visible('1 个已完成');
     await page.getByTestId('Rename session').last().click();
     await page.getByTestId('session-name').locator('input,textarea').fill('Saved child');
     await button('Save title');
@@ -379,8 +379,8 @@ async function run() {
     await visible('Online');
     await button('Studio');
     await visible('今天');
-    await visible('▸ 1 个已完成');
-    await button('▸ 1 个已完成');
+    await visible('1 个已完成');
+    await button('1 个已完成');
     await visible('Saved child');
     assert.equal(await page.getByTestId('terminal-grid').count(), 0);
     assert.deepEqual(errors, []);

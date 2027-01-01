@@ -1,4 +1,4 @@
-import { cleanup, Clipboard, effect, keymap, signal, Scroll, Text, View, type ScrollRef } from 'nsh';
+import { cleanup, Clipboard, keymap, signal, Scroll, Text, View, type ScrollRef } from 'nsh';
 import { Input, Command, Popover, ResizablePanel, ResizablePanelGroup } from 'nsh/base';
 import type { Workspace } from '../workspace';
 import { chatMaxWidth, colors } from '../theme';
@@ -92,12 +92,6 @@ function clock(ms: number) {
 function Avatar(p: { bot: Resident; size?: number }) {
   const sz = p.size ?? 34;
   const dot = sz <= 28 ? 9 : 11;
-  const pulse = signal(false);
-  effect(() => {
-    if (!p.bot.running()) return;
-    const timer = setInterval(() => pulse.set(!pulse()), 600);
-    return () => clearInterval(timer);
-  });
   return (
     <View
       style={{
@@ -128,7 +122,6 @@ function Avatar(p: { bot: Resident; size?: number }) {
             : p.bot.running()
               ? colors().jade
               : colors().muted,
-          opacity: p.bot.running() && !p.bot.approval() && pulse() ? 0.45 : 1,
         }}
       />
     </View>
@@ -472,9 +465,11 @@ function Stage(props: { w: Workspace; bot: Resident; models: () => void; edit: (
           >
             {bot.spec().name}
           </Text>
-          <Text style={{ fontSize: 11.5, color: colors().muted, numberOfLines: 1 }}>
-            {bot.node()?.display_name ?? t('common.offline')}
-          </Text>
+          <If when={!bot.node() || bot.node()?.display_name !== bot.spec().name}>
+            <Text style={{ fontSize: 11.5, color: colors().muted, numberOfLines: 1 }}>
+              {bot.node()?.display_name ?? t('common.offline')}
+            </Text>
+          </If>
         </View>
         <Popover
           open={topicsOpen()}
@@ -574,7 +569,7 @@ function Stage(props: { w: Workspace; bot: Resident; models: () => void; edit: (
           size="xs"
           variant="subtle"
           id="models"
-          icon="chevronDown"
+          icon="sparkles"
           text={bot.spec().backend === 'api' ? bot.spec().model || t('bot.chooseModel') : bot.spec().agent}
           on={models}
         />
@@ -599,22 +594,17 @@ function Stage(props: { w: Workspace; bot: Resident; models: () => void; edit: (
           testID="command-palette-btn"
           accessibilityLabel={t('palette.trigger')}
           onPress={() => w.commandPalette.set(true)}
-          hoverStyle={{ backgroundColor: colors().hover, borderColor: colors().lineStrong }}
+          hoverStyle={{ backgroundColor: colors().hover }}
           style={{
-            ...row,
+            width: 26,
             height: 26,
-            paddingHorizontal: 8,
-            gap: 5,
-            borderRadius: 7,
-            borderCurve: 'continuous',
-            backgroundColor: colors().subtle,
-            borderWidth: 1,
-            borderColor: colors().line,
+            borderRadius: 6,
+            alignItems: 'center',
+            justifyContent: 'center',
             cursor: 'pointer',
           }}
         >
-          <Icon name="search" size={12} color={colors().muted} />
-          <Text style={{ fontFamily: 'monospace', fontSize: 11, color: colors().secondary }}>⌘P</Text>
+          <Icon name="search" size={15} color={colors().secondary} />
         </View>
         <Action
           size="xs"
@@ -942,13 +932,10 @@ export function BotView(props: { w: Workspace }) {
       if (!w.settings()) palette.set(true);
     }),
   );
-  let lastCmdNonce = 0;
-  effect(() => {
-    const cmd = w.commandAction();
-    if (!cmd || cmd.nonce === lastCmdNonce || w.view() !== 'Bot') return;
-    lastCmdNonce = cmd.nonce;
-    if (cmd.kind === 'new-bot') create();
-    else if (cmd.kind === 'switch-model') palette.set(true);
+  w.onCommand((command) => {
+    if (w.view() !== 'Bot') return;
+    if (command === 'new-bot') create();
+    else if (command === 'switch-model') palette.set(true);
   });
 
   return (
@@ -957,8 +944,8 @@ export function BotView(props: { w: Workspace }) {
         desktop={{ windowDrag: true }}
         style={{
           ...row,
-          height: 42,
-          paddingLeft: Math.max(12, (tb().left ?? 0) + 8),
+          height: 38,
+          paddingLeft: Math.max(12, (tb().left ?? 0) + 6),
           paddingRight: Math.max(12, (tb().right ?? 0) + 10),
           borderBottomWidth: 1,
           borderColor: colors().line,
@@ -967,17 +954,29 @@ export function BotView(props: { w: Workspace }) {
         }}
       >
         <AppModeSwitch w={w} />
-        <If
-          when={compact() && !show()}
-          else={
-            <Text style={{ fontSize: 12.5, fontWeight: 600, color: colors().secondary }}>
-              Negiko
-            </Text>
-          }
-        >
+        <If when={compact() && !show()}>
           <CompactNavPrefix w={w} />
         </If>
         <View style={{ flex: 1 }} />
+        <If when={!compact() && !w.selected() && !w.activeRoom()}>
+          <View
+            role="button"
+            testID="command-palette-btn"
+            accessibilityLabel={t('palette.trigger')}
+            onPress={() => w.commandPalette.set(true)}
+            hoverStyle={{ backgroundColor: colors().hover }}
+            style={{
+              width: 26,
+              height: 26,
+              borderRadius: 6,
+              alignItems: 'center',
+              justifyContent: 'center',
+              cursor: 'pointer',
+            }}
+          >
+            <Icon name="search" size={15} color={colors().secondary} />
+          </View>
+        </If>
         <If when={compact() && !show()}>
           <Action size="xs" variant="subtle" icon="bot" id="Bots" text={t('bot.bots')} on={() => show.set(true)} />
           <Action size="xs" variant="subtle" icon="plus" id="+ New Bot" text={t('bot.newBot')} on={create} />
@@ -1016,45 +1015,6 @@ export function BotView(props: { w: Workspace }) {
           >
           <If when={!w.selected()}>
             <View style={{ flex: 1, minWidth: 0, backgroundColor: colors().canvas }}>
-              <If when={!compact()}>
-                <View
-                  desktop={{ windowDrag: true }}
-                  style={{
-                    ...row,
-                    height: 42,
-                    paddingLeft: 16,
-                    paddingRight: Math.max(14, (tb().right ?? 0) + 10),
-                    borderBottomWidth: 1,
-                    borderColor: colors().line,
-                  }}
-                >
-                  <View style={{ flex: 1 }} />
-                  <View
-                    role="button"
-                    testID="command-palette-btn"
-                    accessibilityLabel={t('palette.trigger')}
-                    onPress={() => w.commandPalette.set(true)}
-                    hoverStyle={{ backgroundColor: colors().hover, borderColor: colors().lineStrong }}
-                    style={{
-                      ...row,
-                      height: 26,
-                      paddingHorizontal: 8,
-                      gap: 5,
-                      borderRadius: 7,
-                      borderCurve: 'continuous',
-                      backgroundColor: colors().subtle,
-                      borderWidth: 1,
-                      borderColor: colors().line,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    <Icon name="search" size={12} color={colors().muted} />
-                    <Text style={{ fontFamily: 'monospace', fontSize: 11, color: colors().secondary }}>
-                      ⌘P
-                    </Text>
-                  </View>
-                </View>
-              </If>
               <View
                 style={{
                   flex: 1,

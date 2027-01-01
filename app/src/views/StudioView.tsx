@@ -1,4 +1,4 @@
-import { Clipboard, effect, Scroll, signal, View, Text } from 'nsh';
+import { Clipboard, computed, effect, Scroll, signal, View, Text } from 'nsh';
 import { ContextMenu, Input, Popover, ResizablePanelGroup, ResizablePanel } from 'nsh/base';
 import { AcpAgentPane } from '../components/AcpAgentPane';
 import { TerminalPane } from '../components/TerminalPane';
@@ -42,17 +42,8 @@ function Tile(props: Panels & { pane: Pane; inSplit: boolean; zoomed?: boolean }
     s.rename(p, title());
     editing.set(false);
   };
-  let lastRenameNonce = s.w.commandAction()?.nonce ?? 0;
-  effect(() => {
-    const cmd = s.w.commandAction();
-    if (
-      cmd &&
-      cmd.kind === 'rename-pane' &&
-      cmd.nonce !== lastRenameNonce &&
-      s.w.view() === 'Studio' &&
-      s.focused() === p
-    ) {
-      lastRenameNonce = cmd.nonce;
+  s.w.onCommand((command) => {
+    if (command === 'rename-pane' && s.w.view() === 'Studio' && s.focused() === p) {
       title.set(p.title());
       editing.set(true);
     }
@@ -501,12 +492,12 @@ function StudioTabBar(props: {
                                 agentNative={p().ptyKind === 'agent_native'}
                               />
                               <If when={tab().pinned}>
-                                <Text
+                                <View
                                   testID={'tab-pinned-' + tab().id}
-                                  style={{ fontSize: 10, color: colors().jade }}
+                                  accessibilityLabel={t('studio.pinnedMark')}
                                 >
-                                  📌
-                                </Text>
+                                  <Icon name="pin" size={11} color={colors().muted} />
+                                </View>
                               </If>
                               <Text
                                 style={{
@@ -541,19 +532,23 @@ function StudioTabBar(props: {
                                 </Text>
                               </If>
                               <If when={p().kind === 'pty' && p().meta().last_exit_code != null}>
-                                <Text
+                                <View
                                   testID={'tab-exit-' + tab().id}
+                                  accessibilityLabel={
+                                    p().meta().last_exit_code === 0
+                                      ? t('term.exitOk')
+                                      : t('term.exitFail', { code: p().meta().last_exit_code ?? '' })
+                                  }
                                   style={{
-                                    fontSize: 10.5,
-                                    fontWeight: 700,
-                                    color:
+                                    width: 6,
+                                    height: 6,
+                                    borderRadius: 3,
+                                    backgroundColor:
                                       p().meta().last_exit_code === 0
                                         ? colors().jade
                                         : colors().danger,
                                   }}
-                                >
-                                  {p().meta().last_exit_code === 0 ? '✓' : '!'}
-                                </Text>
+                                />
                               </If>
                             </View>
                           }
@@ -725,30 +720,30 @@ export function StudioView(props: { w: Workspace }) {
     s.selectedNode() || props.w.nodes[0]?.node_id || 'local';
   const showRight = () => props.w.studioInspector() && !!s.focused();
   const portsOpen = signal(false);
+  const showPorts = computed(() =>
+    props.w.uiActive() && props.w.local.nodes().some((n) => n.online) &&
+    s.panes().some((p) => p.kind === 'pty' && !p.closed()),
+  );
   effect(() => {
-    const hasOpenPty = s.panes().some((p) => p.kind === 'pty' && !p.closed());
-    if (!hasOpenPty || props.w.view() !== 'Studio') return;
+    if (!showPorts()) return;
     void props.w.refreshActivePorts();
     const timer = setInterval(() => void props.w.refreshActivePorts(), 12000);
     return () => clearInterval(timer);
   });
 
-  let lastHandledNonce = 0;
-  effect(() => {
-    const cmd = props.w.commandAction();
-    if (!cmd || cmd.nonce === lastHandledNonce || props.w.view() !== 'Studio') return;
-    lastHandledNonce = cmd.nonce;
-    if (cmd.kind === 'new-acp') open('acp');
-    else if (cmd.kind === 'new-pty') open('pty');
-    else if (cmd.kind === 'new-pin') open('pin');
-    else if (cmd.kind === 'new-ssh') sshModal.set({ node: defaultSshNode() });
-    else if (cmd.kind === 'split-harness') {
+  props.w.onCommand((command) => {
+    if (props.w.view() !== 'Studio') return;
+    if (command === 'new-acp') open('acp');
+    else if (command === 'new-pty') open('pty');
+    else if (command === 'new-pin') open('pin');
+    else if (command === 'new-ssh') sshModal.set({ node: defaultSshNode() });
+    else if (command === 'split-harness') {
       const f = s.focused();
       if (f) splitLaunch(f, 'vertical');
-    } else if (cmd.kind === 'subsession') {
+    } else if (command === 'subsession') {
       const f = s.focused();
       if (f) child(f);
-    } else if (cmd.kind === 'save-template') templateModal.set(true);
+    } else if (command === 'save-template') templateModal.set(true);
   });
 
   return (
@@ -759,12 +754,12 @@ export function StudioView(props: { w: Workspace }) {
         compact.set(w < 760);
       }}
     >
-      {/* Unified 42px Custom Window Titlebar */}
+      {/* Unified 38px window titlebar */}
       <View
         desktop={{ windowDrag: true }}
         style={{
           ...row,
-          height: 42,
+          height: 38,
           paddingLeft: Math.max(12, (tb().left ?? 0) + 8),
           paddingRight: Math.max(12, (tb().right ?? 0) + 10),
           backgroundColor: colors().canvas,
@@ -774,7 +769,6 @@ export function StudioView(props: { w: Workspace }) {
         }}
       >
         <AppModeSwitch w={props.w} />
-        <View style={{ width: 1, height: 18, backgroundColor: colors().line }} />
         <If when={compact()}>
           <CompactNavPrefix w={props.w} />
           <Action
@@ -788,18 +782,7 @@ export function StudioView(props: { w: Workspace }) {
         <If when={!compact()}>
           <If
             when={s.tabs().length > 0}
-            else={
-              <Text
-                style={{
-                  fontSize: 13,
-                  fontWeight: 600,
-                  color: colors().ink,
-                  fontSmoothing: 'antialiased',
-                }}
-              >
-                {t('studio.title')}
-              </Text>
-            }
+            else={<View style={{ flex: 1 }} />}
           >
             <StudioTabBar
               s={s}
@@ -829,15 +812,14 @@ export function StudioView(props: { w: Workspace }) {
         />
         <Action
           size="xs"
-          variant="subtle"
-          icon="layers"
-          compact={compact()}
+          icon="kanban"
+          compact
           id="studio-missions-toggle"
           active={props.w.studioMissionMode()}
           text={t('mission.toggleBtn')}
           on={() => props.w.studioMissionMode.set(!props.w.studioMissionMode())}
         />
-        <If when={compact() || s.tabs().length === 0}>
+        <If when={compact()}>
           <View style={{ flex: 1 }} />
         </If>
         <If when={props.w.activePorts().length > 0}>
@@ -864,17 +846,14 @@ export function StudioView(props: { w: Workspace }) {
                     style={{
                       ...row,
                       height: 26,
-                      paddingHorizontal: 8,
+                      paddingHorizontal: 7,
                       gap: 4,
-                      borderRadius: 7,
-                      backgroundColor: colors().soft,
-                      borderWidth: 1,
-                      borderColor: colors().focusRing,
+                      borderRadius: 6,
                       cursor: 'pointer',
                     }}
                   >
-                    <Icon name="globe" size={12} color={colors().jade} />
-                    <Text style={{ fontFamily: 'monospace', fontSize: 11, fontWeight: 600, color: colors().jade }}>
+                    <Icon name="globe" size={13} color={colors().muted} />
+                    <Text style={{ fontSize: 11.5, fontVariant: ['tabular-nums'], color: colors().secondary }}>
                       {':' + (props.w.activePorts()[0]?.port ?? '')}
                     </Text>
                   </View>
@@ -925,17 +904,14 @@ export function StudioView(props: { w: Workspace }) {
               style={{
                 ...row,
                 height: 26,
-                paddingHorizontal: 8,
+                paddingHorizontal: 7,
                 gap: 4,
-                borderRadius: 7,
-                backgroundColor: colors().soft,
-                borderWidth: 1,
-                borderColor: colors().focusRing,
+                borderRadius: 6,
                 cursor: 'pointer',
               }}
             >
-              <Icon name="globe" size={12} color={colors().jade} />
-              <Text style={{ fontFamily: 'monospace', fontSize: 11, fontWeight: 600, color: colors().jade }}>
+              <Icon name="globe" size={13} color={colors().muted} />
+              <Text style={{ fontSize: 11.5, fontVariant: ['tabular-nums'], color: colors().secondary }}>
                 {':' + (props.w.activePorts()[0]?.port ?? '')}
               </Text>
             </View>
@@ -946,28 +922,22 @@ export function StudioView(props: { w: Workspace }) {
           testID="command-palette-btn"
           accessibilityLabel={t('palette.trigger')}
           onPress={() => props.w.commandPalette.set(true)}
-          hoverStyle={{ backgroundColor: colors().hover, borderColor: colors().lineStrong }}
+          hoverStyle={{ backgroundColor: colors().hover }}
           style={{
-            ...row,
+            width: 26,
             height: 26,
-            paddingHorizontal: 8,
-            gap: 5,
-            borderRadius: 7,
-            borderCurve: 'continuous',
-            backgroundColor: colors().subtle,
-            borderWidth: 1,
-            borderColor: colors().line,
+            borderRadius: 6,
+            alignItems: 'center',
+            justifyContent: 'center',
             cursor: 'pointer',
           }}
         >
-          <Icon name="search" size={12} color={colors().muted} />
-          <Text style={{ fontFamily: 'monospace', fontSize: 11, color: colors().secondary }}>
-            ⌘P
-          </Text>
+          <Icon name="search" size={15} color={colors().secondary} />
         </View>
         <View style={{ flexShrink: 0 }}>
           <Action
             size="xs"
+            compact
             text={t('studio.inspector')}
             id="toggle-inspector"
             icon="panelRight"

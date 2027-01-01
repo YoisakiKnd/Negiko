@@ -1,4 +1,4 @@
-import { effect, Scroll, signal, Text, View, WebView, type WebViewRef } from 'nsh';
+import { effect, linkedSignal, Scroll, signal, Text, View, WebView, type WebViewRef } from 'nsh';
 import { Input } from 'nsh/base';
 import { colors } from '../theme';
 import { t } from '../i18n';
@@ -100,8 +100,8 @@ export function LivePreviewPane(props: {
     const port = w.activePorts()[0]?.port;
     return port ? `http://localhost:${port}` : 'http://localhost:5173';
   };
-  const urlInput = signal(defaultUrl());
-  const activeUrl = signal(defaultUrl());
+  const activeUrl = linkedSignal(defaultUrl);
+  const urlInput = linkedSignal(activeUrl);
   const mobileViewport = signal(false);
   const inspectMode = signal(false);
   const webViewAvailable = signal<boolean | null>(null);
@@ -116,14 +116,6 @@ export function LivePreviewPane(props: {
     void WebView.available()
       .then((ok) => webViewAvailable.set(ok))
       .catch(() => webViewAvailable.set(false));
-  });
-
-  effect(() => {
-    const external = w.livePreviewUrl().trim();
-    if (external && external !== activeUrl()) {
-      urlInput.set(external);
-      activeUrl.set(external);
-    }
   });
 
   effect(() => {

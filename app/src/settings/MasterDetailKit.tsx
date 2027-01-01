@@ -101,7 +101,7 @@ export function ChipField(p: {
                 style={{
                   paddingHorizontal: 10,
                   paddingVertical: 3,
-                  borderRadius: 999,
+                  borderRadius: 6,
                   backgroundColor: active() ? colors().activeRow : colors().canvas,
                   borderWidth: 1,
                   borderColor: active() ? colors().focusRing : colors().line,
@@ -242,6 +242,8 @@ export function CapabilityTestCard(p: {
         />
         <If when={p.result()}>
           {(res) => (
+            <View style={{ ...row, flex: 1, gap: 6 }}>
+            <Icon name={res().ok ? 'check' : 'close'} size={13} color={res().ok ? colors().jade : colors().danger} />
             <Text
               style={{
                 flex: 1,
@@ -251,8 +253,9 @@ export function CapabilityTestCard(p: {
                 numberOfLines: 1,
               }}
             >
-              {(res().ok ? '✓ ' : '✗ ') + res().summary}
+              {res().summary}
             </Text>
+            </View>
           )}
         </If>
       </View>
@@ -361,13 +364,15 @@ export function MasterDetailLayout(p: {
                 role="button"
                 testID={p.idPrefix + '-add-btn'}
                 accessibilityLabel={t('p1.add')}
-                hoverStyle={{ opacity: 0.9 }}
+                hoverStyle={{ backgroundColor: colors().hover }}
                 style={{
                   ...row,
                   height: 30,
                   paddingHorizontal: 11,
-                  borderRadius: 999,
-                  backgroundColor: colors().ink,
+                  borderRadius: 6,
+                  backgroundColor: colors().activeRow,
+                  borderWidth: 1,
+                  borderColor: colors().lineStrong,
                   cursor: 'pointer',
                   gap: 4,
                 }}
@@ -376,7 +381,7 @@ export function MasterDetailLayout(p: {
                   style={{
                     fontSize: 12,
                     fontWeight: 600,
-                    color: colors().canvas,
+                    color: colors().ink,
                     fontSmoothing: 'antialiased',
                   }}
                 >
@@ -453,7 +458,7 @@ export function MasterDetailLayout(p: {
                   flex: 1,
                   height: 30,
                   paddingHorizontal: 9,
-                  borderRadius: 999,
+                  borderRadius: 6,
                   backgroundColor: colors().subtle,
                   borderWidth: 1,
                   borderColor: colors().line,
@@ -526,7 +531,7 @@ export function MasterDetailLayout(p: {
             style={{
               height: 30,
               paddingHorizontal: 9,
-              borderRadius: 999,
+              borderRadius: 6,
               backgroundColor: batchMode() ? colors().activeRow : colors().subtle,
               borderWidth: 1,
               borderColor: batchMode() ? colors().focusRing : colors().line,
@@ -750,7 +755,7 @@ export function MasterDetailLayout(p: {
                         style={{
                           height: 30,
                           paddingHorizontal: 12,
-                          borderRadius: 999,
+                          borderRadius: 6,
                           backgroundColor: colors().subtle,
                           borderWidth: 1,
                           borderColor: colors().line,

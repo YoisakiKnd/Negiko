@@ -1,5 +1,5 @@
 import { cleanup, keymap, Overlay, Scroll, Text, View } from 'nsh';
-import { colors } from '../theme';
+import { colors, TERMINAL_BG } from '../theme';
 import { t } from '../i18n';
 import { leaf } from '../sessions';
 import type { Workspace } from '../workspace';
@@ -61,7 +61,7 @@ export function QuakeTerminalOverlay(props: { w: Workspace }) {
           height: '52%',
           minHeight: 300,
           maxHeight: 540,
-          backgroundColor: colors().canvas,
+          backgroundColor: TERMINAL_BG,
           borderBottomWidth: 1,
           borderColor: colors().lineStrong,
           boxShadow: colors().shadowLg,
@@ -72,19 +72,19 @@ export function QuakeTerminalOverlay(props: { w: Workspace }) {
         <View
           style={{
             ...row,
-            height: 38,
-            paddingHorizontal: 14,
+            height: 36,
+            paddingHorizontal: 12,
             borderBottomWidth: 1,
-            borderColor: colors().line,
-            backgroundColor: colors().sidebar,
+            borderColor: '#FFFFFF0F',
+            backgroundColor: TERMINAL_BG,
             gap: 8,
           }}
         >
-          <Icon name="terminal" size={14} color={colors().jade} />
+          <Icon name="terminal" size={14} color={colors().secondary} />
           <Text
             style={{
               fontSize: typeScale.sm,
-              fontWeight: 700,
+              fontWeight: 600,
               color: colors().ink,
             }}
           >
@@ -94,23 +94,22 @@ export function QuakeTerminalOverlay(props: { w: Workspace }) {
             {(p) => (
               <Text
                 style={{
-                  fontFamily: 'monospace',
                   fontSize: typeScale.xs,
                   color: colors().muted,
                   numberOfLines: 1,
                 }}
               >
-                {`${p().title()} · ${leaf(p().meta().shell_cwd || p().cwd)}`}
+                {leaf(p().meta().shell_cwd || p().cwd) || p().title()}
               </Text>
             )}
           </If>
 
-          {/* Session switcher pills when multiple PTYs exist */}
+          {/* Session switcher tabs when multiple PTYs exist */}
           <If when={liveSessions().length > 1}>
             <Scroll
               horizontal
               style={{ flex: 1, minWidth: 0, height: 24 }}
-              contentStyle={{ ...row, gap: 4, alignItems: 'center', height: 24 }}
+              contentStyle={{ ...row, gap: 2, alignItems: 'center', height: 24 }}
             >
               <Each of={liveSessions()} key={(item) => item.sessionId}>
                 {(item) => {
@@ -120,24 +119,22 @@ export function QuakeTerminalOverlay(props: { w: Workspace }) {
                       role="button"
                       testID={'quake-session-pill-' + item().sessionId}
                       onPress={() => w.terminalPool.focusPane(item().pane)}
-                      hoverStyle={{ backgroundColor: colors().hover }}
+                      hoverStyle={{ backgroundColor: '#FFFFFF0F' }}
                       style={{
                         height: 22,
-                        paddingHorizontal: 7,
+                        paddingHorizontal: 8,
                         borderRadius: radii.control,
                         alignItems: 'center',
                         justifyContent: 'center',
-                        backgroundColor: isCurrent() ? colors().activeRow : 'transparent',
-                        borderWidth: 1,
-                        borderColor: isCurrent() ? colors().lineStrong : colors().line,
+                        backgroundColor: isCurrent() ? '#FFFFFF14' : 'transparent',
                         cursor: 'pointer',
                       }}
                     >
                       <Text
                         style={{
-                          fontFamily: 'monospace',
-                          fontSize: 10.5,
-                          color: isCurrent() ? colors().ink : colors().secondary,
+                          fontSize: 11.5,
+                          fontWeight: isCurrent() ? 500 : 400,
+                          color: isCurrent() ? colors().ink : colors().muted,
                           numberOfLines: 1,
                         }}
                       >
@@ -156,16 +153,13 @@ export function QuakeTerminalOverlay(props: { w: Workspace }) {
           {/* Integrated ⌘K Quick Ask Toggle */}
           <Action
             size="xs"
-            variant={w.quakeQuickAskOpen() ? 'solid' : 'subtle'}
+            variant={w.quakeQuickAskOpen() ? 'solid' : 'ghost'}
             primary={w.quakeQuickAskOpen()}
             icon="sparkles"
             id="quake-quick-ask-btn"
             text={t('quake.quickAsk')}
             on={() => w.quakeQuickAskOpen.update((v) => !v)}
           />
-          <Text style={{ fontFamily: 'monospace', fontSize: 10.5, color: colors().muted }}>
-            ⌥Space
-          </Text>
           <Action
             size="xs"
             compact
@@ -176,7 +170,7 @@ export function QuakeTerminalOverlay(props: { w: Workspace }) {
           />
         </View>
 
-        {/* Inline Quick Chat Bar (toggled by ✦ 快捷提问 ⌘K) */}
+        {/* Inline Quick Chat Bar (toggled by Quick Ask ⌘K) */}
         <If when={w.quakeQuickAskOpen()}>
           <View
             style={{

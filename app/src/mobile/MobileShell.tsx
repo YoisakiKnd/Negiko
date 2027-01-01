@@ -102,12 +102,11 @@ export function MobileShell(props: { w: Workspace }) {
   const activeHostLabel = () => {
     const host = w.activeMobileHost();
     if (host) {
-      const icon = host.is_cloud_workspace || host.node_id === 'cloud-server' ? '☁️' : '💻';
-      return `${icon} ${host.display_name}`;
+      return host.display_name;
     }
     const paired = w.pairedMobileCred();
-    if (paired) return `💻 ${paired.node_display_name}`;
-    return `💻 ${t('mobile.noHostSelected')}`;
+    if (paired) return paired.node_display_name;
+    return t('mobile.noHostSelected');
   };
 
   return (
