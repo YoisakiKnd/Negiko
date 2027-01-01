@@ -16,6 +16,16 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
+    /// Report native TUI state to this PTY's local Negiko listener.
+    Notify {
+        #[arg(long, value_parser = ["waiting_approval", "working", "idle", "done"])]
+        state: String,
+        #[arg(long)]
+        message: Option<String>,
+        /// Codex appends an event as a final positional argument.
+        #[arg(hide = true)]
+        event: Option<String>,
+    },
     /// Serve Token Saver tools to a trusted local MCP client over stdio.
     McpProxy,
     /// Manage user autostart. A service-dir override never activates a service.
@@ -58,6 +68,58 @@ use std::{
 };
 use tokio::net::TcpListener;
 
+// No proxy, DNS, redirects, or untrusted request path: the session bearer
+// token must never leave loopback, even with a malformed environment.
+async fn notify(state: &str, message: Option<&str>, event: Option<&str>) -> Result<()> {
+    use std::{env, net::Ipv4Addr, time::Duration};
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpStream,
+        time::timeout,
+    };
+
+    if let Some(event) = event {
+        let event: serde_json::Value = serde_json::from_str(event)?;
+        ensure!(
+            state == "idle" && event["type"] == "agent-turn-complete",
+            "unsupported notify event"
+        );
+    }
+    let url = env::var("NEGIKO_NOTIFY_URL")?;
+    let port: u16 = url
+        .strip_prefix("http://127.0.0.1:")
+        .and_then(|s| s.strip_suffix("/notify"))
+        .context("expected a loopback notification endpoint")?
+        .parse()?;
+    let token = env::var("NEGIKO_NOTIFY_TOKEN")?;
+    let session = env::var("NEGIKO_PTY_SESSION")?;
+    for value in [&token, &session] {
+        ensure!(
+            !value.is_empty()
+                && value
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')),
+            "invalid notification environment"
+        );
+    }
+    let body = serde_json::json!({"state":state,"message":message}).to_string();
+    ensure!(body.len() <= 8192, "notification too long");
+    let request = format!(
+        "POST /notify HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nX-Negiko-Pty-Session: {session}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    timeout(Duration::from_secs(3), async {
+        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await?;
+        stream.write_all(request.as_bytes()).await?;
+        let mut status = [0; 12];
+        stream.read_exact(&mut status).await?;
+        ensure!(&status == b"HTTP/1.1 204", "notification rejected");
+        Ok(())
+    })
+    .await
+    .context("notification timed out")?
+}
+
 struct Console(tokio::sync::Mutex<()>);
 #[async_trait::async_trait]
 impl LocalConfirmation for Console {
@@ -87,6 +149,11 @@ async fn main() -> Result<()> {
     let paths = ConfigPaths::resolve(cli.config)?;
     let state = paths.directory.join("negikod.lock");
     match cli.command {
+        Action::Notify {
+            state,
+            message,
+            event,
+        } => notify(&state, message.as_deref(), event.as_deref()).await?,
         Action::McpProxy => proxy::run(&paths.directory).await?,
         Action::Service {
             action,

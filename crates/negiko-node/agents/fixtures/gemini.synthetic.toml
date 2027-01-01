@@ -1,0 +1,6 @@
+# Synthetic English Gemini CLI, based on ToolConfirmationMessage, BaseSelectionList,
+# LoadingIndicator and InputPrompt in google-gemini/gemini-cli. Not a recording.
+version = "0.42.0"
+working = "\u001b[2J\u001b[H⠋ Thinking (esc to cancel, 2s)"
+waiting_approval = "\u001b[2J\u001b[H$ echo hello\r\nAllow execution of [Shell]?\r\n● 1. Allow once\r\n  2. Allow for this session\r\n  3. No, suggest changes (esc)"
+idle = "\u001b[2J\u001b[HHello!\r\n>   Type your message or @path/to/file"

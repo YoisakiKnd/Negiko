@@ -1,0 +1,13 @@
+# Real codex-cli 0.157.1, command confirmation. Never choose the persistent option (p).
+[[rules]]
+min = [0, 1, 0]
+before = [1, 0, 0]
+lines = 18
+waiting_approval = ['^Would you like to run the following command\?$', '^Would you like to make the following edits\?$']
+allow = '^› 1\. Yes, proceed \(y\)$'
+deny = 'No, and tell Codex what to do differently \(esc\)$'
+footer = '^Press enter to confirm or esc to cancel$'
+allow_keys = 'y'
+deny_keys = "\u001b"
+working = ['esc to interrupt', '^• Working', '^◦ Working']
+idle = ['^›$', '^› Ask Codex to do anything$', '^› Explain this codebase$', '^› Find and fix a bug in .*']

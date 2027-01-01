@@ -1,0 +1,12 @@
+# Gemini CLI ToolConfirmationMessage + BaseSelectionList (English).
+[[rules]]
+min = [0, 1, 0]
+before = [1, 0, 0]
+lines = 14
+waiting_approval = ['^Allow execution of \[Shell\]\?$', '^Allow execution of MCP tool .*\?$']
+allow = '^● 1\. Allow once$'
+deny = 'No, suggest changes \(esc\)$'
+allow_keys = '1'
+deny_keys = "\u001b"
+working = ['esc to cancel,', '^⠋ Thinking', '^⠙ Thinking', '^⠹ Thinking']
+idle = ['^>   Type your message or @path/to/file', '^> Type your message', '^> Type your prompt', '^> Type your command']

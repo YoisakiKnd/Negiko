@@ -1,0 +1,5 @@
+# Synthetic English Claude Code tool permission dialog. Not a recording.
+version = "2.1.0 (Claude Code)"
+working = "\u001b[2J\u001b[H✻ Thinking… (esc to interrupt)\r\n❯"
+waiting_approval = "\u001b[2J\u001b[HBash command\r\n echo hello\r\nDo you want to proceed?\r\n❯ 1. Yes\r\n  2. Yes, and don't ask again\r\n  3. No, and tell Claude what to do differently (esc)\r\nEsc to cancel"
+idle = "\u001b[2J\u001b[HHello!\r\n─────────────\r\n❯ \r\n─────────────\r\n? for shortcuts"

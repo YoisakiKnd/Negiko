@@ -1,0 +1,13 @@
+# Claude Code English single-use tool permission dialog, not workspace trust.
+[[rules]]
+min = [1, 0, 0]
+before = [3, 0, 0]
+lines = 14
+waiting_approval = ['^Do you want to proceed\?$', '^Do you want to make this edit to .*\?$', '^Do you want to create .*\?$']
+allow = '^❯ 1\. Yes$'
+deny = 'No, and tell Claude what to do differently.*'
+footer = '^Esc to cancel'
+allow_keys = '1'
+deny_keys = "\u001b"
+working = ['esc to interrupt', '^✻ Thinking…', '^✶ Thinking…', '^✽ Thinking…', '^✳ Thinking…']
+idle = ['^❯$', '^❯ Try .*']
