@@ -1,53 +1,53 @@
-//! Session-owned ACP terminals. The process guard lives in the waiter, not
-//! the map: dropping the runtime also kills groups with outstanding waiters.
-use crate::{Origin, cli_host::Host, config::enriched_path};
+//! Session-owned ACP handles over the shared PTY pool. A handle retains its
+//! bounded output and exit status until release, not the master PTY or grid.
+use crate::{Origin, PtyManager, cli_host::Host, pty_blocks::Tail, pty_manager::PtyOpenOptions};
 use agent_client_protocol as acp;
-use anyhow::{Context, Result, ensure};
-use negiko_protocol::{PermissionKind, PermissionOption, SecurityMode};
-use std::{cell::RefCell, collections::VecDeque, process::Stdio, rc::Rc};
-use tokio::{
-    io::AsyncReadExt,
-    process::Command,
-    sync::{oneshot, watch},
+use anyhow::{Result, ensure};
+use negiko_protocol::{PermissionKind, PermissionOption, PtySessionKind, SecurityMode};
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
+use tokio::sync::watch;
+use uuid::Uuid;
 
 type Status = acp::TerminalExitStatus;
-#[derive(Default)]
-struct Tail {
-    bytes: VecDeque<u8>,
-    truncated: bool,
-    limit: usize,
-}
-impl Tail {
-    fn append(&mut self, data: &[u8]) {
-        self.bytes.extend(data);
-        if self.bytes.len() > self.limit {
-            self.truncated = true;
-            self.bytes.drain(..self.bytes.len() - self.limit);
-            while self.bytes.front().is_some_and(|b| b & 0xc0 == 0x80) {
-                self.bytes.pop_front();
-            }
-        }
-    }
-}
 
-#[cfg(unix)]
-struct Group(rustix::process::Pid);
-#[cfg(unix)]
-impl Drop for Group {
-    fn drop(&mut self) {
-        let _ = rustix::process::kill_process_group(self.0, rustix::process::Signal::KILL);
+pub(super) struct Capture {
+    pub id: Uuid,
+    tail: Mutex<Tail>,
+    limit: usize,
+    stopped: AtomicBool,
+    done: watch::Sender<Option<Status>>,
+}
+impl Capture {
+    pub fn stopped(&self) -> bool {
+        self.stopped.load(Ordering::Acquire)
+    }
+    pub fn append(&self, bytes: &[u8]) {
+        self.tail.lock().unwrap().append(bytes, self.limit);
+    }
+    pub fn finish(&self, code: Option<i32>, signal: Option<String>) {
+        self.done.send_replace(Some(
+            Status::new()
+                .exit_code(code.map(|c| c as u32))
+                .signal(signal),
+        ));
     }
 }
 
 pub(super) struct Terminal {
-    tail: Rc<RefCell<Tail>>,
-    kill: Option<oneshot::Sender<()>>,
+    pub id: Uuid,
+    pool: PtyManager,
+    capture: Arc<Capture>,
     pub status: watch::Receiver<Option<Status>>,
 }
 impl Terminal {
     pub async fn create(host: &Host, args: acp::CreateTerminalRequest) -> Result<Self> {
-        let cwd = match args.cwd {
+        let cwd = match &args.cwd {
             Some(path) => host.cwd.join(path).canonicalize()?,
             None => host.cwd.clone(),
         };
@@ -92,106 +92,145 @@ impl Terminal {
             );
         }
         ensure!(cwd.canonicalize()? == cwd, "terminal cwd changed");
+        let request = host.id.borrow().clone();
+        Self::start(host.ptys.clone(), host.sid, request, cwd, args).await
+    }
+    async fn start(
+        pool: PtyManager,
+        owner: Uuid,
+        request: String,
+        cwd: PathBuf,
+        args: acp::CreateTerminalRequest,
+    ) -> Result<Self> {
         let limit = args
             .output_byte_limit
             .unwrap_or(256 * 1024)
             .min(8 * 1024 * 1024) as usize;
-        let tail = Rc::new(RefCell::new(Tail {
-            limit,
-            ..Default::default()
-        }));
-        let mut cmd = Command::new(args.command);
-        cmd.args(args.args)
-            .current_dir(cwd)
-            .stdin(Stdio::null())
-            .env("PATH", enriched_path())
-            .envs(args.env.into_iter().map(|e| (e.name, e.value)))
-            .kill_on_drop(true);
-        #[cfg(unix)]
-        let mut reader = {
-            let (writer, reader) = tokio::net::unix::pipe::pipe()?;
-            let writer = writer.into_blocking_fd()?;
-            cmd.process_group(0)
-                .stdout(writer.try_clone()?)
-                .stderr(writer);
-            reader
-        };
-        #[cfg(not(unix))]
-        let mut reader = {
-            let (reader, writer) = std::io::pipe()?;
-            cmd.stdout(writer.try_clone()?).stderr(writer);
-            use std::os::windows::io::OwnedHandle;
-            tokio::fs::File::from_std(std::fs::File::from(OwnedHandle::from(reader)))
-        };
-        let mut child = cmd.spawn()?;
-        #[cfg(unix)]
-        let group = Group(
-            rustix::process::Pid::from_raw(child.id().context("missing pid")? as i32)
-                .context("invalid pid")?,
-        );
-        let (kill, stop) = oneshot::channel();
         let (done, status) = watch::channel(None);
-        let output = tail.clone();
-        tokio::task::spawn_local(async move {
-            let drain = async {
-                let mut buf = [0; 8192];
-                while let Ok(n) = reader.read(&mut buf).await {
-                    if n == 0 {
-                        break;
-                    }
-                    output.borrow_mut().append(&buf[..n]);
-                }
-            };
-            let wait = async {
-                let result = tokio::select! {
-                    result = child.wait() => result,
-                    _ = stop => {
-                        #[cfg(unix)]
-                        let _ = rustix::process::kill_process_group(
-                            group.0,
-                            rustix::process::Signal::KILL,
-                        );
-                        let _ = child.start_kill();
-                        child.wait().await
-                    }
-                };
-                // Descendants can hold the pipe open after the parent exits.
-                #[cfg(unix)]
-                drop(group);
-                result
-            };
-            let (result, ()) = tokio::join!(wait, drain);
-            if let Ok(exit) = result {
-                let status = Status::new().exit_code(exit.code().map(|code| code as u32));
-                #[cfg(unix)]
-                let status = {
-                    use std::os::unix::process::ExitStatusExt;
-                    status.signal(exit.signal().map(|s| s.to_string()))
-                };
-                let _ = done.send(Some(status));
-            }
+        let id = Uuid::new_v4();
+        let capture = Arc::new(Capture {
+            id,
+            tail: Mutex::default(),
+            limit,
+            stopped: AtomicBool::new(false),
+            done,
         });
-        Ok(Self {
-            tail,
-            kill: Some(kill),
+        // Arm Drop before awaiting the blocking spawn, including cancellation.
+        let terminal = Self {
+            id,
+            pool: pool.clone(),
+            capture: capture.clone(),
             status,
-        })
+        };
+        pool.capturing(capture)
+            .open_with(
+                Some(cwd),
+                Some(args.command),
+                args.args,
+                (24, 100),
+                request,
+                PtyOpenOptions {
+                    kind: PtySessionKind::AgentExec,
+                    owner_agent_session_id: Some(owner),
+                    extra_env: args.env.into_iter().map(|e| (e.name, e.value)).collect(),
+                    shell_integration: Some(false),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        Ok(terminal)
     }
     pub fn output(&self) -> acp::TerminalOutputResponse {
-        let mut tail = self.tail.borrow_mut();
-        let text = String::from_utf8_lossy(tail.bytes.make_contiguous()).into_owned();
-        let start = text.ceil_char_boundary(text.len().saturating_sub(tail.limit));
-        acp::TerminalOutputResponse::new(&text[start..], tail.truncated || start > 0)
-            .exit_status(self.status.borrow().clone())
+        let status = self.status.borrow().clone();
+        let (text, truncated) = self.capture.tail.lock().unwrap().read(self.capture.limit);
+        acp::TerminalOutputResponse::new(text, truncated).exit_status(status)
     }
     pub fn kill(&mut self) {
-        if let Some(kill) = self.kill.take() {
-            let _ = kill.send(());
+        if !self.capture.stopped.swap(true, Ordering::AcqRel) && self.status.borrow().is_none() {
+            let _ = self.pool.close(self.id);
         }
     }
 }
 impl Drop for Terminal {
     fn drop(&mut self) {
         self.kill();
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::{NodeHandle, Packet};
+    use negiko_protocol::{ControlFrame, ControlOp as Op};
+
+    #[tokio::test]
+    async fn acp_takeover_tail_and_release() {
+        let node = NodeHandle::new(Default::default()).unwrap();
+        let pool = node.0.ptys.scoped(Origin::Local);
+        let owner = Uuid::new_v4();
+        let dir = tempfile::tempdir().unwrap();
+        let open = |script: &str| {
+            Terminal::start(
+                pool.clone(),
+                owner,
+                "acp".into(),
+                dir.path().into(),
+                acp::CreateTerminalRequest::new("sid", "/bin/sh")
+                    .args(vec!["-c".into(), script.to_owned()])
+                    .output_byte_limit(8),
+            )
+        };
+        let mut term = open(r#"read word; printf '\033[31m123456%s\033[0m' "$word"; exit 7"#)
+            .await
+            .unwrap();
+        let Packet::Control(frame) = node
+            .request(
+                Origin::Local,
+                ControlFrame {
+                    id: "list".into(),
+                    target_node_id: None,
+                    payload: Op::PtyList,
+                },
+            )
+            .await
+        else {
+            panic!()
+        };
+        let Op::PtyEntries { sessions } = frame.payload else {
+            panic!()
+        };
+        assert_eq!(sessions[0].session_id, term.id);
+        assert_eq!(sessions[0].kind, PtySessionKind::AgentExec);
+        assert_eq!(sessions[0].owner_agent_session_id, Some(owner));
+        let mut tap = pool.subscribe_output(term.id).unwrap();
+        pool.write(term.id, b"abc\r").await.unwrap();
+        let wait = |mut status: watch::Receiver<Option<Status>>| async move {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                status.wait_for(Option::is_some),
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .clone()
+            .unwrap()
+        };
+        assert_eq!(wait(term.status.clone()).await.exit_code, Some(7));
+        assert!(tap.recv().await.is_ok());
+        assert!(term.output().truncated);
+        assert_eq!(term.output().output, "23456abc");
+        term.kill();
+        assert_eq!(term.output().exit_status.unwrap().exit_code, Some(7));
+        let fast = open("printf 'ok'").await.unwrap();
+        wait(fast.status.clone()).await;
+        assert_eq!(fast.output().output, "ok");
+        let mut long = open("sleep 30").await.unwrap();
+        long.kill();
+        assert_eq!(wait(long.status.clone()).await.signal.as_deref(), Some("9"));
+        let released = open("sleep 30").await.unwrap();
+        let status = released.status.clone();
+        drop(released);
+        assert!(wait(status).await.signal.is_some());
+        assert!(pool.list().is_empty());
     }
 }

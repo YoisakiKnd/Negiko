@@ -377,7 +377,7 @@ impl acp::Client for Callbacks {
         args: acp::CreateTerminalRequest,
     ) -> acp::Result<acp::CreateTerminalResponse> {
         let terminal = Terminal::create(self, args).await.map_err(rpc_error)?;
-        let id = acp::TerminalId::new(Uuid::new_v4().to_string());
+        let id = acp::TerminalId::new(terminal.id.to_string());
         self.terminals.borrow_mut().insert(id.clone(), terminal);
         Ok(acp::CreateTerminalResponse::new(id))
     }

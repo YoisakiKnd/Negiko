@@ -89,3 +89,87 @@ async fn detach_keeps_session_live_and_private() {
         Op::Ack
     );
 }
+
+#[tokio::test]
+async fn block_events_query_after_exit_and_utf8_tail() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = NodeHandle::new(NodeConfig {
+        allowed_roots: vec![dir.path().into()],
+        security_mode: SecurityMode::FullTrust,
+        ..Default::default()
+    })
+    .unwrap();
+    let mut rx = node.subscribe();
+    let script = r"printf '\033]133;A\007$ \033]133;B\007echo hi\r\n\033]133;C\007\033[31mhi界\033[0m\n\033]133;D;7\007outside\033]133;E;real;cmd\007\033]133;C\007two\033]133;D;0\007'";
+    let Op::PtyOpened { session_id } = call(
+        &node,
+        Origin::Local,
+        Op::PtyOpen {
+            cwd: dir.path().display().to_string(),
+            program: Some("/bin/sh".into()),
+            args: vec!["-c".into(), script.into()],
+            rows: 24,
+            cols: 80,
+            ssh_host_id: None,
+            shell_integration: Some(false),
+        },
+    )
+    .await
+    else {
+        panic!()
+    };
+    let mut completed = Vec::new();
+    loop {
+        let packet = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        if let Packet::Control(frame) = packet {
+            match frame.payload {
+                Op::PtyBlocks { blocks, .. } => {
+                    completed.extend(blocks.into_iter().filter(|b| b.finished_at_ms.is_some()))
+                }
+                Op::PtyClosed { .. } => break,
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(completed.len(), 2);
+    for (i, (cmd, code, plain)) in [("echo hi", 7, "hi界\n"), ("real;cmd", 0, "two")]
+        .into_iter()
+        .enumerate()
+    {
+        let b = &completed[i];
+        assert_eq!(b.seq, i as u64);
+        assert_eq!(b.command, cmd);
+        assert_eq!(b.exit_code, Some(code));
+        assert_eq!(b.output_bytes, plain.len() as u64);
+        let query = |max_bytes| Op::PtyBlockQuery {
+            session_id,
+            block_id: b.block_id,
+            max_bytes,
+        };
+        assert_eq!(
+            call(&node, Origin::Local, query(None)).await,
+            Op::PtyBlockOutput {
+                block: b.clone(),
+                output: plain.into(),
+                truncated: false
+            }
+        );
+        assert!(matches!(
+            call(&node, Origin::Hub, query(None)).await,
+            Op::Error { .. }
+        ));
+        if i == 0 {
+            assert_eq!(
+                call(&node, Origin::Local, query(Some(3))).await,
+                Op::PtyBlockOutput {
+                    block: b.clone(),
+                    output: "\n".into(),
+                    truncated: true
+                }
+            );
+        }
+    }
+}

@@ -35,6 +35,7 @@ mod sandbox;
 mod search_engines;
 mod secrets_vault;
 mod settings_store;
+mod shell_inject;
 mod skills_manager;
 mod ssh_upgrade;
 mod studio;
@@ -311,6 +312,7 @@ impl NodeHandle {
             hub: Some(broadcast::channel(EVENT_CAPACITY).0),
         };
         let intel = settings_store::Intelligence::new(&config)?;
+        let ptys = PtyManager::new(bus.clone(), intel.shell.clone());
         let node = Self(Arc::new(Core {
             cloud_workspace,
             mobile: Mutex::new(mobile_pairing::Mobile::load(&config)?),
@@ -359,8 +361,8 @@ impl NodeHandle {
             remote_monitors: Arc::default(),
             config,
             confirm,
-            ptys: PtyManager::new(bus.clone()),
-            acp: CliHost::default(),
+            acp: CliHost::new(ptys.clone()),
+            ptys,
             bus,
             client: LlmClient::new()?,
             web,
@@ -654,6 +656,7 @@ impl NodeHandle {
                         | Op::PtyList
                         | Op::PtySetMeta { .. }
                         | Op::PtyPaste { .. }
+                        | Op::PtyBlockQuery { .. }
                         | Op::MobilePendingApprovals
                 ),
                 "operation unavailable in cloud workspace"
@@ -895,6 +898,11 @@ impl NodeHandle {
                     Op::PtyOpened { session_id }
                 }
             }
+            Op::PtyBlockQuery {
+                session_id,
+                block_id,
+                max_bytes,
+            } => core.ptys.query(session_id, origin, block_id, max_bytes)?,
             Op::PtyList => Op::PtyEntries {
                 sessions: core.ptys.list_for(origin),
             },

@@ -40,6 +40,7 @@ fn defaults() -> Value {
         "toksave": {"enabled": true, "lazy_tools": true},
         "web_search": {"engine": "duckduckgo", "endpoint": null, "secret_name": null},
         "network": {"proxy": null, "timeout_seconds": 30},
+        "terminal": {"shell_integration": true},
         "recipe_env": {}
     })
 }
@@ -86,6 +87,7 @@ struct Settings {
 
 pub(crate) struct Intelligence {
     pub dir: PathBuf,
+    pub shell: crate::shell_inject::Integration,
     settings: Mutex<Settings>,
     pub skills_lock: Mutex<()>,
     pub db: Mutex<Option<rusqlite::Connection>>,
@@ -111,6 +113,12 @@ impl Intelligence {
             .then(KeepAwake::start)
             .transpose()?;
         Ok(Self {
+            shell: crate::shell_inject::Integration::new(
+                dir.join("shell"),
+                tree["terminal"]["shell_integration"]
+                    .as_bool()
+                    .unwrap_or(true),
+            ),
             settings: Mutex::new(Settings { tree, awake }),
             skills_lock: Mutex::default(),
             db: Mutex::default(),
@@ -135,6 +143,9 @@ impl Intelligence {
             let enabled = tree["general"]["keep_awake"]
                 .as_bool()
                 .context("keep_awake must be boolean")?;
+            let integration = tree["terminal"]["shell_integration"]
+                .as_bool()
+                .context("shell_integration must be boolean")?;
             let search = &tree["web_search"];
             ensure!(
                 matches!(
@@ -154,6 +165,7 @@ impl Intelligence {
                 .then(KeepAwake::start)
                 .transpose()?;
             save(&self.dir.join("settings.json"), &tree)?;
+            self.shell.set_enabled(integration);
             state.tree = tree;
             if !enabled || guard.is_some() {
                 state.awake = guard;
