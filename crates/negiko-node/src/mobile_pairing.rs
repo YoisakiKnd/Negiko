@@ -352,7 +352,15 @@ impl Mobile {
         // Reserve atomically before dispatch. The underlying single-use prompt
         // cannot survive a restart; retain through the entire clock skew window.
         self.redeemed.retain(|_, until| *until >= time);
-        let pair = (device_id.clone(), request_id.clone());
+        // Native TUIs reuse the session UUID across distinct dialogs. Keep
+        // replay protection for each signed timestamp, not a two-minute ban
+        // on answering the next prompt. The runtime also checks its revision.
+        let replay_id = if kind == "native_agent" {
+            format!("native:{request_id}:{timestamp_ms}")
+        } else {
+            request_id.clone()
+        };
+        let pair = (device_id.clone(), replay_id);
         ensure!(
             !self.redeemed.contains_key(&pair),
             "decision already redeemed"
@@ -440,6 +448,31 @@ impl Clone for Approvals {
 impl Approvals {
     pub fn observe(&self, op: &Op, shared: bool) {
         let item = match op {
+            Op::AgentStateEvent { info } => {
+                if info.state != negiko_protocol::AgentRunState::WaitingApproval {
+                    return self.clear_session(info.agent_session_id);
+                }
+                Summary {
+                    kind: "native_agent".into(),
+                    session_id: info.agent_session_id.to_string(),
+                    request_id: info.agent_session_id.to_string(),
+                    title: format!("{} requests permission", info.agent),
+                    detail: info.prompt_excerpt.clone().unwrap_or_default(),
+                    options: vec![
+                        PermissionOption {
+                            id: "allow_once".into(),
+                            label: "Allow once".into(),
+                            kind: negiko_protocol::PermissionKind::AllowOnce,
+                        },
+                        PermissionOption {
+                            id: "deny".into(),
+                            label: "Deny".into(),
+                            kind: negiko_protocol::PermissionKind::Deny,
+                        },
+                    ],
+                    created_at_ms: info.updated_at_ms as i64,
+                }
+            }
             Op::AcpEvent {
                 event: e @ Event::PermissionRequired { .. },
                 ..
@@ -533,6 +566,7 @@ impl NodeHandle {
             session_id,
             request_id,
             choice,
+            timestamp_ms,
             ..
         } = op
         else {
@@ -543,6 +577,16 @@ impl NodeHandle {
         let allow = matches!(choice.as_str(), "once" | "allow");
         let approvals = &self.0.bus.approvals;
         match kind.as_str() {
+            "native_agent" => {
+                ensure!(
+                    request == session_id && approvals.owner(&request_id).is_some(),
+                    "expired or mismatched agent prompt"
+                );
+                let allow = allow || choice == "allow_once";
+                ensure!(allow || choice == "deny", "invalid native decision");
+                self.native_decide(session_id, allow, Some(timestamp_ms))
+                    .await?;
+            }
             "acp" => {
                 self.0
                     .acp

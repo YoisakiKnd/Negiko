@@ -28,6 +28,8 @@ impl NodeHandle {
                     label: a.label.clone(),
                     command: a.command.clone(),
                     args: a.args.clone(),
+                    tui_command: a.tui_command.clone(),
+                    tui_args: a.tui_args.clone(),
                     env: a.env.clone(),
                 })
                 .collect(),
@@ -60,6 +62,11 @@ impl NodeHandle {
         let description = match &op {
             Op::LocalAgentUpsert { agent: a } => {
                 validate(&a.id, &a.label, &a.command, &a.args)?;
+                if let Some(command) = &a.tui_command {
+                    validate(&a.id, &a.label, command, &a.tui_args)?;
+                } else {
+                    ensure!(a.tui_args.is_empty(), "TUI arguments require a command");
+                }
                 ensure!(
                     a.env.iter().all(|(k, v)| !k.is_empty()
                         && !k.contains(['=', '\0'])
@@ -67,10 +74,12 @@ impl NodeHandle {
                     "invalid environment"
                 );
                 format!(
-                    "set agent {:?}: {:?} {:?} (environment keys: {:?})",
+                    "set agent {:?}: {:?} {:?} (TUI: {:?} {:?}, environment keys: {:?})",
                     a.id,
                     a.command,
                     a.args,
+                    a.tui_command,
+                    a.tui_args,
                     a.env.keys()
                 )
             }
@@ -148,6 +157,8 @@ impl NodeHandle {
                         label: a.label,
                         command: a.command,
                         args: a.args,
+                        tui_command: a.tui_command,
+                        tui_args: a.tui_args,
                         env: a.env,
                     },
                 );

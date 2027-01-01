@@ -1,9 +1,4 @@
-// Phase B1: compile the standalone modules without registering them in the node.
-#[path = "../src/native_agent/mod.rs"]
-pub mod native_agent;
-pub use negiko_node::config;
-
-use native_agent::{
+use negiko_node::native_agent::{
     RunState::*,
     Source, Tracker, catalog,
     notify::{HookState, Listener, Notice, inject_hooks},

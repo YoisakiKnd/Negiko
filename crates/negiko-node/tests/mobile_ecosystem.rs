@@ -620,6 +620,7 @@ async fn binary_terminal_and_snapshot_use_remote_scope() -> Result<()> {
     );
     let (mut ws, _) = connect_async(url).await?;
     let open = Op::PtyOpen {
+        shell_integration: None,
         cwd: dir.path().display().to_string(),
         program: Some("/bin/cat".into()),
         args: vec![],
@@ -681,5 +682,177 @@ async fn binary_terminal_and_snapshot_use_remote_scope() -> Result<()> {
     for session_id in [session_id, private] {
         call(&node, Local, Op::PtyClose { session_id }).await;
     }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn native_agent_local_and_signed_mobile_decisions() -> Result<()> {
+    use AgentRunState::*;
+    use negiko_protocol::{
+        AgentDriverMode, AgentRunState, AgentStateSource, BinaryFrame, FrameKind, PtySessionKind,
+    };
+    let dir = tempfile::tempdir()?;
+    let mut config = NodeConfig {
+        security_mode: SecurityMode::FullTrust,
+        allowed_roots: vec![dir.path().into()],
+        paths: Some(ConfigPaths::resolve(Some(dir.path().into()))?),
+        ..Default::default()
+    };
+    let codex = config.acp_agents.get_mut("codex").unwrap();
+    codex.tui_command = Some("/bin/sh".into());
+    // Exercise actual PTY bytes. The prompt and every subsequent key must be
+    // exact: an extra Enter, duplicate paste or unapproved key fails the stub.
+    codex.tui_args=vec!["-c".into(),r#"
+set -eu
+[ -n "$NEGIKO_PTY_SESSION" ] && [ -n "$NEGIKO_NOTIFY_TOKEN" ] || exit 10
+case "$NEGIKO_NOTIFY_URL" in http://127.0.0.1:*/notify) ;; *) exit 11;; esac
+stty raw -echo
+read_bytes() { dd bs=1 count="$1" 2>/dev/null; }
+idle() { printf '\033[2J\033[H› Ask Codex to do anything'; }
+idle
+[ "$(read_bytes 18)" = "$(printf '\033[200~hello\033[201~\r')" ] || exit 12
+for expected in y y "$(printf '\033')"; do
+    printf '\033[2J\033[H• Working (0s • esc to interrupt)'
+    [ "$(read_bytes 1)" = w ] || exit 13
+    printf '\033[2J\033[HWould you like to run the following command?\r\n$ echo hello\r\n› 1. Yes, proceed (y)\r\n2. No, and tell Codex what to do differently (esc)\r\nPress enter to confirm or esc to cancel'
+    [ "$(read_bytes 1)" = "$expected" ] || exit 14
+    idle
+    [ "$(read_bytes 1)" = n ] || exit 15
+done
+"#.into()];
+    let node = NodeHandle::new(config)?;
+    let phone = pair(&node).await;
+    call(&node, Local, grant(&phone)).await;
+    let mut events = node.subscribe();
+    let spawn: Op = serde_json::from_value(
+        json!({"op":"agent.native_spawn","agent":"codex","cwd":dir.path(),"rows":24,"cols":96,"initial_prompt":"hello"}),
+    )?;
+    let reply = call(&node, Local, spawn).await;
+    let Op::AgentNativeSpawned {
+        agent_session_id,
+        pty_session_id,
+        ..
+    } = reply
+    else {
+        panic!("{reply:?}")
+    };
+    let Op::PtyEntries { sessions } = call(&node, Local, Op::PtyList).await else {
+        panic!()
+    };
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].kind, PtySessionKind::AgentNative);
+    assert_eq!(sessions[0].session_id, pty_session_id);
+    assert_eq!(sessions[0].owner_agent_session_id, Some(agent_session_id));
+    assert_eq!(
+        call(&node, Hub, Op::AgentStateList).await,
+        Op::AgentStates { agents: vec![] }
+    );
+    let key = |payload: &[u8]| {
+        BinaryFrame {
+            kind: FrameKind::PtyStdin,
+            session_id: pty_session_id,
+            payload,
+        }
+        .encode()
+    };
+    let allow = Op::AgentNativeDecide {
+        agent_session_id,
+        allow: true,
+    };
+    let mut replay = None;
+    timeout(Duration::from_secs(10), async {
+        let mut round = 0;
+        let mut approved = false;
+        let mut initial_idle = false;
+        loop {
+            let Packet::Control(f) = events.recv().await.unwrap() else {
+                continue;
+            };
+            let Op::AgentStateEvent { info } = f.payload else {
+                continue;
+            };
+            assert_eq!(info.agent_session_id, agent_session_id);
+            assert_eq!(info.pty_session_id, Some(pty_session_id));
+            assert_eq!(info.driver, AgentDriverMode::NativePty);
+            assert_eq!(info.source, AgentStateSource::Screen);
+            match info.state {
+                Starting => (),
+                Idle if !initial_idle => initial_idle = true,
+                Working if !approved => {
+                    assert!(initial_idle);
+                    assert!(matches!(
+                        call(&node, Local, allow.clone()).await,
+                        Op::Error { .. }
+                    ));
+                    node.input(Local, &key(b"w")).await.unwrap();
+                }
+                WaitingApproval => {
+                    assert!(!approved);
+                    assert_eq!(
+                        call(&node, Local, Op::AgentStateList).await,
+                        Op::AgentStates {
+                            agents: vec![info.clone()]
+                        }
+                    );
+                    let items = pending(&node).await;
+                    assert_eq!(items.len(), 1);
+                    let p = &items[0];
+                    assert_eq!(p.kind, "native_agent");
+                    assert_eq!(p.request_id, agent_session_id.to_string());
+                    assert_eq!(p.session_id, p.request_id);
+                    assert!(p.detail.contains("echo hello"));
+                    rejected(&node, allow.clone()).await;
+                    if round == 0 {
+                        assert_eq!(call(&node, Local, allow.clone()).await, Op::Ack);
+                    } else {
+                        if let Some(old) = replay.take() {
+                            rejected(&node, old).await;
+                        }
+                        let valid = signed(
+                            &phone,
+                            p,
+                            if round == 1 { "allow_once" } else { "deny" },
+                            now().max(p.created_at_ms),
+                        );
+                        let mut tampered = valid.clone();
+                        if let Op::MobileDecide { choice, .. } = &mut tampered {
+                            *choice = "allow".into();
+                        }
+                        rejected(&node, tampered).await;
+                        assert_eq!(call(&node, Hub, valid.clone()).await, Op::Ack);
+                        replay = Some(valid);
+                    }
+                    approved = true;
+                    assert!(pending(&node).await.is_empty());
+                    assert!(matches!(
+                        call(&node, Local, allow.clone()).await,
+                        Op::Error { .. }
+                    ));
+                }
+                Working => (),
+                Idle => {
+                    assert!(approved);
+                    approved = false;
+                    round += 1;
+                    node.input(Local, &key(b"n")).await.unwrap();
+                }
+                Done => {
+                    assert_eq!(round, 3);
+                    break;
+                }
+                other => panic!("unexpected native state {other:?} at round {round}"),
+            }
+        }
+        loop {
+            if call(&node, Local, Op::AgentStateList).await == (Op::AgentStates { agents: vec![] })
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    assert!(pending(&node).await.is_empty());
     Ok(())
 }

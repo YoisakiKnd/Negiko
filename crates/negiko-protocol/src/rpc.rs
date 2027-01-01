@@ -1,10 +1,11 @@
 //! JSON text frames. Responses echo the request ID; session events are routed
 //! by session UUID. Security policy announcements originate at the node only.
 use crate::{
-    AgentDriver, CanonicalMessage, CommandBlock, ContentBlock, GitCommitEntry, GitStashAction,
-    GitStashEntry, GitSyncAction, McpServerDefinition, McpToolSpec, MissionBoard, MonitorData,
-    PickedElementContext, PromptDelivery, PtySessionInfo, SshDaemonStatus, SshHostProfile,
-    StudioSessionRecord, SubagentReport, UnifiedEvent, WebSearchResult, WorktreeInfo,
+    AgentDriver, AgentStateInfo, CanonicalMessage, CommandBlock, ContentBlock, GitCommitEntry,
+    GitStashAction, GitStashEntry, GitSyncAction, McpServerDefinition, McpToolSpec, MissionBoard,
+    MonitorData, NativeAgentInfo, PickedElementContext, PromptDelivery, PtySessionInfo,
+    SshDaemonStatus, SshHostProfile, StudioSessionRecord, SubagentReport, UnifiedEvent,
+    WebSearchResult, WorktreeInfo,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -34,6 +35,10 @@ pub struct AgentDefinition {
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tui_command: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tui_args: Vec<String>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
 }
@@ -1287,6 +1292,39 @@ pub enum ControlOp {
         mime_type: String,
         duration_ms: u64,
     },
+    #[serde(rename = "agent.native_catalog")]
+    AgentNativeCatalog,
+    #[serde(rename = "agent.native_catalog_state")]
+    AgentNativeCatalogState { agents: Vec<NativeAgentInfo> },
+    #[serde(rename = "agent.native_spawn")]
+    AgentNativeSpawn {
+        agent: String,
+        cwd: String,
+        #[serde(default)]
+        ssh_host_id: Option<String>,
+        rows: u16,
+        cols: u16,
+        #[serde(default)]
+        initial_prompt: Option<String>,
+        #[serde(default)]
+        isolate_worktree: bool,
+        #[serde(default)]
+        worktree_name: Option<String>,
+    },
+    #[serde(rename = "agent.native_spawned")]
+    AgentNativeSpawned {
+        agent_session_id: Uuid,
+        pty_session_id: Uuid,
+        cwd: String,
+    },
+    #[serde(rename = "agent.state")]
+    AgentStateEvent { info: AgentStateInfo },
+    #[serde(rename = "agent.state_list")]
+    AgentStateList,
+    #[serde(rename = "agent.states")]
+    AgentStates { agents: Vec<AgentStateInfo> },
+    #[serde(rename = "agent.native_decide")]
+    AgentNativeDecide { agent_session_id: Uuid, allow: bool },
     #[serde(rename = "ack")]
     Ack,
     #[serde(rename = "error")]

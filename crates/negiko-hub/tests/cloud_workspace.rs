@@ -198,7 +198,19 @@ async fn cloud_and_paired_desktop_coexist_without_tenant_bleed() -> Result<()> {
         },
         Op::SshHostList,
         Op::ComputerListApps,
+        Op::AgentNativeCatalog,
+        Op::AgentNativeSpawn {
+            agent: "codex".into(),
+            cwd: root.clone(),
+            rows: 24,
+            cols: 80,
+            ssh_host_id: None,
+            initial_prompt: None,
+            isolate_worktree: false,
+            worktree_name: None,
+        },
         Op::PtyOpen {
+            shell_integration: None,
             cwd: other.clone(),
             program: None,
             args: vec![],
@@ -381,6 +393,7 @@ async fn confined_exec_clone_and_interactive_pty() -> Result<()> {
     let open = call(
         &mut a,
         Op::PtyOpen {
+            shell_integration: None,
             cwd: root.clone(),
             program: Some("/bin/sh".into()),
             args: vec![],
@@ -426,8 +439,13 @@ async fn confined_exec_clone_and_interactive_pty() -> Result<()> {
             }
             Message::Text(text) => {
                 let frame: ControlFrame = serde_json::from_str(&text)?;
-                assert!(matches!(frame.payload, Op::PtyClosed { .. }), "{frame:?}");
-                break;
+                match frame.payload {
+                    Op::PtySessionUpdated { session } => assert_eq!(session.session_id, session_id),
+                    Op::PtyClosed {
+                        session_id: closed, ..
+                    } if closed == session_id => break,
+                    _ => panic!("{frame:?}"),
+                }
             }
             _ => (),
         }

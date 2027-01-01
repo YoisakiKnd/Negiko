@@ -1,30 +1,17 @@
-//! Standalone native PTY observation. No component here owns a PTY writer.
+//! Native PTY observation and session lifecycle. Only the runtime writes keys.
 pub mod catalog;
 pub mod notify;
 pub mod observer;
 pub mod recognizers;
+mod runtime;
+pub(crate) use runtime::Registry;
 
 use notify::{HookState, Notice};
 use observer::{Observer, Signal};
 use recognizers::Rules;
 use std::time::{Duration, Instant};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RunState {
-    Starting,
-    Working,
-    WaitingApproval,
-    Idle,
-    Done,
-    Error,
-    Unknown,
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Source {
-    Hook,
-    Osc,
-    Screen,
-}
+pub use negiko_protocol::{AgentRunState as RunState, AgentStateSource as Source};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Transition {
@@ -87,6 +74,7 @@ pub struct Tracker {
     last_match: Instant,
     sampled: Option<Instant>,
     screen_match: Option<Transition>,
+    answered: bool,
 }
 
 impl Tracker {
@@ -97,11 +85,22 @@ impl Tracker {
             last_match: Instant::now(),
             sampled: None,
             screen_match: None,
+            answered: false,
         }
     }
 
     pub fn current(&self) -> &Transition {
         &self.current
+    }
+
+    // Inactivity alone can mean SSH authentication or an unrecognized trust
+    // dialog. Never press Enter there, or over a still-visible choice menu.
+    fn ready_for_prompt(&self) -> bool {
+        self.current.state == RunState::Idle
+            && match &self.screen_match {
+                Some(screen) => screen.state == RunState::Idle,
+                None => self.current.source != Source::Screen,
+            }
     }
 
     /// Sample after output or hook activity and on a timer. Don't replay an
@@ -128,6 +127,9 @@ impl Tracker {
             // Elapsed seconds or spinner animation in an old frame must not
             // undo a hook that arrived before its corresponding redraw.
             new_match = next != self.screen_match;
+            if new_match {
+                self.answered = false;
+            }
             self.screen_match = next;
         }
         let mut evidence = hook.map(Transition::hook).or(osc);
@@ -135,6 +137,10 @@ impl Tracker {
             evidence = self.screen_match.clone();
         }
         if let Some(mut next) = evidence {
+            if self.answered && next.state == RunState::WaitingApproval {
+                // A delayed notification is not a new dialog.
+                return None;
+            }
             self.last_match = now;
             // Enrich a hook without downgrading its source when the dialog
             // arrives in the next PTY read.
@@ -173,6 +179,15 @@ impl Tracker {
             return None;
         }
         self.transition(Transition::new(state, Source::Screen, None))
+    }
+
+    fn decided(&mut self) -> Transition {
+        // Retain the old screen match until the TUI actually redraws. A
+        // second RPC against the same visible dialog must not write twice.
+        self.last_match = Instant::now();
+        self.answered = true;
+        self.current = Transition::new(RunState::Working, Source::Screen, None);
+        self.current.clone()
     }
 
     pub fn exited(&mut self, success: bool) -> Option<Transition> {

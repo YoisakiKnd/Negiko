@@ -323,6 +323,9 @@ impl Relay {
             | AcpClose { session_id }
             | AcpCancel { session_id } => Some((session_id, Kind::Acp)),
             PtyResize { session_id, .. }
+            | PtySetMeta { session_id, .. }
+            | PtyBlockQuery { session_id, .. }
+            | PtyPaste { session_id, .. }
             | PtyClose { session_id }
             | PtySnapshotRequest { session_id }
             | PtyForegroundQuery { session_id } => Some((session_id, Kind::Pty)),
@@ -356,6 +359,10 @@ impl Relay {
             | AcpSpawn { .. }
             | SubagentSpawn { .. }
             | PtyOpen { .. }
+            | PtyList
+            | AgentNativeCatalog
+            | AgentNativeSpawn { .. }
+            | AgentStateList
             | SshHostList
             | SshHostUpsert { .. }
             | SshHostRemove { .. }
@@ -577,6 +584,7 @@ impl Relay {
                 child_session_id, ..
             } => opened.push((*child_session_id, Kind::Acp)),
             PtyOpened { session_id } => opened.push((*session_id, Kind::Pty)),
+            AgentNativeSpawned { pty_session_id, .. } => opened.push((*pty_session_id, Kind::Pty)),
             LocalRecipeStarted {
                 run_id,
                 pty_session_id,
@@ -605,6 +613,13 @@ impl Relay {
             | RoomsEntries { .. }
             | AiAssistResult { .. }
             | PtyForegroundState { .. }
+            | PtyEntries { .. }
+            | PtySessionUpdated { .. }
+            | PtyBlocks { .. }
+            | PtyBlockOutput { .. }
+            | AgentNativeCatalogState { .. }
+            | AgentStateEvent { .. }
+            | AgentStates { .. }
             | SshHostEntries { .. }
             | SshAuthPrompt { .. }
             | SftpScopePreview { .. }

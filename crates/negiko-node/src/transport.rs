@@ -33,6 +33,10 @@ impl PoolEvents {
         if matches!(
             op,
             Op::PtyList
+                | Op::AgentNativeCatalog
+                | Op::AgentNativeSpawn { .. }
+                | Op::AgentStateList
+                | Op::AgentNativeDecide { .. }
                 | Op::PtyBlockQuery { .. }
                 | Op::PtyPaste { .. }
                 | Op::PtySetMeta { .. }
@@ -57,7 +61,7 @@ impl PoolEvents {
                     }
                     false
                 }
-                Op::PtyBlocks { .. } => false,
+                Op::PtyBlocks { .. } | Op::AgentStateEvent { .. } => false,
                 Op::PtyClosed { session_id, .. } => !self.agents.remove(session_id),
                 _ => true,
             },
@@ -85,6 +89,7 @@ pub(super) fn background_request(origin: Origin, op: &Op) -> bool {
         || matches!(
             op,
             Op::LocalExec { .. }
+                | Op::AgentNativeCatalog
                 | Op::LocalGitClone { .. }
                 | Op::MobileDecide { .. }
                 | Op::MobilePendingApprovals

@@ -24,6 +24,7 @@ mod memory_fts;
 mod missions;
 mod mobile_lan;
 pub mod mobile_pairing;
+pub mod native_agent;
 mod orchestrator;
 mod pi_host;
 mod pi_tools;
@@ -139,6 +140,7 @@ impl Packet {
 }
 #[derive(Clone)]
 struct Bus {
+    native: native_agent::Registry,
     sessions: Arc<Mutex<std::collections::HashSet<Uuid>>>,
     mobile_streams: mobile_lan::Streams,
     approvals: mobile_pairing::Approvals,
@@ -150,6 +152,7 @@ impl Bus {
     /// Local observers may follow remote sessions, never the reverse.
     fn scoped(&self, origin: Origin) -> Self {
         Self {
+            native: self.native.clone(),
             sessions: self.sessions.clone(),
             mobile_streams: self.mobile_streams.clone(),
             approvals: self.approvals.clone(),
@@ -168,7 +171,10 @@ impl Bus {
         }
         let _ = self.local.send(packet);
     }
-    fn emit(&self, id: &str, payload: Op) {
+    fn emit(&self, id: &str, mut payload: Op) {
+        if let Op::PtySessionUpdated { session } = &mut payload {
+            self.native.observe_pty(session);
+        }
         if let Op::PtyClosed { session_id, .. } | Op::AcpClosed { session_id, .. } = &payload {
             self.sessions.lock().unwrap().remove(session_id);
         }
@@ -305,6 +311,7 @@ impl NodeHandle {
             sessions: Default::default(),
             mobile_streams: Default::default(),
             approvals: Default::default(),
+            native: Default::default(),
             savings: Arc::new(savings::Savings::new(
                 config.paths.as_ref().map(|p| p.directory.clone()),
             )),
@@ -832,6 +839,10 @@ impl NodeHandle {
                 nodes: vec![self.summary("local".into())],
             },
             Op::NodePing { timestamp_ms } => Op::NodePong { timestamp_ms },
+            Op::AgentNativeCatalog
+            | Op::AgentNativeSpawn { .. }
+            | Op::AgentStateList
+            | Op::AgentNativeDecide { .. } => self.native_request(origin, id, op).await?,
             Op::PtyOpen {
                 cwd,
                 program,
@@ -904,7 +915,15 @@ impl NodeHandle {
                 max_bytes,
             } => core.ptys.query(session_id, origin, block_id, max_bytes)?,
             Op::PtyList => Op::PtyEntries {
-                sessions: core.ptys.list_for(origin),
+                sessions: core
+                    .ptys
+                    .list_for(origin)
+                    .into_iter()
+                    .map(|mut session| {
+                        core.bus.native.decorate(&mut session);
+                        session
+                    })
+                    .collect(),
             },
             Op::PtySetMeta {
                 session_id,
@@ -927,6 +946,7 @@ impl NodeHandle {
                     core.ptys.live_cwd(session_id, origin)?;
                 }
                 core.ptys.resize(session_id, rows, cols)?;
+                core.bus.native.resize(session_id, rows, cols);
                 Op::Ack
             }
             Op::PtyClose { session_id } => {

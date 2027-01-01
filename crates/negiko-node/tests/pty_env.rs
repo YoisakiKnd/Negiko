@@ -25,6 +25,7 @@ async fn pty_sets_negiko_terminal_env_and_scrubs_outer_terminal_vars() {
                 id: "pty-env".into(),
                 target_node_id: None,
                 payload: Op::PtyOpen {
+                    shell_integration: None,
                     cwd: root.to_string_lossy().into_owned(),
                     program: Some("/bin/sh".into()),
                     args: vec!["-c".into(), script.into()],

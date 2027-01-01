@@ -28,6 +28,13 @@ impl Observer {
         })
     }
 
+    pub(super) fn restore(&mut self, bytes: &[u8]) -> Result<(), ScreenError> {
+        self.screen = negiko_term::ScreenSnapshot::decode(bytes)?.into_state();
+        self.tap = Tap::default();
+        self.refresh();
+        Ok(())
+    }
+
     pub fn feed(&mut self, bytes: &[u8]) {
         self.tap.feed(bytes);
         self.screen.process(bytes);

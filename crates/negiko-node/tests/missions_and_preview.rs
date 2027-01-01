@@ -279,6 +279,8 @@ done
     cfg.acp_agents.insert(
         "mock".into(),
         AgentConfig {
+            tui_command: None,
+            tui_args: vec![],
             driver: AgentDriver::PiRpc,
             command: cli.to_string_lossy().into_owned(),
             args: vec![],

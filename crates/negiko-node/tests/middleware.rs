@@ -137,6 +137,8 @@ async fn acp_subprocess_diff_dual_approval_and_session_grants() {
     let node = NodeHandle::new(cfg).unwrap();
     let (url, mut ws) = serve(node.clone()).await;
     let agent = AgentDefinition {
+        tui_command: None,
+        tui_args: vec![],
         driver: Default::default(),
         id: "probe".into(),
         label: "probe".into(),
@@ -427,6 +429,7 @@ async fn workspace_exec_can_be_cancelled_on_the_same_socket() {
 #[cfg(unix)]
 fn shell(dir: &TempDir) -> Op {
     Op::PtyOpen {
+        shell_integration: None,
         cwd: root(dir),
         program: Some("/bin/sh".into()),
         args: vec![],
@@ -574,6 +577,7 @@ async fn sandbox_git_and_local_only() {
             },
             Op::LocalFsTree { path: path.clone() },
             Op::PtyOpen {
+                shell_integration: None,
                 cwd: path.clone(),
                 program: None,
                 args: vec![],
@@ -829,6 +833,8 @@ async fn acp_095_terminal_modes_config_commands_plan_and_load_session() {
     let node = NodeHandle::new(config(&dir)).unwrap();
     let (_, mut ws) = serve(node).await;
     let agent = AgentDefinition {
+        tui_command: None,
+        tui_args: vec![],
         driver: AgentDriver::Acp,
         id: "acp-full".into(),
         label: "ACP Full".into(),
@@ -1108,6 +1114,8 @@ async fn pi_rpc_host_streaming_controls_diffs_ui_compact_cancel_and_resume() {
     let node = NodeHandle::new(config(&dir)).unwrap();
     let (url, mut ws) = serve(node).await;
     let agent = AgentDefinition {
+        tui_command: None,
+        tui_args: vec![],
         driver: AgentDriver::PiRpc,
         id: "pi-mock".into(),
         label: "Pi Mock".into(),
@@ -2481,6 +2489,8 @@ async fn mcp_stdio_http_persistence_and_acp_forwarding() {
 
     // Verify enabled MCP servers are forwarded to ACP NewSessionRequest!
     let agent = AgentDefinition {
+        tui_command: None,
+        tui_args: vec![],
         driver: AgentDriver::Acp,
         id: "acp-mcp".into(),
         label: "ACP MCP".into(),
@@ -2571,6 +2581,8 @@ async fn subagent_spawn_worktree_isolation_and_completion_report() {
     let node = NodeHandle::new(config(&dir)).unwrap();
     let (_, mut ws) = serve(node).await;
     let agent = AgentDefinition {
+        tui_command: None,
+        tui_args: vec![],
         driver: AgentDriver::Acp,
         id: "acp-worker".into(),
         label: "ACP Worker".into(),

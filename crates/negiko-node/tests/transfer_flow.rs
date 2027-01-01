@@ -365,6 +365,7 @@ async fn pty_flood_live_cwd_and_stalled_input() {
     let Op::PtyOpened { session_id } = call(
         &n,
         Op::PtyOpen {
+            shell_integration: None,
             cwd: root.display().to_string(),
             program: Some("/bin/sh".into()),
             args: vec![

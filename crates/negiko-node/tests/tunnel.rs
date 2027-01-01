@@ -167,6 +167,7 @@ async fn pairing_reverse_bridge_reconnect_heartbeat_and_remote_operations() {
             };
             assert_eq!(entries[0].name, "hello");
             ws.send(wire(Op::PtyOpen {
+                shell_integration: None,
                 cwd: root.clone(),
                 program: None,
                 args: vec![],

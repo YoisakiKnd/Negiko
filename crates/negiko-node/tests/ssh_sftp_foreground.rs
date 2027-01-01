@@ -262,6 +262,7 @@ async fn pty_foreground_query_distinguishes_idle_shell_from_running_job() {
     let opened = call(
         &node,
         Op::PtyOpen {
+            shell_integration: None,
             cwd: root.to_string_lossy().into_owned(),
             program: Some("/bin/sh".into()),
             args: vec!["-c".into(), "set -m; printf ready; read x; sleep 10".into()],

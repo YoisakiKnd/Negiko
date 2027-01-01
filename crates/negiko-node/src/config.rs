@@ -18,6 +18,10 @@ pub struct AgentConfig {
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tui_command: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tui_args: Vec<String>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
 }
@@ -120,6 +124,8 @@ fn presets() -> BTreeMap<String, AgentConfig> {
         AgentConfig {
             label: "Pi".into(),
             driver: AgentDriver::PiRpc,
+            tui_command: None,
+            tui_args: vec![],
             command: "pi".into(),
             args: vec!["--mode".into(), "rpc".into()],
             env: BTreeMap::new(),
@@ -160,6 +166,8 @@ fn presets() -> BTreeMap<String, AgentConfig> {
             id.into(),
             AgentConfig {
                 driver: AgentDriver::Acp,
+                tui_command: None,
+                tui_args: vec![],
                 label: label.into(),
                 command: command.into(),
                 args,

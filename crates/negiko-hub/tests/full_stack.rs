@@ -103,11 +103,22 @@ async fn run() {
         .await
         .unwrap();
     presence(&mut web, &nid, false).await;
+    let mut config = paths.load_or_init().unwrap();
+    for id in ["claude", "gemini"] {
+        config.acp_agents.get_mut(id).unwrap().tui_command = Some("/bin/true".into());
+    }
+    let codex = config.acp_agents.get_mut("codex").unwrap();
+    codex.tui_command = Some("/bin/sh".into());
+    codex.tui_args=vec!["-c".into(),r#"
+        stty raw -echo
+        printf '\033]133;C;stub\007relay-output\033]133;D;0\007\r\n• Working (0s • esc to interrupt)'
+        [ "$(dd bs=1 count=2 2>/dev/null)" = ok ] || exit 1
+    "#.into()];
     let node = NodeHandle::new(NodeConfig {
         node_name: "workstation".into(),
         security_mode: SecurityMode::FullTrust,
         allowed_roots: vec![workspace],
-        ..paths.load_or_init().unwrap()
+        ..config
     })
     .unwrap();
     let bridge = node.clone();
@@ -124,6 +135,7 @@ async fn run() {
         &nid,
         "open",
         Op::PtyOpen {
+            shell_integration: None,
             cwd: cwd.clone(),
             program: Some("/bin/sh".into()),
             args: vec![],
@@ -176,13 +188,20 @@ async fn run() {
             break;
         }
     }
-    send(&mut web, &nid, "tree", Op::LocalFsTree { path: cwd }).await;
+    send(
+        &mut web,
+        &nid,
+        "tree",
+        Op::LocalFsTree { path: cwd.clone() },
+    )
+    .await;
     let tree = control(&mut web).await;
     assert_eq!(tree.id, "tree");
     assert_eq!(tree.target_node_id.as_ref(), Some(&nid));
     assert!(
         matches!(tree.payload,Op::LocalFsEntries{entries} if entries.len()==1 && entries[0].name=="sample.txt")
     );
+    native_pool_relay(&mut web, &nid, &cwd).await;
     let ack = node
         .request(
             Origin::Local,
@@ -206,9 +225,151 @@ async fn run() {
     hub.shutdown().await.unwrap();
 }
 
+async fn native_pool_relay(web: &mut Socket, nid: &str, cwd: &str) {
+    use negiko_protocol::{AgentRunState, BlockSource, PtySessionKind};
+    send(
+        web,
+        nid,
+        "spawn",
+        Op::AgentNativeSpawn {
+            agent: "codex".into(),
+            cwd: cwd.into(),
+            ssh_host_id: None,
+            rows: 24,
+            cols: 80,
+            initial_prompt: None,
+            isolate_worktree: false,
+            worktree_name: None,
+        },
+    )
+    .await;
+    let spawned = control(web).await;
+    let Op::AgentNativeSpawned {
+        agent_session_id,
+        pty_session_id: session_id,
+        ..
+    } = spawned.payload
+    else {
+        panic!("{spawned:?}")
+    };
+    let mut working = false;
+    let mut block = None;
+    let mut updated = false;
+    while !(working && updated && block.is_some()) {
+        let frame = control(web).await;
+        assert_eq!(frame.target_node_id.as_deref(), Some(nid));
+        match frame.payload {
+            Op::PtySessionUpdated { session } if session.session_id == session_id => {
+                assert_eq!(session.kind, PtySessionKind::AgentNative);
+                assert_eq!(session.owner_agent_session_id, Some(agent_session_id));
+                updated = true;
+            }
+            Op::AgentStateEvent { info } if info.state == AgentRunState::Working => {
+                assert_eq!(info.agent_session_id, agent_session_id);
+                working = true;
+            }
+            Op::PtyBlocks {
+                session_id: s,
+                blocks,
+            } if s == session_id => {
+                for b in blocks {
+                    assert_eq!(b.source, BlockSource::AgentPty);
+                    if b.finished_at_ms.is_some() {
+                        block = Some(b.block_id);
+                    }
+                }
+            }
+            Op::Error { message, .. } => panic!("{message}"),
+            _ => (),
+        }
+    }
+    send(web, nid, "list", Op::PtyList).await;
+    assert!(
+        matches!(control(web).await.payload,Op::PtyEntries{sessions} if sessions.iter().any(|s|s.session_id==session_id))
+    );
+    send(web, nid, "states", Op::AgentStateList).await;
+    assert!(
+        matches!(control(web).await.payload,Op::AgentStates{agents} if agents.iter().any(|s|s.agent_session_id==agent_session_id))
+    );
+    send(
+        web,
+        nid,
+        "block",
+        Op::PtyBlockQuery {
+            session_id,
+            block_id: block.unwrap(),
+            max_bytes: None,
+        },
+    )
+    .await;
+    assert!(
+        matches!(control(web).await.payload,Op::PtyBlockOutput{output,..} if output=="relay-output")
+    );
+    send(
+        web,
+        nid,
+        "no-remote-decision",
+        Op::AgentNativeDecide {
+            agent_session_id,
+            allow: true,
+        },
+    )
+    .await;
+    assert!(matches!(control(web).await.payload, Op::Error { .. }));
+    send(
+        web,
+        nid,
+        "meta",
+        Op::PtySetMeta {
+            session_id,
+            title: Some("Renamed".into()),
+            pinned: Some(true),
+        },
+    )
+    .await;
+    assert_eq!(control(web).await.payload, Op::Ack);
+    assert!(matches!(control(web).await.payload,Op::PtySessionUpdated{session} if session.pinned));
+    send(
+        web,
+        nid,
+        "paste",
+        Op::PtyPaste {
+            session_id,
+            text: "ok".into(),
+        },
+    )
+    .await;
+    assert_eq!(control(web).await.payload, Op::Ack);
+    let (mut closed, mut done) = (false, false);
+    while !closed || !done {
+        match control(web).await.payload {
+            Op::PtyClosed {
+                session_id: s,
+                exit_code,
+            } if s == session_id => {
+                assert_eq!(exit_code, Some(0));
+                closed = true;
+            }
+            Op::AgentStateEvent { info } if info.agent_session_id == agent_session_id => {
+                assert_eq!(info.state, AgentRunState::Done);
+                done = true;
+            }
+            _ => (),
+        }
+    }
+    send(web, nid, "native-catalog", Op::AgentNativeCatalog).await;
+    let reply = control(web).await;
+    assert_eq!(reply.id, "native-catalog");
+    assert!(
+        matches!(reply.payload, Op::AgentNativeCatalogState { agents } if agents.iter().any(|a| a.id == "codex" && a.available))
+    );
+}
+
 async fn live_catalog(web: &mut Socket, nid: &str, paths: &ConfigPaths, cwd: &str) {
     use negiko_protocol::{AgentDefinition, RecipeDefinition};
     let agent = AgentDefinition {
+        tui_command: Some("/bin/echo".into()),
+        tui_args: vec!["TUI".into()],
         driver: Default::default(),
         id: "probe".into(),
         label: "Probe".into(),
@@ -276,6 +437,8 @@ async fn live_catalog(web: &mut Socket, nid: &str, paths: &ConfigPaths, cwd: &st
         assert_eq!(disk.recipes.contains(&recipe), has_recipe);
         if has_agent {
             assert_eq!(disk.acp_agents["probe"].env, agent.env);
+            assert_eq!(disk.acp_agents["probe"].tui_command, agent.tui_command);
+            assert_eq!(disk.acp_agents["probe"].tui_args, agent.tui_args);
         }
         send(web, nid, "get", Op::LocalConfigGet).await;
         assert_eq!(control(web).await.payload, reply.payload);
@@ -701,6 +864,8 @@ async fn hub_subagent_relay_web_ssrf_and_account_usage_telemetry() {
 
     // 3. Relay SubagentSpawn -> SubagentSpawned -> AcpEvent -> SubagentCompleted through Hub!
     let agent = AgentDefinition {
+        tui_command: None,
+        tui_args: vec![],
         driver: AgentDriver::Acp,
         id: "hub-subagent".into(),
         label: "Hub Subagent".into(),
