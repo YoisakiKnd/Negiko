@@ -8,76 +8,141 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_INCREMENTAL: '0'
+
 jobs:
-  package:
-    name: Package ${{ matrix.target }}
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: macos
-            runner: macos-15
-            rust: aarch64-apple-darwin
-          - target: ios
-            runner: macos-15
-            rust: aarch64-apple-ios
-          - target: ios-simulator
-            runner: macos-15
-            rust: aarch64-apple-ios-sim
-          - target: web
-            runner: ubuntu-latest
-            rust: wasm32-unknown-unknown
-          - target: android
-            runner: ubuntu-latest
-            rust: aarch64-linux-android,armv7-linux-androideabi
-    env:
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_INCREMENTAL: '0'
+  web:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.rust }}
+          targets: wasm32-unknown-unknown
+      - name: Install WebAssembly tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm
+          cargo install wasm-bindgen-cli --version 0.2.129 --locked
       - name: Install NSH matching negiko-native
-        shell: bash
         env:
           NSH_VERSION: v0.10.1
         run: |
           curl -fsSL https://github.com/longbridge/nsh/releases/download/v0.10.1/install.sh | sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-
-      - name: Install WebAssembly tools
-        if: matrix.target == 'web'
+      - name: Package Web UI and browser extension
         run: |
-          sudo apt-get update
-          sudo apt-get install -y clang llvm
-          cargo install wasm-bindgen-cli --version 0.2.129 --locked
+          ./scripts/package-mobile.sh web
+          test -s app/.nsh/out/web/Negiko/index.html
+          mkdir dist
+          cp -R app/.nsh/out/web/Negiko web
+          tar -czf dist/Negiko-web.tar.gz web
+          cd crates/negiko-browser/extension
+          zip -r "$GITHUB_WORKSPACE/dist/Negiko-browser-extension.zip" . -x config.json '*/config.json'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-site
+          path: app/.nsh/out/web/Negiko/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-web
+          path: dist/*
+          if-no-files-found: error
 
-      - uses: actions/setup-java@v4
-        if: matrix.target == 'android'
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - name: Install NSH matching negiko-native
+        env:
+          NSH_VERSION: v0.10.1
+        run: |
+          curl -fsSL https://github.com/longbridge/nsh/releases/download/v0.10.1/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
-        if: matrix.target == 'android'
-      - name: Install Android SDK and NDK
-        if: matrix.target == 'android'
+      - name: Install Android packages with the runner's SDK manager
         run: |
-          sdkmanager 'platforms;android-35' 'build-tools;35.0.1' 'ndk;28.2.13676358'
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMGR="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$SDKMGR" ]]; then
+            SDKMGR="$(find "$SDK/cmdline-tools" -name sdkmanager -type f | sort -V | tail -n1)"
+          fi
+          test -x "$SDKMGR"
+          yes | "$SDKMGR" --licenses >/dev/null || true
+          "$SDKMGR" 'platform-tools' 'platforms;android-35' 'build-tools;35.0.1' 'ndk;28.2.13676358'
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$SDK/ndk/28.2.13676358" >> "$GITHUB_ENV"
+      - name: Package APK and Android App Bundle
+        run: |
+          ANDROID_ABI=arm64-v8a ./scripts/package-mobile.sh android
+          ANDROID_ABI=arm64-v8a ./scripts/package-mobile.sh android-aab
+          mkdir dist
+          cp app/.nsh/out/android/Negiko.apk dist/Negiko-android.apk
+          cp app/.nsh/out/android-aab/Negiko.aab dist/Negiko-android.aab
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-android
+          path: dist/*
+          if-no-files-found: error
 
-      - name: Check Xcode
-        if: runner.os == 'macOS'
-        run: xcodebuild -version
+  linux-server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build and strip server and node
+        run: |
+          cargo build --release -p negiko-hub -p negikod --locked
+          strip target/release/negiko-hub target/release/negikod
+          mkdir linux-bins
+          cp target/release/negiko-hub target/release/negikod linux-bins/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bins-linux-x86_64
+          path: linux-bins/*
+          if-no-files-found: error
+
+  apple:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,aarch64-apple-ios,aarch64-apple-ios-sim
+      - name: Install NSH matching negiko-native
+        env:
+          NSH_VERSION: v0.10.1
+        run: |
+          curl -fsSL https://github.com/longbridge/nsh/releases/download/v0.10.1/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Package macOS app
+        run: |
+          xcodebuild -version
+          ./scripts/package-mobile.sh macos
+          mkdir dist
+          ditto -c -k --keepParent app/.nsh/out/macos/Negiko.app dist/Negiko-macos.app.zip
+
       # Configure the repository variable and all three secrets for device installs.
       - uses: apple-actions/import-codesign-certs@v3
-        if: matrix.target == 'ios' && vars.IOS_SIGN_IDENTITY != ''
+        if: vars.IOS_SIGN_IDENTITY != ''
         with:
           p12-file-base64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
           p12-password: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
       - name: Set up device provisioning
-        if: matrix.target == 'ios' && vars.IOS_SIGN_IDENTITY != ''
+        if: vars.IOS_SIGN_IDENTITY != ''
         env:
           PROFILE: ${{ secrets.IOS_PROFILE_BASE64 }}
           IDENTITY: ${{ vars.IOS_SIGN_IDENTITY }}
@@ -87,108 +152,86 @@ jobs:
           test -s "$profile"
           echo "IOS_PROFILE=$profile" >> "$GITHUB_ENV"
           echo "IOS_SIGN_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
-
-      - name: Build and stage packages
-        shell: bash
-        env:
-          TARGET: ${{ matrix.target }}
+      - name: Package iOS device app
         run: |
-          ./scripts/package-mobile.sh "$TARGET"
-          out="app/.nsh/out/$TARGET"
-          mkdir dist
-          case "$TARGET" in
-            macos|ios-simulator)
-              # Archive first: artifact uploads otherwise lose symlinks and executable bits.
-              ditto -c -k --keepParent "$out/Negiko.app" "dist/Negiko-$TARGET.app.zip"
-              ;;
-            ios)
-              if [[ -n ${IOS_SIGN_IDENTITY:-} ]]; then
-                cp "$out/Negiko.ipa" dist/Negiko-ios.ipa
-              else
-                echo '::warning::Unsigned iOS archive; sign before installing on a device.'
-                mkdir "$out/Payload"
-                mv "$out/Negiko.app" "$out/Payload/"
-                ditto -c -k --norsrc --keepParent "$out/Payload" dist/Negiko-ios-unsigned.ipa
-              fi
-              ;;
-            web)
-              test -s "$out/Negiko/index.html"
-              cp -R "$out/Negiko/." dist/
-              ;;
-            android)
-              # Use NSH's same debug key and compiled libraries for both formats.
-              ./scripts/package-mobile.sh android-aab
-              cp "$out/Negiko.apk" dist/Negiko-android.apk
-              cp app/.nsh/out/android-aab/Negiko.aab dist/Negiko-android.aab
-              ;;
-          esac
+          ./scripts/package-mobile.sh ios
+          out=app/.nsh/out/ios
+          if [[ -n ${IOS_SIGN_IDENTITY:-} ]]; then
+            cp "$out/Negiko.ipa" dist/Negiko-ios.ipa
+          else
+            echo '::warning::Unsigned iOS archive; sign before installing on a device.'
+            mkdir "$out/Payload"
+            mv "$out/Negiko.app" "$out/Payload/"
+            ditto -c -k --norsrc --keepParent "$out/Payload" dist/Negiko-ios-unsigned.ipa
+          fi
+      - name: Package iOS simulator app
+        run: |
+          ./scripts/package-mobile.sh ios-simulator
+          ditto -c -k --keepParent app/.nsh/out/ios-simulator/Negiko.app dist/Negiko-ios-simulator.app.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: Negiko-${{ matrix.target }}
-          path: dist/
+          name: release-apple
+          path: dist/*
           if-no-files-found: error
-
-  server:
-    name: Server ${{ matrix.target }}
-    needs: package
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: linux-x86_64
-            runner: ubuntu-latest
-          - target: macos-arm64
-            runner: macos-15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Build server and node
-        run: cargo build --release -p negiko-hub -p negikod --locked
-      - uses: actions/download-artifact@v4
-        with:
-          name: Negiko-web
-          path: web
-      - name: Package server with Web UI
-        env:
-          TARGET: ${{ matrix.target }}
+      - name: Free client build space and build macOS server and node
         run: |
-          test -s web/index.html
-          mkdir dist
-          cp target/release/negiko-hub target/release/negikod .
-          tar -czf "dist/negiko-server-$TARGET.tar.gz" negiko-hub negikod hub.example.toml web LICENSE NOTICE
-      - name: Package standalone Web UI and browser extension once
-        if: runner.os == 'Linux'
-        run: |
-          tar -czf dist/Negiko-web.tar.gz web
-          cd crates/negiko-browser/extension
-          zip -r "$GITHUB_WORKSPACE/dist/Negiko-browser-extension.zip" . -x config.json
+          rm -rf app/target app/.nsh/out app/ext/negiko-native/target
+          cargo build --release -p negiko-hub -p negikod --locked
+          mkdir macos-bins
+          cp target/release/negiko-hub target/release/negikod macos-bins/
       - uses: actions/upload-artifact@v4
         with:
-          name: negiko-server-${{ matrix.target }}
-          path: dist/
+          name: bins-macos-arm64
+          path: macos-bins/*
           if-no-files-found: error
 
   release:
-    needs: [package, server]
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [web, android, linux-server, apple]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
+      - name: Assemble server archives with the Web UI
+        run: |
+          mkdir release-assets
+          for target in linux-x86_64 macos-arm64; do
+            stage="artifacts/bins-$target"
+            cp hub.example.toml LICENSE NOTICE "$stage/"
+            cp -R artifacts/web-site "$stage/web"
+            (
+              cd "$stage"
+              test -s web/index.html
+              # Artifact downloads do not preserve executable bits.
+              chmod +x negiko-hub negikod
+              tar -czf "$GITHUB_WORKSPACE/release-assets/negiko-server-$target.tar.gz" negiko-hub negikod hub.example.toml web LICENSE NOTICE
+            )
+          done
+      - name: Collect and verify release assets
+        run: |
+          cp artifacts/release-{web,android,apple}/* release-assets/
+          cd release-assets
+          test -s Negiko-macos.app.zip
+          test -s Negiko-ios.ipa || test -s Negiko-ios-unsigned.ipa
+          test -s Negiko-ios-simulator.app.zip
+          test -s Negiko-android.apk
+          test -s Negiko-android.aab
+          test -s Negiko-web.tar.gz
+          test -s Negiko-browser-extension.zip
+          test -s negiko-server-linux-x86_64.tar.gz
+          test -s negiko-server-macos-arm64.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Negiko-release-bundle
+          path: release-assets/*
+          if-no-files-found: error
       - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/v')
         with:
           prerelease: ${{ contains(github.ref_name, '-') }}
           generate_release_notes: true
           fail_on_unmatched_files: true
-          files: |
-            artifacts/*/*.app.zip
-            artifacts/*/*.apk
-            artifacts/*/*.aab
-            artifacts/*/*.ipa
-            artifacts/*/Negiko-web.tar.gz
-            artifacts/*/negiko-server-*.tar.gz
-            artifacts/*/Negiko-browser-extension.zip
+          files: release-assets/*

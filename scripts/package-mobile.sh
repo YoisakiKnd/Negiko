@@ -53,7 +53,8 @@ case "$target" in
     format=apk
     if [[ $target == android-aab ]]; then format=aab; fi
     target=android
-    args+=(--format "$format")
+    ANDROID_ABI="${ANDROID_ABI:-arm64-v8a}"
+    args+=(--format "$format" --abi "$ANDROID_ABI")
     ;;
   *) usage ;;
 esac

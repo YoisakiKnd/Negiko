@@ -133,7 +133,7 @@ server {
 | 入口 | 操作 |
 | --- | --- |
 | 浏览器 / PWA | Safari 或 Chrome 打开 Hub，点 **设备 → 登录**，再选 Cloud Server。用「分享 → 添加到主屏幕」或浏览器安装菜单创建快捷入口；完整 PWA 能力通常需要 HTTPS |
-| Android | 下载 `Negiko-android.apk`，核对来源后允许当前安装器安装，安装完成后关闭该权限。`.aab` 是分发包，不是直装包；测试签名变化时可能要先卸载旧版，注意本机数据 |
+| Android（arm64-v8a） | 下载 `Negiko-android.apk`，核对来源后允许当前安装器安装，安装完成后关闭该权限。`.aab` 是分发包，不是直装包；测试签名变化时可能要先卸载旧版，注意本机数据 |
 | iOS 真机 | 下载 `Negiko-ios-unsigned.ipa`，使用 AltStore / SideStore 导入，或用 Sideloadly 连接设备重新签名安装。也可用 Xcode 配置开发团队、证书和描述文件后按下文从源码签名打包。按系统提示启用开发者模式并信任自己的签名。未签名 IPA 不能直接安装；`Negiko-ios-simulator.app.zip` 仅供模拟器 |
 
 **两条独立的连接路径**：
@@ -179,10 +179,14 @@ rustup target add aarch64-apple-ios aarch64-apple-ios-sim
 ./scripts/package-mobile.sh ios-simulator
 IOS_SIGN_IDENTITY='Apple Development: YOUR NAME' IOS_PROFILE=/path/to/profile.mobileprovision ./scripts/package-mobile.sh ios
 
-# Android
-rustup target add aarch64-linux-android armv7-linux-androideabi
+# Android（APK 和 AAB 默认只构建 arm64-v8a）
+rustup target add aarch64-linux-android
 ./scripts/package-mobile.sh android
 ./scripts/package-mobile.sh android-aab
+
+# 可选：同时支持 32 位 ARM（android-aab 也可使用相同的 ANDROID_ABI）
+rustup target add armv7-linux-androideabi
+ANDROID_ABI=arm64-v8a,armeabi-v7a ./scripts/package-mobile.sh android
 ```
 
 Rust 回归检查：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`。发布标签与 About 使用 `v0.1.0-alpha.1`；iOS 的短版本为纯数字 `0.1.0`、构建号 `1`。
