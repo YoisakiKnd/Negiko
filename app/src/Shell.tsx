@@ -3,14 +3,16 @@ import { Input, ToastStack } from 'nsh/base';
 import { isAvailable as mobileAvailable } from 'nsh/mobile';
 import { StudioView } from './views/StudioView';
 import { BotView } from './views/BotView';
+import { TerminalModeView } from './views/TerminalModeView';
 import { MobileShell } from './mobile/MobileShell';
 import { SettingsModal } from './components/SettingsModal';
 import { CommandPalette } from './components/CommandPalette';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { QuickChatOverlay } from './components/QuickChatModal';
+import { QuakeTerminalOverlay } from './components/QuakeTerminalOverlay';
 import { initDesktopShell } from './desktopShell';
 import { Icon } from './components/icons';
-import { Action, Field, row } from './components/kit';
+import { Action, Field, radii, row, typeScale } from './components/kit';
 import { colors, initTheme } from './theme';
 import { appLocale, initLocale, setAppLocale, t } from './i18n';
 import type { Workspace } from './workspace';
@@ -141,37 +143,155 @@ function WebHubWelcome(props: { w: Workspace }) {
     password.set('');
   });
   return (
-    <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', padding: 20 }}>
+    <View
+      style={{
+        flex: 1,
+        backgroundColor: colors().canvas,
+        alignItems: 'center',
+        justifyContent: 'center',
+        padding: 20,
+      }}
+    >
+      {/* Top-right locale pill */}
+      <View style={{ position: 'absolute', top: 18, right: 20 }}>
+        <Action
+          size="xs"
+          variant="outline"
+          pill
+          id="web-hub-language"
+          text={t('webHub.language')}
+          on={() => setAppLocale(appLocale() === 'en' ? 'zh-CN' : 'en')}
+        />
+      </View>
+
       <View
         testID="web-hub-welcome"
         style={{
-          width: 420, maxWidth: '100%', gap: 15, padding: 26,
-          backgroundColor: colors().card, borderColor: colors().line, borderWidth: 1, borderRadius: 12,
+          width: 440,
+          maxWidth: '100%',
+          backgroundColor: colors().card,
+          borderColor: colors().lineStrong,
+          borderWidth: 1,
+          borderRadius: radii.modal,
+          borderCurve: 'continuous',
+          boxShadow: colors().shadowLg,
+          overflow: 'hidden',
         }}
       >
-        <View style={{ ...row, gap: 8 }}>
-          <Icon name="negiko" size={32} color={colors().jade} />
-          <Text style={{ flex: 1, fontWeight: 700, color: colors().ink, fontSize: 21 }}>
-            {t('webHub.title')}
-          </Text>
-          <Action id="web-hub-language" text={t('webHub.language')}
-            on={() => setAppLocale(appLocale() === 'en' ? 'zh-CN' : 'en')} />
+        {/* Subtle ambient header band */}
+        <View
+          style={{
+            paddingHorizontal: 24,
+            paddingTop: 22,
+            paddingBottom: 18,
+            backgroundColor: colors().sidebar,
+            borderBottomWidth: 1,
+            borderColor: colors().line,
+            gap: 10,
+          }}
+        >
+          <View style={{ ...row, gap: 10 }}>
+            <View
+              style={{
+                width: 36,
+                height: 36,
+                borderRadius: radii.panel,
+                borderCurve: 'continuous',
+                backgroundColor: colors().soft,
+                borderWidth: 1,
+                borderColor: colors().focusRing,
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <Icon name="negiko" size={20} color={colors().jade} />
+            </View>
+            <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+              <View style={{ ...row, gap: 8 }}>
+                <Text
+                  style={{
+                    fontWeight: 700,
+                    color: colors().ink,
+                    fontSize: typeScale.xl,
+                    fontSmoothing: 'antialiased',
+                  }}
+                >
+                  {t('webHub.title')}
+                </Text>
+                <View
+                  style={{
+                    paddingHorizontal: 7,
+                    paddingVertical: 2,
+                    borderRadius: 999,
+                    backgroundColor: colors().subtle,
+                    borderWidth: 1,
+                    borderColor: colors().line,
+                  }}
+                >
+                  <Text style={{ fontFamily: 'monospace', fontSize: 10.5, color: colors().jade }}>
+                    v0.1.0-alpha.2
+                  </Text>
+                </View>
+              </View>
+              <Text style={{ fontSize: typeScale.sm, color: colors().muted, numberOfLines: 1 }}>
+                {t('webHub.subtitle')}
+              </Text>
+            </View>
+          </View>
         </View>
-        <Text style={{ fontSize: 13, lineHeight: 19, color: colors().secondary }}>
-          {t('account.firstAdminHint')}
-        </Text>
-        <Field id="web-hub-origin-input" title={t('account.hubUrl')} value={origin} />
-        <Field id="web-hub-username-input" title={t('account.username')} value={username} />
-        <Field id="web-hub-password-input" title={t('account.password')} value={password}
-          secret submit={() => auth('login')} />
-        <If when={w.notice()}>
-          <Text style={{ color: colors().danger, fontSize: 13 }}>{w.notice()}</Text>
-        </If>
-        <View style={{ ...row, gap: 10 }}>
-          <Action id="web-hub-login-btn" primary size="md" disabled={w.busy()}
-            text={t('account.signIn')} on={() => auth('login')} />
-          <Action id="web-hub-register-btn" variant="outline" size="md" disabled={w.busy()}
-            text={t('webHub.register')} on={() => auth('register')} />
+
+        {/* Form Body */}
+        <View style={{ padding: 24, gap: 14 }}>
+          <Field id="web-hub-origin-input" title={t('account.hubUrl')} value={origin} />
+          <Field id="web-hub-username-input" title={t('account.username')} value={username} />
+          <Field
+            id="web-hub-password-input"
+            title={t('account.password')}
+            value={password}
+            secret
+            submit={() => auth('login')}
+          />
+          <If when={w.notice()}>
+            <View
+              style={{
+                paddingHorizontal: 10,
+                paddingVertical: 7,
+                borderRadius: radii.control,
+                backgroundColor: colors().dangerSoft,
+                borderWidth: 1,
+                borderColor: colors().danger,
+              }}
+            >
+              <Text style={{ color: colors().danger, fontSize: typeScale.sm }}>{w.notice()}</Text>
+            </View>
+          </If>
+
+          {/* Compact right-aligned dual actions */}
+          <View style={{ ...row, justifyContent: 'flex-end', gap: 8, paddingTop: 4 }}>
+            <Action
+              id="web-hub-register-btn"
+              variant="outline"
+              size="sm"
+              disabled={w.busy()}
+              text={t('webHub.register')}
+              on={() => auth('register')}
+            />
+            <Action
+              id="web-hub-login-btn"
+              primary
+              size="sm"
+              disabled={w.busy()}
+              text={t('account.signIn')}
+              on={() => auth('login')}
+            />
+          </View>
+
+          <View style={{ ...row, gap: 6, paddingTop: 8, borderTopWidth: 1, borderColor: colors().line }}>
+            <Icon name="shield" size={12} color={colors().muted} />
+            <Text style={{ flex: 1, fontSize: typeScale.xs, color: colors().muted, numberOfLines: 2 }}>
+              {t('account.firstAdminHint')}
+            </Text>
+          </View>
         </View>
       </View>
     </View>
@@ -183,7 +303,13 @@ export function Shell(props: { w: Workspace; nativeQuickChatWindow?: boolean }) 
   const stopDesktopShell = initDesktopShell(w);
   const togglePalette = () => w.commandPalette.set(!w.commandPalette());
   const stops = [
-    keymap.bind('alt+space', () => w.toggleQuickChat()),
+    keymap.bind('mod+shift+e', () => {
+      if (!w.settings()) w.toggleAppMode();
+    }),
+    keymap.bind('alt+space', () => w.toggleQuakeTerminal()),
+    keymap.bind('ctrl+`', () => {
+      if (!w.settings() && w.appMode() === 'ai') w.toggleTerminalDrawer();
+    }),
     keymap.bind('mod+shift+m', () => {
       if (!w.settings()) w.toggleMissionBoard();
     }),
@@ -192,41 +318,65 @@ export function Shell(props: { w: Workspace; nativeQuickChatWindow?: boolean }) 
       if (!w.settings()) togglePalette();
     }),
     keymap.bind('f1', togglePalette),
-    keymap.bind('mod+b', () => w.sidebarVisible.set(!w.sidebarVisible())),
+    keymap.bind('mod+b', () => {
+      if (w.appMode() === 'ai') w.sidebarVisible.set(!w.sidebarVisible());
+    }),
     keymap.bind('mod+shift+f', () => {
       if (!w.settings()) w.globalSearchOpen.set(!w.globalSearchOpen());
     }),
     keymap.bind('mod+j', () => {
-      if (w.view() === 'Studio') w.toggleInspector();
+      if (w.appMode() === 'ai' && w.view() === 'Studio') w.toggleInspector();
     }),
     keymap.bind('mod+i', () => {
-      if (w.view() === 'Studio') w.toggleInspector();
+      if (w.appMode() === 'ai' && w.view() === 'Studio') w.toggleInspector();
     }),
     keymap.bind('mod+,', () => {
       if (w.settings()) w.settings.set(null);
       else w.openSettings();
     }),
     keymap.bind('mod+t', () => {
-      if (w.view() === 'Studio' && !w.settings() && !w.commandPalette()) {
+      if (w.settings() || w.commandPalette()) return;
+      if (w.appMode() === 'terminal') {
+        void w.terminalPool.openNewLocalTab().catch(w.studio.fail);
+      } else if (w.view() === 'Studio') {
         w.dispatchCommand('new-pty');
       }
     }),
     keymap.bind('mod+n', () => {
       if (w.settings() || w.commandPalette()) return;
-      w.dispatchCommand(w.view() === 'Studio' ? 'new-acp' : 'new-bot');
+      if (w.appMode() === 'terminal') {
+        w.dispatchCommand('open-launcher');
+      } else {
+        w.dispatchCommand(w.view() === 'Studio' ? 'new-acp' : 'new-bot');
+      }
     }),
     keymap.bind('mod+w', () => {
-      if (w.view() === 'Studio' && !w.settings() && !w.commandPalette()) {
+      if (w.settings() || w.commandPalette()) return;
+      if (w.appMode() === 'terminal') {
+        w.terminalPool.closeFocusedPane();
+      } else if (w.view() === 'Studio') {
         w.studio.closeFocusedPane();
       }
     }),
     keymap.bind('mod+d', () => {
-      if (w.view() === 'Studio' && !w.settings() && !w.commandPalette()) {
+      if (w.settings() || w.commandPalette()) return;
+      if (w.appMode() === 'terminal') {
+        void w.terminalPool.splitFocused('horizontal').catch(w.studio.fail);
+      } else if (w.view() === 'Studio') {
         w.studio.splitWithTerminal('horizontal');
+      }
+    }),
+    keymap.bind('mod+shift+d', () => {
+      if (w.settings() || w.commandPalette()) return;
+      if (w.appMode() === 'terminal') {
+        void w.terminalPool.splitFocused('vertical').catch(w.studio.fail);
+      } else if (w.view() === 'Studio') {
+        w.studio.splitWithTerminal('vertical');
       }
     }),
     keymap.bind('mod+enter', () => {
       if (
+        w.appMode() === 'ai' &&
         w.view() === 'Studio' &&
         !w.settings() &&
         !w.commandPalette() &&
@@ -330,8 +480,15 @@ export function Shell(props: { w: Workspace; nativeQuickChatWindow?: boolean }) 
           when={isMobile()}
           else={
             <If when={welcome()} else={
-              <If when={w.view() === 'Bot'} else={<StudioView w={w} />}>
-                <BotView w={w} />
+              <If
+                when={w.appMode() === 'terminal'}
+                else={
+                  <If when={w.view() === 'Bot'} else={<StudioView w={w} />}>
+                    <BotView w={w} />
+                  </If>
+                }
+              >
+                <TerminalModeView w={w} />
               </If>
             }>
               <WebHubWelcome w={w} />
@@ -465,8 +622,72 @@ export function Shell(props: { w: Workspace; nativeQuickChatWindow?: boolean }) 
       <If when={!props.nativeQuickChatWindow && w.quickChatOpen()}>
         <QuickChatOverlay w={w} />
       </If>
+      <If when={w.quakeTerminalOpen()}>
+        <QuakeTerminalOverlay w={w} />
+      </If>
       <If when={w.sshAuthPrompt()}>
         <SshAuthDialog w={w} />
+      </If>
+      <If when={w.studio.closeGuard()}>
+        {(guard) => (
+          <Overlay
+            onCancel={() => w.studio.closeGuard.set(null)}
+            style={{
+              top: 0,
+              bottom: 0,
+              left: 0,
+              right: 0,
+              backgroundColor: '#00000075',
+              backdropFilter: 'blur(6px)',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: 20,
+            }}
+          >
+            <View
+              onPress={() => w.studio.closeGuard.set(null)}
+              style={{ position: 'absolute', top: 0, bottom: 0, left: 0, right: 0 }}
+            />
+            <View
+              testID="close-guard-dialog"
+              style={{
+                width: '100%',
+                maxWidth: 420,
+                backgroundColor: colors().card,
+                borderWidth: 1.5,
+                borderColor: colors().amber,
+                borderRadius: 13,
+                borderCurve: 'continuous',
+                boxShadow: colors().shadowLg,
+                padding: 18,
+                gap: 12,
+              }}
+            >
+              <Text style={{ fontSize: 15, fontWeight: 700, color: colors().amber }}>
+                {t('closeGuard.title')}
+              </Text>
+              <Text style={{ fontSize: 13, color: colors().ink, lineHeight: 19 }}>
+                {t('closeGuard.body', { program: guard().program })}
+              </Text>
+              <View style={{ ...row, justifyContent: 'flex-end', gap: 8 }}>
+                <Action
+                  size="sm"
+                  variant="subtle"
+                  id="cancel-close-pane"
+                  text={t('closeGuard.cancel')}
+                  on={() => w.studio.closeGuard.set(null)}
+                />
+                <Action
+                  size="sm"
+                  danger
+                  id="confirm-force-close"
+                  text={t('closeGuard.force')}
+                  on={() => w.studio.forceCloseGuarded()}
+                />
+              </View>
+            </View>
+          </Overlay>
+        )}
       </If>
     </View>
   );

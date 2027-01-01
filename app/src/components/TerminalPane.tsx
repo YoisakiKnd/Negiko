@@ -16,9 +16,13 @@ import {
 import { ContextMenu, Input } from 'nsh/base';
 import { GpuTerminal } from 'negiko-native';
 import type { Pane, Point, Studio } from '../studio';
-import { Action, Sheet, card, label, row } from './kit';
+import type { CommandBlock } from '../types';
+import { Icon } from './icons';
+import { Action, Sheet, card, label, row, typeScale } from './kit';
+import { CommandBlocksStrip } from './CommandBlocksStrip';
+import { InlineBlockAiPopover } from './InlineBlockAiPopover';
 
-const TERMINAL_BG = '#171B22';
+const TERMINAL_BG = '#101217';
 
 const keys: Record<string, string> = {
   enter: '\r',
@@ -99,9 +103,17 @@ export function formatDroppedFileUris(uris: string[], links: string[] = []): str
   return tokens.join(' ');
 }
 
-export function TerminalPane(props: { studio: Studio; pane: Pane }) {
+export function TerminalPane(props: {
+  studio: Studio;
+  pane: Pane;
+  onFocusPane?: () => void;
+}) {
   const { studio: s, pane: p } = props,
     grid = p.grid!;
+  const focusThisPane = () => {
+    if (props.onFocusPane) props.onFocusPane();
+    else s.focus(p);
+  };
   const license = signal(false),
     transcript = signal(false),
     searchOpen = signal(false),
@@ -109,7 +121,16 @@ export function TerminalPane(props: { studio: Studio; pane: Pane }) {
     pendingPaste = signal<string | null>(null),
     menuOpen = signal(false),
     dragOver = signal(false),
+    inlineAiBlock = signal<CommandBlock | null>(null),
     edit = signal('');
+  const ghostCmd = () => s.w.terminalPool.ghostCommand(p.sessionId);
+  const acceptGhostCommand = () => {
+    const cmd = ghostCmd();
+    if (!cmd) return;
+    s.w.terminalPool.clearGhostCommand(p.sessionId);
+    void s.w.terminalPool.pasteText(p.sessionId, cmd).catch(s.fail);
+    input?.focus();
+  };
   let input: InputRef | undefined,
     anchor: Point | undefined,
     unbind: (() => void) | undefined,
@@ -121,6 +142,10 @@ export function TerminalPane(props: { studio: Studio; pane: Pane }) {
     clickCount = 0;
 
   function special(stroke: string) {
+    if (stroke === 'tab' && ghostCmd()) {
+      acceptGhostCommand();
+      return;
+    }
     if (!composing && keys[stroke]) s.type(p, keys[stroke]);
   }
   function blur() {
@@ -192,7 +217,14 @@ export function TerminalPane(props: { studio: Studio; pane: Pane }) {
     bindings['mod+-'] = () => zoom(-1);
     bindings['mod+0'] = () => zoom(0);
     bindings['mod+f'] = () => openSearch();
-    bindings['mod+k'] = () => clearTerminal();
+    bindings['mod+k'] = () => {
+      const selected = s.w.terminalPool.selectedBlock(p.sessionId);
+      if (selected) {
+        inlineAiBlock.set(selected);
+      } else {
+        clearTerminal();
+      }
+    };
     bindings['mod+c'] = () => {
       if (p.selection()) void copy().catch(s.fail);
     };
@@ -284,7 +316,11 @@ export function TerminalPane(props: { studio: Studio; pane: Pane }) {
   let lastHandledNonce = s.w.commandAction()?.nonce ?? 0;
   effect(() => {
     const cmd = s.w.commandAction();
-    if (!cmd || cmd.nonce === lastHandledNonce || s.w.view() !== 'Studio' || s.focused() !== p) {
+    const isFocusedHere =
+      s.w.appMode() === 'terminal'
+        ? s.w.terminalPool.focusedPane() === p
+        : s.w.view() === 'Studio' && s.focused() === p;
+    if (!cmd || cmd.nonce === lastHandledNonce || !isFocusedHere) {
       return;
     }
     if (cmd.kind === 'term-clear') {
@@ -319,6 +355,11 @@ export function TerminalPane(props: { studio: Studio; pane: Pane }) {
 
   return (
     <View style={{ flex: 1, minHeight: 0, backgroundColor: TERMINAL_BG }}>
+      <CommandBlocksStrip
+        studio={s}
+        pane={p}
+        onAskAi={(block) => inlineAiBlock.set(block)}
+      />
       <ContextMenu
         open={menuOpen()}
         onOpenChange={(e) => menuOpen.set(e.open)}
@@ -367,7 +408,7 @@ export function TerminalPane(props: { studio: Studio; pane: Pane }) {
               onPress={() => input?.focus()}
               onStartShouldSetResponder={() => true}
               onResponderGrant={(e) => {
-                s.focus(p);
+                focusThisPane();
                 input?.focus();
                 const pt = point(e);
                 if (modHeld && tryOpenLink(pt)) {
@@ -435,7 +476,7 @@ export function TerminalPane(props: { studio: Studio; pane: Pane }) {
                 onPaste={(e) => handlePaste(e.text)}
                 onFocus={() => {
                   focused = true;
-                  s.focus(p);
+                  focusThisPane();
                   bind();
                 }}
                 onBlur={() => {
@@ -624,6 +665,19 @@ export function TerminalPane(props: { studio: Studio; pane: Pane }) {
                   </View>
                 )}
               </If>
+              <If when={inlineAiBlock()}>
+                {(blk) => (
+                  <InlineBlockAiPopover
+                    studio={s}
+                    pane={p}
+                    block={blk()}
+                    close={() => {
+                      inlineAiBlock.set(null);
+                      input?.focus();
+                    }}
+                  />
+                )}
+              </If>
               <If when={p.meta().scrollback > 0}>
                 <View
                   style={{
@@ -724,6 +778,48 @@ export function TerminalPane(props: { studio: Studio; pane: Pane }) {
           />
         </View>
       </ContextMenu>
+      <If when={ghostCmd()}>
+        <View
+          testID="terminal-ghost-bar"
+          style={{
+            ...row,
+            paddingHorizontal: 10,
+            paddingVertical: 6,
+            gap: 8,
+            borderTopWidth: 1,
+            borderColor: colors().line,
+            backgroundColor: colors().sidebar,
+          }}
+        >
+          <Icon name="wand" size={12.5} color="#A78BFA" />
+          <Text
+            style={{
+              fontFamily: 'monospace',
+              fontSize: typeScale.sm,
+              color: colors().muted,
+              flex: 1,
+              numberOfLines: 1,
+            }}
+          >
+            {`$ ${ghostCmd()}`}
+          </Text>
+          <Action
+            size="xs"
+            variant="subtle"
+            id="terminal-accept-ghost"
+            text={t('blocks.acceptGhost')}
+            on={acceptGhostCommand}
+          />
+          <Action
+            size="xs"
+            compact
+            icon="close"
+            id="terminal-dismiss-ghost"
+            text={t('common.dismiss')}
+            on={() => s.w.terminalPool.clearGhostCommand(p.sessionId)}
+          />
+        </View>
+      </If>
       <If when={transcript()}>
         <Sheet title={t('term.visibleTitle')} close={() => transcript.set(false)}>
           <Scroll horizontal>

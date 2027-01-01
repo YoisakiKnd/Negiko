@@ -22,6 +22,142 @@ export function useTitleBar() {
   };
 }
 
+export function AppModeSwitch(props: { w: Workspace }) {
+  const { w } = props;
+  const isTerm = () => w.appMode() === 'terminal';
+  const runningCount = () => w.runningAgentsCount();
+  return (
+    <View
+      testID="app-mode-switcher"
+      style={{
+        ...row,
+        gap: 2,
+        height: 28,
+        padding: 2,
+        borderRadius: 8,
+        borderCurve: 'continuous',
+        backgroundColor: colors().subtle,
+        borderWidth: 1,
+        borderColor: colors().line,
+        flexShrink: 0,
+      }}
+    >
+      <View
+        role="button"
+        testID="app-mode-terminal"
+        accessibilityLabel={t('appMode.terminal')}
+        onPress={() => w.setAppMode('terminal')}
+        hoverStyle={isTerm() ? undefined : { backgroundColor: colors().hover }}
+        style={{
+          ...row,
+          gap: 5,
+          height: 22,
+          paddingHorizontal: 9,
+          borderRadius: 6,
+          borderCurve: 'continuous',
+          alignItems: 'center',
+          justifyContent: 'center',
+          backgroundColor: isTerm() ? colors().activeRow : 'transparent',
+          borderWidth: isTerm() ? 1 : 0,
+          borderColor: isTerm() ? colors().lineStrong : 'transparent',
+          cursor: 'pointer',
+          transitionProperty: 'colors',
+          transitionDuration: 120,
+        }}
+      >
+        <Text
+          style={{
+            fontFamily: 'monospace',
+            fontSize: 11.5,
+            fontWeight: 600,
+            color: isTerm() ? colors().jade : colors().muted,
+          }}
+        >
+          ›_
+        </Text>
+        <Text
+          style={{
+            fontSize: 12,
+            fontWeight: isTerm() ? 600 : 500,
+            color: isTerm() ? colors().ink : colors().secondary,
+            fontSmoothing: 'antialiased',
+          }}
+        >
+          {t('appMode.terminal')}
+        </Text>
+      </View>
+      <View
+        role="button"
+        testID="app-mode-ai"
+        accessibilityLabel={t('appMode.ai')}
+        onPress={() => w.setAppMode('ai')}
+        hoverStyle={!isTerm() ? undefined : { backgroundColor: colors().hover }}
+        style={{
+          ...row,
+          gap: 5,
+          height: 22,
+          paddingHorizontal: 9,
+          borderRadius: 6,
+          borderCurve: 'continuous',
+          alignItems: 'center',
+          justifyContent: 'center',
+          backgroundColor: !isTerm() ? colors().activeRow : 'transparent',
+          borderWidth: !isTerm() ? 1 : 0,
+          borderColor: !isTerm() ? colors().lineStrong : 'transparent',
+          cursor: 'pointer',
+          transitionProperty: 'colors',
+          transitionDuration: 120,
+        }}
+      >
+        <Text
+          style={{
+            fontSize: 11.5,
+            fontWeight: 600,
+            color: !isTerm() ? '#A78BFA' : colors().muted,
+          }}
+        >
+          ✦
+        </Text>
+        <Text
+          style={{
+            fontSize: 12,
+            fontWeight: !isTerm() ? 600 : 500,
+            color: !isTerm() ? colors().ink : colors().secondary,
+            fontSmoothing: 'antialiased',
+          }}
+        >
+          {t('appMode.ai')}
+        </Text>
+        <If when={runningCount() > 0}>
+          <View
+            testID="app-mode-ai-badge"
+            style={{
+              minWidth: 16,
+              height: 16,
+              paddingHorizontal: 4,
+              borderRadius: 8,
+              backgroundColor: '#A78BFA',
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            <Text
+              style={{
+                fontSize: 10,
+                fontWeight: 700,
+                color: '#120C24',
+                fontVariant: ['tabular-nums'],
+              }}
+            >
+              {String(runningCount())}
+            </Text>
+          </View>
+        </If>
+      </View>
+    </View>
+  );
+}
+
 export function ModeSwitch(props: { w: Workspace }) {
   const { w } = props;
   const active = (mode: 'Bot' | 'Studio') => w.view() === mode;
@@ -47,7 +183,7 @@ export function ModeSwitch(props: { w: Workspace }) {
               role="button"
               testID={mode()}
               accessibilityLabel={labelText()}
-              onPress={() => w.view.set(mode())}
+              onPress={() => w.setAiView(mode())}
               hoverStyle={active(mode()) ? undefined : { backgroundColor: colors().hover }}
               style={{
                 height: 22,
@@ -82,20 +218,18 @@ export function ModeSwitch(props: { w: Workspace }) {
 }
 
 export function SidebarHeader(props: { w: Workspace }) {
-  const tb = useTitleBar();
   return (
     <View
-      desktop={{ windowDrag: true }}
       style={{
         ...row,
-        height: 42,
-        paddingLeft: Math.max(12, (tb().left ?? 0) + 8),
-        paddingRight: 10,
+        height: 38,
+        paddingHorizontal: 10,
         borderBottomWidth: 1,
         borderColor: colors().line,
         gap: 8,
       }}
     >
+      <ModeSwitch w={props.w} />
       <View style={{ flex: 1 }} />
       <Action
         size="xs"
@@ -106,20 +240,17 @@ export function SidebarHeader(props: { w: Workspace }) {
         active={props.w.quickChatOpen()}
         on={() => props.w.toggleQuickChat()}
       />
-      <ModeSwitch w={props.w} />
     </View>
   );
 }
 
 export function CompactNavPrefix(props: { w: Workspace }) {
   const { w } = props;
-  const tb = useTitleBar();
   return (
     <View
       style={{
         ...row,
         gap: 6,
-        paddingLeft: Math.max(0, (tb().left ?? 0) + 4),
       }}
     >
       <ModeSwitch w={w} />

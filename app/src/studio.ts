@@ -15,6 +15,7 @@ import {
   type Permission,
   type PlanItem,
   type PromptDelivery,
+  type PtySessionInfo,
   type Diff,
   type AgentEvent,
   type GitState,
@@ -382,6 +383,10 @@ export class Pane {
   readonly parentId?: string;
   readonly recipeId?: string;
   readonly sshHostId?: string | null;
+  ptyKind?: 'shell' | 'agent_native' | 'agent_exec';
+  ownerAgentSessionId?: string | null;
+  shellIntegration?: 'none' | 'osc133';
+  ptyPinned?: boolean;
   readonly closing = signal(false);
   readonly unreadOutput = signal(false);
   readonly driver = signal<AgentDriver | null>(null);
@@ -804,7 +809,12 @@ export class Studio {
   readonly sshHosts = signal<
     Record<string, { configured: SshHostProfile[]; discovered: SshHostProfile[] }>
   >({});
-  readonly closeGuard = signal<{ pane: Pane; program: string; closeTabId?: string } | null>(null);
+  readonly closeGuard = signal<{
+    pane: Pane;
+    program: string;
+    closeTabId?: string;
+    closeTerminalTabId?: string;
+  } | null>(null);
   private snapshotIds = new Map<string, Pane>();
   private tabActivationSeq = 0;
   private nextActiveStamp() {
@@ -1196,7 +1206,8 @@ export class Studio {
     const guard = this.closeGuard();
     this.closeGuard.set(null);
     if (!guard) return;
-    if (guard.closeTabId) this.closeTab(guard.closeTabId, true);
+    if (guard.closeTerminalTabId) this.w.terminalPool.closeTab(guard.closeTerminalTabId, true);
+    else if (guard.closeTabId) this.closeTab(guard.closeTabId, true);
     else this.end(guard.pane, true);
   }
   probe(node: string) {
@@ -1363,6 +1374,7 @@ export class Studio {
     this.syncVisible();
   }
   private registerPane(p: Pane) {
+    const hydrated = this.panes().includes(p);
     p.changed = () => {
       if (p.closed()) {
         this.save(p.mode);
@@ -1372,7 +1384,7 @@ export class Studio {
         if (p.kind === 'acp') this.scheduleRecord(p);
       }
     };
-    this.panes.update((list) => [...list, p]);
+    if (!hydrated) this.panes.update((list) => [...list, p]);
     const project = this.filter();
     if (
       project &&
@@ -1383,8 +1395,53 @@ export class Studio {
       this.select(null);
     this.save(p.mode);
     this.persistRecord(p);
-    this.refreshGit(p);
+    if (!hydrated) this.refreshGit(p);
+    if (p.kind === 'pty' && !p.closed() && p.grid) {
+      this.w.terminalPool.registerPane(p);
+    }
     return p;
+  }
+  attachHydratedPty(pane: Pane, info: PtySessionInfo) {
+    pane.changed = () => {
+      if (pane.closed()) {
+        this.save(pane.mode);
+        this.persistRecord(pane);
+      } else {
+        this.schedule(pane.mode);
+      }
+    };
+    this.panes.update((list) => [...list, pane]);
+    this.w.terminalPool.registerPane(pane, info);
+    this.refreshGit(pane);
+    this.snapshot(pane);
+  }
+  detachPaneFromStudio(p: Pane) {
+    const nextTabs: StudioTab[] = [];
+    for (const tab of this.tabs()) {
+      const pruned = pruneLeaf(tab.tree, p.id);
+      if (!pruned) continue;
+      const leaves = splitLeaves(pruned);
+      nextTabs.push({
+        ...tab,
+        tree: pruned,
+        focusedPaneId: leaves.includes(tab.focusedPaneId) ? tab.focusedPaneId : leaves[0],
+        zoomedPaneId:
+          pruned.kind === 'leaf' || tab.zoomedPaneId === p.id ? null : tab.zoomedPaneId,
+      });
+    }
+    this.tabs.set(nextTabs);
+    if (!nextTabs.some((t) => t.id === this.activeTabId())) {
+      const mru = [...nextTabs].sort((a, b) => b.lastActiveAt - a.lastActiveAt)[0] ?? null;
+      this.activeTabId.set(mru?.id ?? null);
+    }
+    const active = this.activeTab();
+    if (this.focused() === p) {
+      const fallback = active
+        ? this.paneById(active.focusedPaneId) ?? this.tabPanes(active)[0] ?? null
+        : null;
+      this.focused.set(fallback);
+    }
+    this.syncVisible();
   }
   private add(p: Pane, splitTarget?: { paneId: string; axis: SplitAxis }) {
     this.registerPane(p);
@@ -1478,6 +1535,7 @@ export class Studio {
     this.templates.update((list) => list.filter((tpl) => tpl.mode !== mode));
     if (this.filter() && (this.filter()!.node === 'local') === (mode === 'Local')) this.select(null);
     this.lost(mode);
+    this.w.terminalPool.reset(mode);
     for (const p of this.panes()) if (p.mode === mode) this.discard(p);
     for (const [id, p] of this.runs) if (p.mode === mode) this.runs.delete(id);
   }
@@ -1493,10 +1551,16 @@ export class Studio {
   private presence(mode: Mode, ids: string[]) {
     const old = this.online();
     this.online.set([...old.filter((id) => (id === 'local') !== (mode === 'Local')), ...ids]);
+    this.w.agentStates.update((list) => list.filter((a) => this.online().includes(a.nodeId)));
     for (const id of ids)
       if (!old.includes(id)) {
         this.probe(id);
         void this.refreshSshHosts(id);
+        void this.w.terminalPool.syncFromNode(id);
+        if (!this.w.nodes.find((n) => n.node_id === id)?.is_cloud_workspace) {
+          void this.w.refreshAgentStates(id);
+          void this.w.refreshNativeCatalog(id);
+        }
       }
     if (mode === 'Local' && ids.includes('local') && !old.includes('local')) {
       void this.syncBackendSessions('Local');
@@ -1553,6 +1617,18 @@ export class Studio {
       if (mode === 'Local') this.w.upsertMission(p.mission);
       return;
     }
+    if (p.op === 'agent.state') {
+      if (node) this.w.upsertAgentState(node, p.info);
+      return;
+    }
+    if (p.op === 'pty.session_updated') {
+      if (node) this.w.terminalPool.handleSessionUpdated(node, p.session);
+      return;
+    }
+    if (p.op === 'pty.blocks') {
+      this.w.terminalPool.upsertBlocks(p.session_id, p.blocks);
+      return;
+    }
     if (
       reply &&
       reply.mode === mode &&
@@ -1561,6 +1637,9 @@ export class Studio {
         'acp.event',
         'acp.closed',
         'pty.closed',
+        'pty.session_updated',
+        'pty.blocks',
+        'agent.state',
         'local.recipe_finished',
         'subagent.completed',
         'bot.event',
@@ -1637,8 +1716,138 @@ export class Studio {
     );
     if (!pane || pane.closed()) return;
     if (p.op === 'acp.event') this.agentEvent(pane, p.event);
-    else
+    else {
       pane.finish(p.op === 'acp.closed' ? p.reason || 'Closed' : 'Exit ' + (p.exit_code ?? 'unknown'));
+      if (p.op === 'pty.closed') {
+        this.w.terminalPool.markClosed(p.session_id, p.exit_code ?? null);
+      }
+    }
+  }
+  async openSharedPty(
+    node: string,
+    cwd: string,
+    program = '',
+    sshHostId: string | null = null,
+    opts?: {
+      focusInStudio?: boolean;
+      focusInTerminal?: boolean;
+      skipTerminalTab?: boolean;
+      customTitle?: string | null;
+    },
+  ): Promise<Pane> {
+    const sshId = sshHostId?.trim() || null;
+    const launchCwd = cwd.trim() || (sshId ? '~' : cwd);
+    const reply = await this.request(node, {
+      op: 'pty.open',
+      cwd: launchCwd,
+      program: sshId ? null : program.trim() || null,
+      args: [],
+      rows: 24,
+      cols: 80,
+      shell_integration: null,
+      ...(sshId ? { ssh_host_id: sshId } : {}),
+    });
+    if (reply.op !== 'pty.opened') throw Error('Unexpected launch response');
+    const hostLabel = sshId ? this.sshHostLabel(node, sshId) : '';
+    const title =
+      opts?.customTitle ||
+      (sshId ? `${hostLabel} · Tab ${++this.tab}` : 'Tab ' + ++this.tab);
+    const pane = new Pane(
+      reply.session_id,
+      node,
+      launchCwd,
+      program.trim() || (sshId ? `SSH ${hostLabel}` : 'Terminal'),
+      'pty',
+      {
+        sshHostId: sshId,
+        title,
+        renamed: !!opts?.customTitle,
+      },
+    );
+    pane.changed = () => {
+      if (pane.closed()) {
+        this.save(pane.mode);
+        this.persistRecord(pane);
+      } else {
+        this.schedule(pane.mode);
+      }
+    };
+    this.panes.update((list) => [...list, pane]);
+    this.save(pane.mode);
+    this.persistRecord(pane);
+    this.refreshGit(pane);
+    this.w.terminalPool.registerPane(pane, undefined, {
+      skipTab: opts?.skipTerminalTab,
+      focusInTerminal: opts?.focusInTerminal,
+    });
+    if (opts?.focusInStudio) {
+      this.focus(pane);
+    }
+    this.snapshot(pane);
+    return pane;
+  }
+  async launchNativeAgent(
+    node: string,
+    cwd: string,
+    agent: string,
+    opts?: {
+      sshHostId?: string | null;
+      initialPrompt?: string;
+      isolateWorktree?: boolean;
+      worktreeName?: string;
+      parentId?: string;
+      splitTarget?: { paneId: string; axis: SplitAxis };
+      stayInTerminalMode?: boolean;
+      label?: string;
+    },
+  ): Promise<Pane> {
+    if (this.launching()) throw Error('A session is already starting');
+    const target = this.w.nodes.find((n) => n.node_id === node);
+    const sshId = opts?.sshHostId?.trim() || null;
+    if (!target || target.is_cloud_workspace || (!sshId && !target.allowed_roots.some((root) => inside(root, cwd)))) {
+      throw Error('Select an online machine and allowed workspace');
+    }
+    this.launching.set(true);
+    try {
+      const launchCwd = cwd.trim() || (sshId ? '~' : cwd);
+      const payload: Record<string, unknown> = {
+        op: 'agent.native_spawn',
+        agent,
+        cwd: launchCwd,
+        rows: 24,
+        cols: 80,
+      };
+      if (sshId) payload.ssh_host_id = sshId;
+      if (opts?.initialPrompt?.trim()) payload.initial_prompt = opts.initialPrompt.trim();
+      if (opts?.isolateWorktree && !sshId) {
+        payload.isolate_worktree = true;
+        if (opts.worktreeName?.trim()) payload.worktree_name = opts.worktreeName.trim();
+      }
+      const reply = await this.request(node, payload);
+      if (reply.op !== 'agent.native_spawned') throw Error('Unexpected native agent response');
+      const displayLabel = opts?.label || agent;
+      // Node can publish pty.session_updated before the spawn reply. Keep its live grid.
+      const hydrated = this.panes().find((p) => p.node === node && p.sessionId === reply.pty_session_id);
+      const pane = hydrated ?? new Pane(reply.pty_session_id, node, reply.cwd || launchCwd, agent, 'pty', {
+        sshHostId: sshId,
+        title: displayLabel,
+        parentId: opts?.parentId,
+      });
+      pane.ptyKind = 'agent_native';
+      pane.ownerAgentSessionId = reply.agent_session_id;
+      pane.shellIntegration = 'none';
+      if (!pane.renamed) pane.title.set(displayLabel);
+      if (opts?.stayInTerminalMode) {
+        this.registerPane(pane);
+        this.w.terminalPool.focusPane(pane);
+      } else {
+        this.add(pane, opts?.splitTarget);
+      }
+      if (!hydrated) this.snapshot(pane);
+      return pane;
+    } finally {
+      this.launching.set(false);
+    }
   }
   private async launchDetached(
     kind: 'pty' | 'acp',
@@ -1666,6 +1875,7 @@ export class Studio {
             args: [],
             rows: 24,
             cols: 80,
+            shell_integration: null,
             ...(sshId ? { ssh_host_id: sshId } : {}),
           },
     );
@@ -1752,6 +1962,7 @@ export class Studio {
               args: [],
               rows: 24,
               cols: 80,
+              shell_integration: null,
               ...(sshId ? { ssh_host_id: sshId } : {}),
             },
       );
@@ -2006,7 +2217,10 @@ export class Studio {
       })
         .then(() => {
           setTimeout(() => {
-            if (!p.closed() && this.panes().includes(p)) p.finish('Closed');
+            if (!p.closed() && this.panes().includes(p)) {
+              p.finish('Closed');
+              if (p.kind === 'pty') this.w.terminalPool.markClosed(p.sessionId, null);
+            }
           }, 1500);
         })
         .catch((e) => {
@@ -2139,45 +2353,79 @@ export class Studio {
           elapsed: d.elapsed ?? (d.since ? Date.now() - d.since : undefined),
         });
         break;
-      case 'tool_call_started':
+      case 'tool_call_started': {
+        const nextTool = {
+          callId: e.call_id,
+          kind: e.name,
+          name: e.title || e.name,
+          status: 'pending',
+        };
         turn.data.set({
           ...d,
           tools: {
             ...d.tools,
-            [e.call_id]: {
-              kind: e.name,
-              name: e.title || e.name,
-              status: 'pending',
-            },
+            [e.call_id]: nextTool,
           },
         });
+        if (this.looksLikeCommandTool(nextTool.kind, nextTool.name)) {
+          this.w.terminalPool.recordMirrorCommand(p.node, p.cwd, {
+            callId: e.call_id,
+            command: nextTool.name,
+            status: 'pending',
+            agentSessionId: p.sessionId,
+          });
+        }
         break;
+      }
       case 'tool_call_args_delta': {
         const item = d.tools[e.call_id];
-        if (item)
+        if (item) {
+          const nextArgs = ((item.args ?? '') + e.args_chunk).slice(0, 4096);
           turn.data.set({
             ...d,
             tools: {
               ...d.tools,
-              [e.call_id]: { ...item, args: ((item.args ?? '') + e.args_chunk).slice(0, 4096) },
+              [e.call_id]: { ...item, callId: e.call_id, args: nextArgs },
             },
           });
+          if (this.looksLikeCommandTool(item.kind, item.name)) {
+            const cmd = this.extractMirrorCommand(item.name, nextArgs);
+            this.w.terminalPool.recordMirrorCommand(p.node, p.cwd, {
+              callId: e.call_id,
+              command: cmd,
+              status: item.status,
+              agentSessionId: p.sessionId,
+            });
+          }
+        }
         break;
       }
       case 'tool_call_status': {
         const prev = d.tools[e.call_id];
+        const nextTool = {
+          ...prev,
+          callId: e.call_id,
+          name: prev?.name || e.call_id,
+          status: e.status,
+          preview: e.output_preview ?? prev?.preview,
+        };
         turn.data.set({
           ...d,
           tools: {
             ...d.tools,
-            [e.call_id]: {
-              ...prev,
-              name: prev?.name || e.call_id,
-              status: e.status,
-              preview: e.output_preview ?? prev?.preview,
-            },
+            [e.call_id]: nextTool,
           },
         });
+        if (this.looksLikeCommandTool(nextTool.kind, nextTool.name)) {
+          const cmd = this.extractMirrorCommand(nextTool.name, nextTool.args);
+          this.w.terminalPool.recordMirrorCommand(p.node, p.cwd, {
+            callId: e.call_id,
+            command: cmd,
+            output: nextTool.preview,
+            status: e.status,
+            agentSessionId: p.sessionId,
+          });
+        }
         if (e.locations?.length) turn.locations.set({ ...turn.locations(), [e.call_id]: e.locations });
         break;
       }
@@ -2206,6 +2454,38 @@ export class Studio {
       }
     }
   }
+  private looksLikeCommandTool(kind?: string, name?: string): boolean {
+    const set = new Set([
+      'execute',
+      'bash',
+      'sh',
+      'zsh',
+      'terminal',
+      'run_command',
+      'shell',
+      'cmd',
+      'exec',
+      'local.exec',
+    ]);
+    const k = (kind || '').trim().toLowerCase();
+    const n = (name || '').trim().toLowerCase();
+    if (k.startsWith('browser_') || k.startsWith('computer_') || k === 'activate_tool_group') {
+      return false;
+    }
+    return set.has(k) || set.has(n) || n.startsWith('run ') || n.startsWith('execute ');
+  }
+  private extractMirrorCommand(name: string, args?: string): string {
+    if (args) {
+      try {
+        const parsed = JSON.parse(args) as Record<string, unknown>;
+        const cmd = parsed.command ?? parsed.cmd ?? parsed.script;
+        if (typeof cmd === 'string' && cmd.trim()) return cmd.trim();
+      } catch {
+        /* partial json args */
+      }
+    }
+    return name.replace(/^`|`$/g, '').trim() || 'command';
+  }
   private binary(mode: Mode, b: BinaryPacket) {
     const p = this.panes().find((p) => p.mode === mode && p.sessionId === b.session_id);
     if (!p?.grid || p.closed()) return;
@@ -2223,7 +2503,10 @@ export class Studio {
       p.paint();
       p.touch();
       if (b.kind === 2) {
-        const unfocused = this.focused() !== p || this.w.view() !== 'Studio';
+        const unfocused =
+          this.w.appMode() === 'terminal'
+            ? this.w.terminalPool.focusedSessionId() !== p.sessionId
+            : this.focused() !== p || this.w.view() !== 'Studio';
         if (unfocused && b.payload.length > 0) {
           p.unreadOutput.set(true);
         }

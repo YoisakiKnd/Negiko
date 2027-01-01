@@ -675,7 +675,7 @@ export function DataTab(props: { w: Workspace }) {
   );
 }
 
-const version = 'v0.1.0-alpha.1';
+const version = 'v0.1.0-alpha.2';
 const runtime = 'Longbridge NSH 0.10.1';
 
 export function AboutTab(props: { w: Workspace }) {

@@ -7,6 +7,30 @@ import { colors } from '../theme';
 import { t } from '../i18n';
 import { Icon, type Glyph } from './icons';
 
+export const typeScale = {
+  xs: 11,
+  sm: 12,
+  base: 13,
+  lg: 15,
+  xl: 20,
+} as const;
+
+export const radii = {
+  control: 6,
+  panel: 10,
+  modal: 14,
+} as const;
+
+function contrastInkFor(hex: string): string {
+  const m = hex.trim().match(/^#([0-9a-fA-F]{6})/);
+  if (!m) return '#FFFFFF';
+  const r = parseInt(m[1].slice(0, 2), 16) / 255;
+  const g = parseInt(m[1].slice(2, 4), 16) / 255;
+  const b = parseInt(m[1].slice(4, 6), 16) / 255;
+  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  return lum > 0.44 ? '#04140E' : '#FFFFFF';
+}
+
 export const row = { flexDirection: 'row', alignItems: 'center', gap: 8 } as const;
 export const wrap = { ...row, flexWrap: 'wrap' } as const;
 
@@ -15,7 +39,7 @@ export const card = {
   get borderColor() {
     return colors().line;
   },
-  borderRadius: 12,
+  borderRadius: radii.panel,
   borderCurve: 'continuous' as const,
   padding: 14,
   gap: 10,
@@ -25,7 +49,7 @@ export const card = {
 } as const;
 
 export const label = {
-  fontSize: 12,
+  fontSize: typeScale.sm,
   fontWeight: 500,
   fontSmoothing: 'antialiased' as const,
   get color() {
@@ -53,27 +77,28 @@ export function Action(p: {
     ? sz === 'xs'
       ? 5
       : sz === 'md'
-        ? 9
+        ? 8
         : 6
     : sz === 'xs'
-      ? 7
+      ? 8
       : sz === 'md'
         ? 12
-        : 9;
+        : 10;
   const padY = p.compact
     ? sz === 'xs'
       ? 4
       : sz === 'md'
-        ? 8
-        : 6
+        ? 6
+        : 5
     : sz === 'xs'
       ? 4
       : sz === 'md'
-        ? 8
-        : 6;
-  const fontSize = sz === 'xs' ? 11.5 : sz === 'md' ? 13.5 : 12.5;
-  const iconSize = sz === 'xs' ? 13 : sz === 'md' ? 16 : 15;
-  const radius = p.pill ? 999 : p.primary ? 9 : sz === 'xs' ? 6 : 7;
+        ? 6
+        : 5;
+  const minHeight = sz === 'xs' ? 26 : sz === 'md' ? 32 : 30;
+  const fontSize = sz === 'xs' ? typeScale.xs : sz === 'md' ? typeScale.base : typeScale.sm;
+  const iconSize = sz === 'xs' ? 13 : sz === 'md' ? 15 : 14;
+  const radius = p.pill ? 999 : radii.control;
 
   const bg = () => {
     if (p.primary || variant === 'solid') return p.danger ? colors().danger : colors().accent;
@@ -89,13 +114,13 @@ export function Action(p: {
     return colors().hover;
   };
   const fg = () => {
-    if (p.primary || variant === 'solid') return '#FFFFFF';
+    if (p.primary || variant === 'solid') return contrastInkFor(bg());
     if (p.danger) return colors().danger;
     if (p.active) return colors().ink;
     return colors().ink;
   };
   const iconColor = () => {
-    if (p.primary || variant === 'solid') return '#FFFFFF';
+    if (p.primary || variant === 'solid') return contrastInkFor(bg());
     if (p.danger) return colors().danger;
     if (p.active) return colors().ink;
     return colors().secondary;
@@ -131,6 +156,7 @@ export function Action(p: {
       }}
       style={{
         ...row,
+        minHeight,
         gap: sz === 'xs' ? 4 : 6,
         paddingHorizontal: padX,
         paddingVertical: padY,
@@ -185,13 +211,13 @@ export function Field(p: {
         onChange={(e) => p.value.set(e.value)}
         onSubmit={() => p.submit?.()}
         style={{
-          height: 34,
-          fontSize: 13,
+          height: 36,
+          fontSize: typeScale.base,
           color: colors().ink,
           placeholderColor: colors().muted,
           paddingHorizontal: 10,
           paddingVertical: 6,
-          borderRadius: 8,
+          borderRadius: radii.control,
           borderCurve: 'continuous',
           borderWidth: 1,
           borderColor: colors().lineStrong,
@@ -233,7 +259,7 @@ export function Sheet(p: {
           backgroundColor: colors().card,
           borderWidth: 1,
           borderColor: colors().lineStrong,
-          borderRadius: 16,
+          borderRadius: radii.modal,
           borderCurve: 'continuous',
           boxShadow: colors().shadowLg,
           padding: 18,
@@ -244,7 +270,7 @@ export function Sheet(p: {
           <Text
             style={{
               flex: 1,
-              fontSize: 16,
+              fontSize: typeScale.lg,
               fontWeight: 700,
               color: colors().ink,
               fontSmoothing: 'antialiased',

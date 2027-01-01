@@ -333,12 +333,24 @@ export function CommandPalette(props: { w: Workspace; close: () => void }) {
         run: () => w.openInspectorTab('Recipes'),
       },
       {
+        id: 'switch-app-mode',
+        group: gView,
+        label: t('palette.cmd.switchAppMode'),
+        keywords: 'terminal ai workbench mode switch 终端 工作台 切换',
+        icon: 'terminal',
+        shortcut: '⌘⇧E',
+        run: () => w.toggleAppMode(),
+      },
+      {
         id: 'switch-studio',
         group: gView,
         label: t('palette.cmd.switchStudio'),
         keywords: 'studio workspace 工作台 切换',
         icon: 'studio',
-        run: () => w.view.set('Studio'),
+        run: () => {
+          w.setAppMode('ai');
+          w.setAiView('Studio');
+        },
       },
       {
         id: 'switch-bot',
@@ -346,7 +358,10 @@ export function CommandPalette(props: { w: Workspace; close: () => void }) {
         label: t('palette.cmd.switchBot'),
         keywords: 'bot assistant chat 助手 切换',
         icon: 'bot',
-        run: () => w.view.set('Bot'),
+        run: () => {
+          w.setAppMode('ai');
+          w.setAiView('Bot');
+        },
       },
       {
         id: 'quick-chat',

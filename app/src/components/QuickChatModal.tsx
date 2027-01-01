@@ -25,6 +25,7 @@ export function QuickChatSurface(props: { w: Workspace }) {
 
   const close = () => {
     w.quickChatOpen.set(false);
+    w.quakeQuickAskOpen.set(false);
   };
 
   const captureFrontWindow = () => {
@@ -157,6 +158,8 @@ export function QuickChatSurface(props: { w: Workspace }) {
     w.activeRoom.set(null);
     w.view.set('Bot');
     w.quickChatOpen.set(false);
+    w.quakeQuickAskOpen.set(false);
+    w.quakeTerminalOpen.set(false);
     if (desktopAvailable) {
       try {
         const main = Window.get('main');

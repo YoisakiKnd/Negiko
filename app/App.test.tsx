@@ -4,6 +4,7 @@ import { hubOrigin } from './src/Transport';
 import type { Provider } from './src/types';
 
 const base = 'http://127.0.0.1:8787/api/v1/';
+const waitingNativeId = '09913c6e-f026-4921-be88-63f459ea6244';
 const user = { id: 'u', username: 'operator', role: 'admin', daily_token_quota: null };
 async function signedIn(
   platform: 'macos' | 'ios' = 'ios',
@@ -180,9 +181,10 @@ test('Production App mounts, connects the embedded Node and runs a local PTY', a
   await app.press('Close');
   await app.press('Studio');
   await app.press('+ Terminal');
+  await app.waitFor('launch-columns-modal');
   const windows = process.platform === 'windows';
   await app.type('shell', windows ? 'cmd.exe' : '/bin/sh');
-  await app.press('Open terminal');
+  await app.press('launcher-submit');
   await app.waitFor('terminal-grid');
   // The literal marker is absent from the command echoed by the PTY.
   await app.paste('terminal-input', {
@@ -340,7 +342,8 @@ async function terminal(platform: 'ios' | 'macos' = 'ios') {
   await app.press('Close');
   await app.press('Studio');
   await app.press('+ Terminal');
-  await app.press('Open terminal');
+  await app.waitFor('launch-columns-modal');
+  await app.press('launcher-submit');
   await app.waitFor('terminal-grid');
   return app;
 }
@@ -472,10 +475,13 @@ test('Single, Split and Grid retain PTYs, the attached recipe and ACP priority',
   await app.waitFor('watch · Build Mac');
   await runCmd(app, 'layout-4');
   await app.press('+ Terminal');
-  await app.press('Open terminal');
+  await app.waitFor('launch-columns-modal');
+  await app.press('launcher-submit');
   await app.press('+ ACP Agent');
-  await app.press('codex');
-  await app.press('Start agent');
+  await app.waitFor('launch-columns-modal');
+  await app.press('launcher-item-agent-codex');
+  await app.press('launcher-mode-structured');
+  await app.press('launcher-submit');
   await app.type('acp-input', 'Add tests');
   await app.press('Prompt');
   await app.waitFor('Quick approve');
@@ -503,7 +509,7 @@ test('Production App seeds a sandboxed Bot and switches Obsidian, Light and Syst
   const data = JSON.parse(app.storage()['negiko.local.bots']);
   expect(data[0].name).toBe('Negiko');
   expect(data[0].workspace_dir).toContain('workspaces');
-  expect(app.viewStyle('app-shell')!.backgroundColor).toBe('#16161bff');
+  expect(app.viewStyle('app-shell')!.backgroundColor).toBe('#101217ff');
   await app.press('Settings');
   await app.waitFor('settings-sidebar');
   await app.press('Appearance');
@@ -753,26 +759,30 @@ test('Studio v2 pins nested projects, creates subfolders, filters and prefills n
   await app.waitFor('work');
   await app.waitFor('Tab 1');
   await app.press('Pin workspace');
-  await app.press('Browse subfolders');
-  await app.press('id:workspace-picker >> projects');
-  await app.press('app-a');
-  await app.waitFor('Selected: /work/projects/app-a');
-  await app.press('..');
-  await app.waitFor('Selected: /work/projects');
-  await app.press('app-a');
-  await app.waitFor('Selected: /work/projects/app-a');
-  await app.press('Pin project');
+  await app.waitFor('launch-columns-modal');
+  await app.waitFor('launcher-enter-projects');
+  await app.press('launcher-enter-projects');
+  await app.waitFor('launcher-folder-app-a');
+  await app.press('launcher-folder-app-a');
+  await app.waitFor('Current: /work/projects/app-a');
+  await app.press('launcher-up-btn');
+  await app.waitFor('Current: /work');
+  await app.press('launcher-enter-projects');
+  await app.waitFor('launcher-folder-app-a');
+  await app.press('launcher-folder-app-a');
+  await app.waitFor('Current: /work/projects/app-a');
+  await app.press('launcher-submit');
   await app.waitUntil(() => historyOf(app).pins[0]?.path === '/work/projects/app-a');
   // In P2 Project-Folder Tree mode, both pinned project and other project sessions stay visible!
   await app.waitFor('app-a');
   expect(app.texts()).toContain('Tab 1');
   await app.press('+ Terminal');
-  await app.waitFor('Selected: /work/projects/app-a');
-  await app.press('Browse subfolders');
-  await app.type('folder-name', 'child');
-  await app.press('Create subfolder');
-  await app.waitFor('Selected: /work/projects/app-a/child');
-  await app.press('Open terminal');
+  await app.waitFor('Current: /work/projects/app-a');
+  await app.press('launcher-new-folder-btn');
+  await app.type('launcher-new-folder-input', 'child');
+  await app.press('launcher-create-folder-confirm');
+  await app.waitFor('Current: /work/projects/app-a/child');
+  await app.press('launcher-submit');
   await app.waitFor('Tab 2');
   expect(historyOf(app).sessions.some((s) => s.cwd === '/work/projects/app-a/child')).toBe(true);
   // Collapsing app-a hides Tab 2 while keeping Tab 1 visible under work
@@ -782,7 +792,7 @@ test('Studio v2 pins nested projects, creates subfolders, filters and prefills n
   await app.press('toggle-project-n1-/work/projects/app-a');
   await app.waitFor('Tab 2');
   await app.press('launch-in-n1-/work/projects/app-a');
-  await app.waitFor('Selected: /work/projects/app-a');
+  await app.waitFor('Current: /work/projects/app-a');
 });
 test('Studio v2 DispatchSheet targets a nested Bot subproject and uses the handoff title', async () => {
   const app = await signedIn();
@@ -855,8 +865,8 @@ test('Studio v2 parent, child and recipe PTY survive layout changes and collapse
   await app.waitFor('work');
   const root = historyOf(app).sessions[0];
   await runCmd(app, 'subsession');
-  await app.waitFor('Selected: /work');
-  await app.press('Open terminal');
+  await app.waitFor('Current: /work');
+  await app.press('launcher-submit');
   await app.waitFor('Tab 2');
   await app.waitUntil(() =>
     historyOf(app).sessions.some((x) => x.title === 'Tab 2' && x.parentId === root.id),
@@ -893,8 +903,10 @@ test('Studio v2 ACP sends image, text file and searchable workspace mention, rev
   await app.press('Close');
   await app.press('Studio');
   await app.press('+ ACP Agent');
-  await app.press('codex');
-  await app.press('Start agent');
+  await app.waitFor('launch-columns-modal');
+  await app.press('launcher-item-agent-codex');
+  await app.press('launcher-mode-structured');
+  await app.press('launcher-submit');
   await app.waitFor('acp-input');
   const png = Uint8Array.from(
     atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='),
@@ -1013,13 +1025,15 @@ test('Studio v2 compact drawer, rename, dock toggle and project unpin', async ()
   await app.waitFor('Sessions');
   await app.press('Sessions');
   await app.press('Pin workspace');
-  await app.press('Pin project');
+  await app.waitFor('launch-columns-modal');
+  await app.press('launcher-submit');
   await app.waitFor('Sessions');
   await app.press('Sessions');
   await app.press('Unpin workspace');
   await app.waitUntil(() => historyOf(app).pins.length === 0);
   await app.press('+ Terminal');
-  await app.press('Open terminal');
+  await app.waitFor('launch-columns-modal');
+  await app.press('launcher-submit');
   await app.waitFor('terminal-grid');
   // At narrow viewport (710px), right inspector stays collapsed until toggled on/off
   expect(app.layout('workspace-inspector')).toBeNull();
@@ -1042,8 +1056,9 @@ test('Stage 3 Studio CLI controls: Pi RPC model/thinking/mode, Plan, slash autoc
   await app.press('Close');
   await app.press('Studio');
   await app.press('+ ACP Agent');
-  await app.press('pi');
-  await app.press('Start agent');
+  await app.waitFor('launch-columns-modal');
+  await app.press('launcher-item-agent-pi');
+  await app.press('launcher-submit');
   await app.waitFor('cli-control-bar');
   // CLI control bar lives inside the bottom composer toolbar below the text input
   expect(app.layout('cli-control-bar')!.y).toBeGreaterThanOrEqual(app.layout('acp-input')!.y);
@@ -1181,8 +1196,10 @@ test('Stage 3 Studio WorkspaceInspector Files Editor/Save, Git Diff/Stage/Commit
   await app.press('Close');
   await app.press('Studio');
   await app.press('+ ACP Agent');
-  await app.press('codex');
-  await app.press('Start agent');
+  await app.waitFor('launch-columns-modal');
+  await app.press('launcher-item-agent-codex');
+  await app.press('launcher-mode-structured');
+  await app.press('launcher-submit');
   await app.waitFor('acp-input');
   await app.waitFor('cli-control-bar');
 
@@ -1234,10 +1251,12 @@ test('Stage 3 Studio WorkspaceInspector Files Editor/Save, Git Diff/Stage/Commit
 
   // Sub-agent dispatch with worktree isolation + completion report rollup
   await runCmd(app, 'subsession');
-  await app.press('Isolate in new Git Worktree');
-  await app.type('launch-worktree-name', 'sub-iso');
-  await app.type('subagent-prompt', 'build module');
-  await app.press('Dispatch sub-agent');
+  await app.waitFor('launch-columns-modal');
+  await app.press('launcher-mode-structured');
+  await app.press('launcher-worktree-flag');
+  await app.type('launcher-worktree-name', 'sub-iso');
+  await app.type('launcher-initial-prompt', 'build module');
+  await app.press('launcher-submit');
   await app.waitUntil(() => app.texts().join(' ').includes('Sub-agent Report'));
   expect(app.texts().join(' ')).toContain('Sub-agent finished: build module');
   expect(app.texts().join(' ')).toContain('sub_result.rs');
@@ -1467,10 +1486,12 @@ test('Studio P2 Project-Folder Tree in default zh-CN', async () => {
 
   // Launch pre-targeted to app-a via launch-in-...
   await app.press('launch-in-n1-/work/projects/app-a');
-  await app.waitFor('启动 CLI 智能体');
-  await app.waitFor('当前已选：/work/projects/app-a');
-  await app.press('codex');
-  await app.press('启动智能体');
+  await app.waitFor('launch-columns-modal');
+  await app.waitFor('当前：/work/projects/app-a');
+  await app.press('launcher-item-agent-codex');
+  await app.waitFor('launcher-mode-structured');
+  await app.press('launcher-mode-structured');
+  await app.press('launcher-submit');
   await app.waitFor('acp-input');
   expect(app.texts()).toContain('刚刚');
 });
@@ -1486,8 +1507,8 @@ test('Stage M1: Pure-P2 brand icons, terminal search pill, multiline paste guard
 
   // Launch a terminal directly from the project folder row micro-icon
   await app.press('launch-pty-in-n1-/work');
-  await app.waitFor('Selected: /work');
-  await app.press('Open terminal');
+  await app.waitFor('Current: /work');
+  await app.press('launcher-submit');
   await app.waitFor('terminal-grid');
 
   // Feed OSC 133 command markers + searchable lines (Scenario echoes stdin to PTY stdout)
@@ -1574,7 +1595,8 @@ test('Stage M2: Foreground process close protection dialog', async () => {
   await app.press('Studio');
 
   await app.press('+ Terminal');
-  await app.press('Open terminal');
+  await app.waitFor('launch-columns-modal');
+  await app.press('launcher-submit');
   await app.waitFor('terminal-grid');
 
   // Simulate active foreground job "cargo" in this PTY
@@ -1672,7 +1694,8 @@ test('Stage M3: Zero-sysinfo Monitor tab (local + remote SSH), zero-idle polling
 
   // 1. Open local Terminal #1
   await app.press('launch-pty-in-n1-/work');
-  await app.press('打开终端');
+  await app.waitFor('launch-columns-modal');
+  await app.press('launcher-submit');
   await app.waitFor('terminal-grid');
   const term1 = historyOf(app).sessions[0];
 
@@ -1767,7 +1790,8 @@ test('Stage M4: Multi-Tab Bar, MRU toggle (⌘⌥M) & pinned-tab close protectio
 
   // Launch first terminal -> creates Tab 1 in studio-tab-bar
   await app.press('launch-pty-in-n1-/work');
-  await app.press('打开终端');
+  await app.waitFor('launch-columns-modal');
+  await app.press('launcher-submit');
   await app.waitFor('studio-tab-bar');
   await app.waitFor('new-studio-tab');
   const firstId = historyOf(app).sessions[0].id;
@@ -1825,7 +1849,8 @@ test('Stage M4: Arbitrary nested hybrid split tree (2 PTY + 1 Harness), OSC 7 CW
 
   // 1. Open Terminal #1 in /work and emit OSC 7 shell_cwd -> /work/projects/app-a
   await app.press('launch-pty-in-n1-/work');
-  await app.press('打开终端');
+  await app.waitFor('launch-columns-modal');
+  await app.press('launcher-submit');
   await app.waitFor('terminal-grid');
   const p1 = historyOf(app).sessions[0];
   await app.paste('terminal-input', {
@@ -1843,9 +1868,11 @@ test('Stage M4: Arbitrary nested hybrid split tree (2 PTY + 1 Harness), OSC 7 CW
 
   // 3. Split Terminal #2 vertically with a Harness CLI agent (`codex`) -> 3-pane hybrid nested binary split tree!
   await app.press('split-harness-' + p2.id);
-  await app.waitFor('启动 CLI 智能体');
-  await app.press('codex');
-  await app.press('启动智能体');
+  await app.waitFor('launch-columns-modal');
+  await app.press('launcher-item-agent-codex');
+  await app.waitFor('launcher-mode-structured');
+  await app.press('launcher-mode-structured');
+  await app.press('launcher-submit');
   await app.waitFor('acp-input');
   const p3 = historyOf(app).sessions.find((s) => s.kind === 'acp')!;
   expect(p3.cwd).toBe('/work/projects/app-a');
@@ -1877,12 +1904,16 @@ test('Stage M4: Save & 1-click restore Named Workspace Template (multi-tab + hyb
 
   // Build a 2-tab workspace: Tab 1 (pinned, hybrid Terminal + codex split) + Tab 2 (Terminal)
   await app.press('launch-pty-in-n1-/work');
-  await app.press('打开终端');
+  await app.waitFor('launch-columns-modal');
+  await app.press('launcher-submit');
   await app.waitFor('terminal-grid');
 
   await runCmd(app, 'split-harness');
-  await app.press('codex');
-  await app.press('启动智能体');
+  await app.waitFor('launch-columns-modal');
+  await app.press('launcher-item-agent-codex');
+  await app.waitFor('launcher-mode-structured');
+  await app.press('launcher-mode-structured');
+  await app.press('launcher-submit');
   await app.waitFor('acp-input');
   await app.waitFor('×2');
 
@@ -1934,7 +1965,8 @@ test('Congminal UI polish: zero legacy terminal toolbar, collapsed clean Inspect
 
   // Launch single-pane terminal -> clean Congminal chrome without triple-stacked toolbars
   await app.press('launch-pty-in-n1-/work');
-  await app.press('打开终端');
+  await app.waitFor('launch-columns-modal');
+  await app.press('launcher-submit');
   await app.waitFor('terminal-grid');
 
   const texts = app.texts();
@@ -1996,11 +2028,13 @@ test('VS Code Source Control (empty repo init, branch popover, commits, stash, d
 
   // 2. Open terminal in non-git folder /work/projects/norepo -> clean empty-repo state + Initialize Repository
   await app.press('+ Terminal');
-  await app.press('浏览子目录');
-  await app.press('id:workspace-picker >> projects');
-  await app.press('norepo');
-  await app.waitFor('当前已选：/work/projects/norepo');
-  await app.press('打开终端');
+  await app.waitFor('launch-columns-modal');
+  await app.waitFor('launcher-enter-projects');
+  await app.press('launcher-enter-projects');
+  await app.waitFor('launcher-folder-norepo');
+  await app.press('launcher-folder-norepo');
+  await app.waitFor('当前：/work/projects/norepo');
+  await app.press('launcher-submit');
   await app.waitFor('terminal-grid');
 
   await app.press('toggle-inspector');
@@ -2015,7 +2049,8 @@ test('VS Code Source Control (empty repo init, branch popover, commits, stash, d
 
   // 3. Open terminal in /work repo -> verify Branch Popover, Commits accordion + diff, Stash, and 2-step Discard
   await app.press('launch-pty-in-n1-/work');
-  await app.press('打开终端');
+  await app.waitFor('launch-columns-modal');
+  await app.press('launcher-submit');
   await app.waitFor('git-branch-trigger');
   expect(app.texts()).toContain('源代码管理 (1)');
 
@@ -2070,8 +2105,10 @@ test('UI craft polish: centered CommandPalette overlay, quiet file-read vs expan
   // 2. Start codex in zh-CN -> verify quiet file-read trace vs expandable shell command card,
   // localized composer ghost dropdowns, and zero IDE: VS Code row or teal ACP badge
   await app.press('+ ACP Agent');
-  await app.press('codex');
-  await app.press('启动智能体');
+  await app.waitFor('launch-columns-modal');
+  await app.press('launcher-item-agent-codex');
+  await app.press('launcher-mode-structured');
+  await app.press('launcher-submit');
   await app.waitFor('acp-input');
   expect(app.texts()).toContain('思考 · 高');
   expect(app.texts()).toContain('模式 · 默认');
@@ -2194,7 +2231,8 @@ test('v6: Token Savings Ledger, ComputerUse Doctor, External CLI MCP Proxy, Lazy
   // 3. SSH Askpass modal: centered dialog handling ssh.auth_prompt -> ssh.auth_reply
   await local.press('Studio');
   await local.press('+ Terminal');
-  await local.press('打开终端');
+  await local.waitFor('launch-columns-modal');
+  await local.press('launcher-submit');
   await local.waitFor('terminal-grid');
   await local.paste('terminal-input', { text: ':askpass' });
   await local.waitFor('ssh-auth-dialog');
@@ -2396,7 +2434,8 @@ test('v7 Productivity Suite: Artifacts, Window Capture, Universal @Mention, In-f
   // 7. Studio: Active Local Port pill (:5173) + Git AI Commit Message + Inspector Artifacts tab
   await app.press('Studio');
   await app.press('launch-pty-in-n1-/work');
-  await app.press('打开终端');
+  await app.waitFor('launch-columns-modal');
+  await app.press('launcher-submit');
   await app.waitFor('terminal-grid');
   await app.waitFor('active-port-pill');
   expect(app.texts().join(' ')).toContain(':5173');
@@ -2501,7 +2540,7 @@ for (const locale of ['zh-CN', 'en']) {
     const info = JSON.parse(app.clipboard()!);
     expect(info.locale).toBe(locale);
     expect(info.policy).toBe('full_trust');
-    expect(info.version).toBe('v0.1.0-alpha.1');
+    expect(info.version).toBe('v0.1.0-alpha.2');
   });
 }
 
@@ -2573,9 +2612,9 @@ test('Desktop: Mobile QR pairing center, LAN gateway, device trust/revoke & Abou
   // Verify the release version in About and diagnostics JSON.
   await app.press('About');
   await app.waitFor('settings-page-about');
-  expect(app.texts()).toContain('v0.1.0-alpha.1');
+  expect(app.texts()).toContain('v0.1.0-alpha.2');
   await app.press('copy-diagnostics-btn');
-  expect(JSON.parse(app.clipboard()!).version).toBe('v0.1.0-alpha.1');
+  expect(JSON.parse(app.clipboard()!).version).toBe('v0.1.0-alpha.2');
 });
 
 test('v0.2.0 fresh mobile install can sign into a Hub and work without a desktop', async () => {
@@ -2617,7 +2656,7 @@ test('v0.2.0 iOS Mobile: 4-tab shell, unified Cloud/Desktop/SSH Hosts, Cloud Git
     width: 390,
     height: 844,
     platform: 'ios',
-    host: { params: { localScenario: true, withCloudServer: true } },
+    host: { params: { localScenario: true, withCloudServer: true, withWaitingNativeAgent: true, requireSignedApproval: true } },
     storage: { 'negiko.locale': 'zh-CN' },
   });
   await app.waitFor('mobile-shell');
@@ -2662,6 +2701,11 @@ test('v0.2.0 iOS Mobile: 4-tab shell, unified Cloud/Desktop/SSH Hosts, Cloud Git
   expect(app.texts().join(' ')).toContain('Run production migration');
   await app.press('mobile-approve-once-req-mobile-deploy-1');
   await app.waitUntil(() => app.layout('mobile-approval-card-req-mobile-deploy-1') === null);
+  // The state event and the pending list refer to one signed approval, not two cards.
+  await app.waitFor('mobile-approval-card-' + waitingNativeId);
+  expect(app.layout('mobile-approval-card-native-' + waitingNativeId)).toBeNull();
+  await app.press('native-agent-deny-' + waitingNativeId);
+  await app.waitUntil(() => app.layout('mobile-approval-card-' + waitingNativeId) === null);
 
   // 5. Open Studio PTY, operate Congminal Mobile keybar (Ctrl+C + Send to AI)
   await app.press('mobile-tab-studio');
@@ -2773,14 +2817,17 @@ test('v0.3-C: Studio Live Dev Preview (<WebView> fallback) + Click-to-Prompt Ele
 
   // Open a PTY terminal so :5173 active port pill appears, plus an ACP agent pane
   await app.press('launch-pty-in-local-/work');
-  await app.press('打开终端');
+  await app.waitFor('launch-columns-modal');
+  await app.press('launcher-submit');
   await app.waitFor('terminal-grid');
   await app.waitFor('active-port-pill');
 
   // Open an ACP agent tab in Studio so we can insert picked element context into its composer
   await app.press('+ ACP Agent');
-  await app.press('codex');
-  await app.press('启动智能体');
+  await app.waitFor('launch-columns-modal');
+  await app.press('launcher-item-agent-codex');
+  await app.press('launcher-mode-structured');
+  await app.press('launcher-submit');
   await app.waitFor('acp-input');
 
   // Clicking :5173 port pill automatically opens Inspector -> Artifacts -> Live Web Preview
@@ -2899,4 +2946,301 @@ test('v0.3-C: Settings Channels (Telegram + Test Send), Voice (TTS Preview) & Co
   await app.waitUntil(() => app.texts().join(' ').includes('Alpha saw 1 messages'));
   await app.waitFor('msg-tts-1');
   await app.press('msg-tts-1');
+});
+
+test('alpha.2 (a): Mode switcher ⌘⇧E round-trip shares exact PTY session_id, remembers AI page & shows agent.states badge', async () => {
+  await using app = await open('./tests/Scenario.tsx', {
+    width: 1220,
+    height: 900,
+    platform: 'macos',
+    host: { params: { localScenario: true, withRunningAgent: true } },
+    storage: { 'negiko.locale': 'en' },
+  });
+
+  // First launch defaults to AI Workbench (Bot), with running agent count badge from agent.states
+  await app.waitFor('app-mode-switcher');
+  await app.waitFor('app-mode-ai-badge');
+  expect(app.texts()).toContain('1');
+
+  // Switch to Studio and open a PTY session
+  await app.press('Studio');
+  await app.press('+ Terminal');
+  await app.waitFor('launch-columns-modal');
+  await app.press('launcher-submit');
+  await app.waitFor('terminal-grid');
+
+  const localStudio = JSON.parse(app.storage()['negiko.studio.local'] || '{"sessions":[]}');
+  const sid: string = localStudio.sessions[0].id;
+  expect(sid).toBeTruthy();
+  expect(app.layout('tile-' + sid)).toBeTruthy();
+
+  // Switch to Daily Terminal mode via ⌘⇧E -> exact same session_id is mounted & visible, no AI sidebar
+  await app.keyboard.press('mod+shift+e');
+  await app.waitFor('terminal-mode-view');
+  await app.waitFor('terminal-mode-pane-' + sid);
+  await app.waitFor('terminal-status-bar');
+  expect(app.storage()['negiko.app.mode']).toBe('terminal');
+  expect(app.layout('ssh-hosts-section')).toBeNull();
+
+  // Running agent pill appears at titlebar right in terminal mode; clicking returns to AI Workbench -> Studio!
+  await app.waitFor('terminal-running-agent-pill');
+  expect(app.texts().join(' ')).toContain('Codex');
+  await app.press('terminal-running-agent-pill');
+  await app.waitFor('tile-' + sid);
+  expect(app.storage()['negiko.app.mode']).toBe('ai');
+
+  // Round-trip back via ⌘⇧E and verify Studio remembers Studio page (not reset to Bot)
+  await app.keyboard.press('mod+shift+e');
+  await app.waitFor('terminal-mode-pane-' + sid);
+  await app.keyboard.press('mod+shift+e');
+  await app.waitFor('tile-' + sid);
+});
+
+test('alpha.2 (b): Three-column launcher Cloud mkdir + Codex native_spawn, Local pin, SSH terminal, offline disabled & Esc/Enter', async () => {
+  await using app = await open('./tests/Scenario.tsx', {
+    width: 1240,
+    height: 920,
+    platform: 'macos',
+    host: { params: { localScenario: true, withCloudServer: true, withOfflineNode: true } },
+    storage: { 'negiko.locale': 'zh-CN' },
+  });
+
+  await app.waitFor('app-mode-switcher');
+  await app.press('Studio');
+  await app.waitFor('ssh-hosts-section');
+
+  // 1. Open launcher via ⌘N -> verify Esc closes it
+  await app.keyboard.press('mod+n');
+  await app.waitFor('launch-columns-modal');
+  await app.keyboard.press('escape');
+  await app.waitUntil(() => !app.layout('launch-columns-modal'));
+
+  // 2. Open launcher -> offline machine cannot be selected; Cloud -> create folder -> Codex Terminal Mode -> native_spawn
+  await app.keyboard.press('mod+n');
+  await app.waitFor('launch-columns-modal');
+  await app.waitFor('launcher-machine-cloud-server');
+  await app.waitFor('launcher-machine-offline-box');
+  await app.waitFor('launcher-machine-ssh-gpu-box');
+  await app.waitFor('launcher-machine-local');
+
+  // Select Cloud first, then attempt clicking offline machine -> selection must remain on Cloud
+  await app.press('launcher-machine-cloud-server');
+  await app.waitFor('当前：/work');
+  await app.press('launcher-machine-offline-box');
+  expect(app.texts().join(' ')).toContain('Self-Hosted Cloud');
+
+  // Create folder in Cloud
+  await app.press('launcher-new-folder-btn');
+  await app.type('launcher-new-folder-input', 'cloud-proj');
+  await app.press('launcher-create-folder-confirm');
+  await app.waitFor('当前：/work/cloud-proj');
+
+  // Cloud tenants are sandboxed. Launch the native TUI only on a capable machine.
+  await app.press('launcher-item-agent-codex');
+  expect(app.layout('launcher-mode-native')).toBeNull();
+  await app.press('launcher-machine-local');
+  await app.waitFor('当前：/work');
+  await app.waitFor('launcher-folder-projects');
+  await app.press('launcher-folder-projects');
+  await app.waitFor('当前：/work/projects');
+  await app.press('launcher-item-agent-codex');
+  await app.waitFor('launcher-mode-native');
+  await app.keyboard.press('enter');
+  await app.waitUntil(() => !app.layout('launch-columns-modal'));
+  await app.waitFor('terminal-grid');
+
+  // Verify native PTY pane opened with native_spawn snapshot
+  await runCmd(app, 'terminal-transcript');
+  await app.waitUntil(() => app.texts().join(' ').includes('native:codex:/work/projects'));
+  await app.press('Close');
+  expect(JSON.parse(app.storage()['negiko.studio.local']).sessions.length).toBe(1);
+
+  // 3. The launcher remembers the local folder. Pin it without spawning again.
+  await app.press('Pin workspace');
+  await app.waitFor('launch-columns-modal');
+  await app.press('launcher-machine-local');
+  await app.waitFor('当前：/work/projects');
+  await app.press('launcher-item-pin');
+  await app.press('launcher-submit');
+  await app.waitUntil(() => !app.layout('launch-columns-modal'));
+  await app.waitFor('project-local-/work/projects');
+
+  // 4. SSH host -> terminal
+  await app.press('+ Terminal');
+  await app.waitFor('launch-columns-modal');
+  await app.press('launcher-machine-ssh-gpu-box');
+  await app.waitFor('当前：/srv/train');
+  await app.press('launcher-item-term');
+  await app.press('launcher-submit');
+  await app.waitUntil(() => !app.layout('launch-columns-modal'));
+  await app.waitFor('terminal-grid');
+});
+
+test('alpha.2 (c): Settings Terminal page toggles shell_integration via settings.patch & honors startup mode', async () => {
+  await using app = await open('./tests/Scenario.tsx', {
+    width: 1180,
+    height: 900,
+    platform: 'macos',
+    host: { params: { localScenario: true } },
+    storage: { 'negiko.locale': 'zh-CN' },
+  });
+
+  // Open Settings -> Terminal page (right after General)
+  await app.press('Settings');
+  await app.waitFor('settings-sidebar');
+  await app.press('Terminal');
+  await app.waitFor('settings-page-terminal');
+  await app.waitFor('terminal-switcher-shortcut-keycap');
+  expect(app.texts()).toContain('⌘⇧E');
+
+  // Toggle Shell Integration switch -> sends settings.patch { terminal: { shell_integration: false } }
+  await app.press('terminal-shell-integration-switch');
+  await app.waitUntil(() => {
+    const raw = app.storage()['negiko.v7.settings'];
+    return !!raw && JSON.parse(raw).terminal?.shell_integration === false;
+  });
+
+  // Close & reopen Settings -> settings.get from node confirms settings.patch persisted on node
+  await app.press('Close');
+  await app.press('Settings');
+  await app.press('Terminal');
+  await app.waitFor('settings-page-terminal');
+  expect(JSON.parse(app.storage()['negiko.v7.settings']).terminal?.shell_integration).toBe(false);
+
+  // Set Startup Mode to Daily Terminal
+  await app.press('terminal-startup-terminal');
+  await app.waitUntil(() => {
+    const raw = app.storage()['negiko.terminal.prefs'];
+    return !!raw && JSON.parse(raw).startupMode === 'terminal';
+  });
+
+  // Fresh launch honoring startupMode === 'terminal' opens directly in Daily Terminal mode
+  const savedStorage = { ...app.storage() };
+  await using relaunched = await open('./tests/Scenario.tsx', {
+    width: 1180,
+    height: 900,
+    platform: 'macos',
+    host: { params: { localScenario: true } },
+    storage: savedStorage,
+  });
+  await relaunched.waitFor('terminal-mode-view');
+  await relaunched.waitFor('terminal-status-bar');
+});
+
+test('alpha.2 (d): Command Blocks filters, Inline AI Ghost Paste (no newline), Mirror Blocks & Workspace Terminal Drawer', async () => {
+  await using app = await open('./tests/Scenario.tsx', {
+    width: 1240,
+    height: 920,
+    platform: 'macos',
+    host: { params: { localScenario: true, withSampleBlocks: true } },
+    storage: { 'negiko.locale': 'zh-CN' },
+  });
+
+  // 1. Studio PTY renders OSC 133 Command Blocks strip with source filters
+  await app.press('Studio');
+  await app.press('+ Terminal');
+  await app.waitFor('launch-columns-modal');
+  await app.press('launcher-submit');
+  await app.waitFor('terminal-grid');
+  await app.waitFor('terminal-blocks-strip');
+  await app.waitFor('cmd-block-0');
+  await app.waitFor('cmd-block-1');
+
+  // Filter: Me (shell) -> Agent -> All
+  await app.press('block-filter-shell');
+  await app.waitUntil(() => app.layout('cmd-block-1') === null);
+  expect(app.layout('cmd-block-0')).toBeTruthy();
+
+  await app.press('block-filter-agent');
+  await app.waitUntil(() => app.layout('cmd-block-0') === null);
+  expect(app.layout('cmd-block-1')).toBeTruthy();
+
+  await app.press('block-filter-all');
+  await app.waitFor('cmd-block-0');
+  await app.waitFor('cmd-block-1');
+
+  // 2. Ask AI on failing block -> queries pty.block_query -> Suggest next command -> Ghost bar -> Accept via pty.paste WITHOUT newline
+  await app.press('block-ask-ai-0');
+  await app.waitFor('terminal-inline-ai-popover');
+  await app.waitUntil(() => app.texts().join('\n').includes('error[E0425]'));
+  await app.press('inline-ai-next-cmd');
+  await app.waitUntil(() => app.layout('terminal-inline-ai-popover') === null);
+  await app.waitFor('terminal-ghost-bar');
+  expect(app.texts().join(' ')).toContain('cargo test -- --nocapture');
+
+  await app.press('terminal-accept-ghost');
+  await app.waitUntil(() => app.layout('terminal-ghost-bar') === null);
+  await runCmd(app, 'terminal-transcript');
+  await app.waitUntil(() =>
+    app.texts().join('\n').includes('[PASTED:"cargo test -- --nocapture"]'),
+  );
+  await app.press('关闭');
+
+  // 3. ACP command tool produces a read-only mirror block citation -> clicking opens Workspace Terminal Drawer
+  await app.press('+ ACP Agent');
+  await app.waitFor('launch-columns-modal');
+  await app.press('launcher-item-agent-codex');
+  await app.waitFor('launcher-mode-structured');
+  await app.press('launcher-mode-structured');
+  await app.press('launcher-submit');
+  await app.waitFor('acp-input');
+  await app.type('acp-input', 'tool-trace-demo');
+  await app.press('Prompt');
+  await app.waitFor('chat-jump-block-btn');
+
+  await app.press('chat-jump-block-btn');
+  await app.waitFor('workspace-terminal-drawer');
+  await app.waitUntil(() => app.texts().join(' ').includes('只读镜像'));
+  expect(app.texts().join(' ')).toContain('cargo test --workspace');
+
+  await app.press('close-terminal-drawer');
+  await app.waitUntil(() => app.layout('workspace-terminal-drawer') === null);
+});
+
+test('alpha.2 (e): Quake Terminal (⌥Space) shares live PTY + ⌘K Quick Ask & Native-PTY Agent Approvals', async () => {
+  await using app = await open('./tests/Scenario.tsx', {
+    width: 1240,
+    height: 920,
+    platform: 'macos',
+    host: { params: { localScenario: true, withWaitingNativeAgent: true } },
+    storage: { 'negiko.locale': 'zh-CN' },
+  });
+
+  // 1. Studio sidebar shows Native-PTY waiting_approval badge & inline Allow/Deny controls
+  await app.press('Studio');
+  await app.waitFor('native-agent-row-' + waitingNativeId);
+  await app.waitFor('native-agent-allow-' + waitingNativeId);
+  expect(app.texts().join(' ')).toContain('等待审批');
+
+  // Clicking Allow sends agent.native_decide -> transitions waiting_approval -> working -> idle
+  await app.press('native-agent-allow-' + waitingNativeId);
+  await app.waitUntil(() => app.layout('native-agent-allow-' + waitingNativeId) === null);
+  await app.waitUntil(() => app.texts().join(' ').includes('空闲'));
+
+  // 2. Open a PTY session in Studio, then summon Quake Terminal via ⌥Space -> shares exact session_id
+  await app.press('+ Terminal');
+  await app.waitFor('launch-columns-modal');
+  await app.press('launcher-submit');
+  await app.waitFor('terminal-grid');
+
+  const localStudio = JSON.parse(app.storage()['negiko.studio.local'] || '{"sessions":[]}');
+  const sid: string = localStudio.sessions[0].id;
+  expect(sid).toBeTruthy();
+
+  await app.keyboard.press('alt+space');
+  await app.waitFor('quake-terminal-surface');
+  await app.waitFor('quake-active-pane-' + sid);
+
+  // 3. Toggle integrated ⌘K Quick Ask inside Quake dropdown & send a quick question
+  await app.press('quake-quick-ask-btn');
+  await app.waitFor('quick-chat-surface');
+  await app.type('quick-chat-input', 'Check build status');
+  await app.press('quick-chat-send');
+  await app.waitFor('quick-chat-reply');
+  await app.waitUntil(() => app.texts().join(' ').includes('Concurred on'));
+
+  // Close Quake dropdown -> underlying Studio PTY pane stays alive
+  await app.press('quake-close-btn');
+  await app.waitUntil(() => app.layout('quake-terminal-surface') === null);
+  expect(app.layout('tile-' + sid)).toBeTruthy();
 });

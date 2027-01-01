@@ -6,7 +6,7 @@ import { Shell } from '../src/Shell';
 import { Workspace } from '../src/workspace';
 import { Resident, newBot } from '../src/resident';
 import type { Dial } from '../src/Transport';
-import { uuid } from '../src/types';
+import { uuid, type AgentStateInfo, type PendingApprovalSummary } from '../src/types';
 
 import { Protocol, TerminalBuffer } from 'negiko-native';
 import { verifyApproval } from '../src/mobile/mobileCrypto';
@@ -21,6 +21,37 @@ const dial: Dial = async (url) => {
     launches = 0,
     monitorPolls = 0;
   const ptys = new Set<string>([pty]);
+  const ptySessions = new Map<string, Record<string, unknown>>();
+  const blockStore = new Map<string, { block: Record<string, unknown>; output: string }[]>();
+  const agentStatesList: AgentStateInfo[] = [];
+  if (host.params.withRunningAgent === true) {
+    agentStatesList.push({
+      agent_session_id: uuid(),
+      pty_session_id: null,
+      agent: 'codex',
+      cwd: '/work',
+      driver: 'native_pty',
+      state: 'working',
+      source: 'hook',
+      prompt_excerpt: 'Fix auth timeout',
+      last_reply_excerpt: null,
+      updated_at_ms: Date.now(),
+    });
+  }
+  if (host.params.withWaitingNativeAgent === true && url.startsWith('ws://127.0.0.1/api/')) {
+    agentStatesList.push({
+      agent_session_id: '09913c6e-f026-4921-be88-63f459ea6244',
+      pty_session_id: null,
+      agent: 'claude',
+      cwd: '/work',
+      driver: 'native_pty',
+      state: 'waiting_approval',
+      source: 'hook',
+      prompt_excerpt: 'Run npm run build?',
+      last_reply_excerpt: null,
+      updated_at_ms: Date.now(),
+    });
+  }
   const sizes = new Map<string, string>();
   const foregroundJobs = new Map<string, string | null>();
   const sshHosts = new Map<string, Record<string, unknown>>();
@@ -34,6 +65,7 @@ const dial: Dial = async (url) => {
       default_dir: '/srv/train',
     });
   }
+  const sftpDirs = new Map<string, string[]>([['/srv/train', []]]);
   const sftpFiles = new Map<string, string>([
     ['/srv/train/train.py', 'print("epoch 1")\n'],
     ['/srv/train/AGENTS.md', 'Use FP16 on remote GPU.\n'],
@@ -131,6 +163,7 @@ const dial: Dial = async (url) => {
     memory: { enabled: true, auto_inject: true },
     web_search: { engine: 'duckduckgo', secret_name: null, endpoint: null },
     proxy: { http_proxy: '', socks5_proxy: '', scope_llm: true, scope_search: true, scope_mcp: true },
+    terminal: { shell_integration: true },
   };
   let browserCfg = {
     driver: 'extension_relay',
@@ -257,7 +290,7 @@ const dial: Dial = async (url) => {
     node_x25519_pubkey_b64: 'NODEX25519PUBKEYB64BBBBBBBBBBBBBBBBBBBBBBBB=',
     expires_at_ms: Date.now() + 300000,
   };
-  let mobilePendingApprovals = [
+  let mobilePendingApprovals: PendingApprovalSummary[] = [
     {
       kind: 'acp',
       session_id: agent,
@@ -271,6 +304,21 @@ const dial: Dial = async (url) => {
       created_at_ms: Date.now() - 15000,
     },
   ];
+  for (const a of agentStatesList) {
+    if (a.state !== 'waiting_approval') continue;
+    mobilePendingApprovals.push({
+      kind: 'native_agent',
+      session_id: a.agent_session_id,
+      request_id: a.agent_session_id,
+      title: a.agent + ' requests permission',
+      detail: a.prompt_excerpt ?? '',
+      options: [
+        { id: 'allow_once', label: 'Allow once', kind: 'allow_once' },
+        { id: 'deny', label: 'Deny', kind: 'deny' },
+      ],
+      created_at_ms: a.updated_at_ms,
+    });
+  }
   const mobileStatePayload = () => ({
     op: 'mobile.state',
     config: { ...mobileConfig },
@@ -394,6 +442,7 @@ const dial: Dial = async (url) => {
         );
       if (
         p.op.startsWith('acp.') ||
+        p.op.startsWith('agent.') ||
         p.op.startsWith('pty.') ||
         p.op.startsWith('local.') ||
         p.op.startsWith('subagent.') ||
@@ -502,6 +551,14 @@ const dial: Dial = async (url) => {
             if (!device?.can_approve_high_risk || !verifyApproval(device.ed25519_pubkey_b64, p, p.signature_b64)) {
               throw Error('Invalid signed mobile decision');
             }
+            if (p.kind === 'native_agent') {
+              const entry = agentStatesList.find((a) => a.agent_session_id === p.session_id);
+              if (p.request_id !== p.session_id || entry?.state !== 'waiting_approval' ||
+                  !['allow_once', 'deny'].includes(p.choice)) throw Error('Invalid native approval');
+              entry.state = p.choice === 'deny' ? 'idle' : 'working';
+              entry.updated_at_ms = Date.now();
+              emit(uuid(), { op: 'agent.state', info: { ...entry } }, target);
+            }
             mobilePendingApprovals = mobilePendingApprovals.filter(
               (item) => item.request_id !== p.request_id,
             );
@@ -518,6 +575,7 @@ const dial: Dial = async (url) => {
               memory: { ...v7Settings.memory, ...(patch.memory ?? {}) },
               web_search: { ...v7Settings.web_search, ...(patch.web_search ?? {}) },
               proxy: { ...v7Settings.proxy, ...(patch.proxy ?? {}) },
+              terminal: { ...v7Settings.terminal, ...(patch.terminal ?? {}) },
             };
             return reply({ op: 'settings.state', settings: v7Settings });
           }
@@ -779,7 +837,12 @@ const dial: Dial = async (url) => {
               return assist(achieved ? 'All tests passed' : 'One more round needed', achieved);
             }
             if (p.kind === 'provider_probe') return assist('Pong from provider capability probe!');
-            if (p.kind === 'room_turn') return assist('Concurred on ' + p.input);
+            if (p.kind === 'room_turn') {
+              if (String(p.input).includes('Suggest the single best next shell command')) {
+                return assist('```sh\ncargo test -- --nocapture\n```');
+              }
+              return assist('Concurred on ' + p.input);
+            }
             throw Error('Unknown assist kind');
           }
           case 'rooms.list':
@@ -1267,14 +1330,19 @@ const dial: Dial = async (url) => {
             });
           case 'sftp.list_dir': {
             const base = (p.path || '/srv/train').replace(/\/+$/, '');
-            const entries = [...sftpFiles.keys()]
+            const dirEntries = (sftpDirs.get(base) ?? []).map((name) => ({
+              name,
+              is_dir: true,
+              size_bytes: null,
+            }));
+            const fileEntries = [...sftpFiles.keys()]
               .filter((k) => k.startsWith(base + '/') && !k.slice(base.length + 1).includes('/'))
               .map((k) => ({
                 name: k.slice(base.length + 1),
                 is_dir: false,
                 size_bytes: sftpFiles.get(k)!.length,
               }));
-            return reply({ op: 'sftp.entries', path: base, entries });
+            return reply({ op: 'sftp.entries', path: base, entries: [...dirEntries, ...fileEntries] });
           }
           case 'sftp.read_file': {
             const content = sftpFiles.get(p.path);
@@ -1284,8 +1352,16 @@ const dial: Dial = async (url) => {
           case 'sftp.write_file':
             sftpFiles.set(p.path, p.content);
             return reply({ op: 'local.fs_saved', sha256: 'sftp-sha-' + p.content.length });
-          case 'sftp.mkdir':
+          case 'sftp.mkdir': {
+            const slash = String(p.path).lastIndexOf('/');
+            const parent = String(p.path).slice(0, slash);
+            const name = String(p.path).slice(slash + 1);
+            const list = sftpDirs.get(parent) ?? [];
+            if (!list.includes(name)) list.push(name);
+            sftpDirs.set(parent, list);
+            sftpDirs.set(p.path, []);
             return reply({ op: 'ack' });
+          }
           case 'sftp.rename': {
             const val = sftpFiles.get(p.from_path) ?? '';
             sftpFiles.delete(p.from_path);
@@ -1849,23 +1925,249 @@ const dial: Dial = async (url) => {
             reply({ op: 'ack' });
             acp({ kind: 'turn_completed', stop_reason: 'cancelled' });
             return reply({ op: 'acp.closed', session_id: agent, reason: 'Agent exited' });
-          case 'pty.open':
+          case 'agent.native_catalog':
+            if (host.params.noNativeCatalog === true) {
+              throw Error('Unknown op: agent.native_catalog');
+            }
+            return reply({
+              op: 'agent.native_catalog_state',
+              agents: [
+                { id: 'claude', label: 'Claude Code', available: true, version: '2.1.0', default_mode: 'native_pty' },
+                { id: 'codex', label: 'Codex', available: true, version: '0.42.0', default_mode: 'native_pty' },
+                { id: 'pi', label: 'Pi', available: true, version: '0.9.0', default_mode: 'structured' },
+                { id: 'agy', label: 'Antigravity', available: false, version: null, default_mode: 'structured' },
+              ],
+            });
+          case 'agent.native_spawn': {
+            if (target === 'cloud-server') throw Error('Native agents are not allowed on Cloud workspaces');
+            const allowedKeys = new Set([
+              'op',
+              'agent',
+              'cwd',
+              'ssh_host_id',
+              'rows',
+              'cols',
+              'initial_prompt',
+              'isolate_worktree',
+              'worktree_name',
+            ]);
+            for (const key of Object.keys(p)) {
+              if (!allowedKeys.has(key)) throw Error('Unexpected field in agent.native_spawn: ' + key);
+            }
+            const nativePty = uuid();
+            const nativeAgentSid = uuid();
+            pty = nativePty;
+            ptys.add(nativePty);
+            const sessionInfo = {
+              session_id: nativePty,
+              cwd: p.cwd || '/work',
+              ssh_host_id: p.ssh_host_id ?? null,
+              title: p.agent,
+              kind: 'agent_native',
+              owner_agent_session_id: nativeAgentSid,
+              shell_integration: 'none',
+              pinned: false,
+              created_at_ms: Date.now(),
+              exited: false,
+              exit_code: null,
+            };
+            ptySessions.set(nativePty, sessionInfo);
+            reply({ op: 'pty.session_updated', session: sessionInfo });
+            const stateInfo: AgentStateInfo = {
+              agent_session_id: nativeAgentSid,
+              pty_session_id: nativePty,
+              agent: p.agent,
+              cwd: p.cwd || '/work',
+              driver: 'native_pty',
+              state: 'working',
+              source: 'hook',
+              prompt_excerpt: p.initial_prompt ?? null,
+              last_reply_excerpt: null,
+              updated_at_ms: Date.now(),
+            };
+            agentStatesList.push(stateInfo);
+            emit(uuid(), { op: 'agent.state', info: stateInfo }, localMode ? undefined : (target || 'n1'));
+            return reply({
+              op: 'agent.native_spawned',
+              agent_session_id: nativeAgentSid,
+              pty_session_id: nativePty,
+              cwd: p.cwd || '/work',
+            });
+          }
+          case 'agent.state_list':
+            return reply({ op: 'agent.states', agents: agentStatesList.map((a) => ({ ...a })) });
+          case 'agent.native_decide': {
+            if (!localMode || host.params.requireSignedApproval) throw Error('Signed decision required');
+            const allowedKeys = new Set(['op', 'agent_session_id', 'allow']);
+            for (const key of Object.keys(p)) {
+              if (!allowedKeys.has(key)) throw Error('Unexpected field in agent.native_decide: ' + key);
+            }
+            const entry = agentStatesList.find((a) => a.agent_session_id === p.agent_session_id);
+            if (entry?.state !== 'waiting_approval') throw Error('No pending native approval');
+            entry.state = p.allow ? 'working' : 'idle';
+            entry.updated_at_ms = Date.now();
+            emit(
+              uuid(),
+              { op: 'agent.state', info: { ...entry } },
+              localMode ? undefined : (target || 'n1'),
+            );
+            if (p.allow) {
+              setTimeout(() => {
+                entry.state = 'idle';
+                entry.updated_at_ms = Date.now();
+                emit(
+                  uuid(),
+                  { op: 'agent.state', info: { ...entry } },
+                  localMode ? undefined : (target || 'n1'),
+                );
+              }, 20);
+            }
+            return reply({ op: 'ack' });
+          }
+          case 'pty.list':
+            return reply({ op: 'pty.entries', sessions: [...ptySessions.values()] });
+          case 'pty.block_query': {
+            const allowedKeys = new Set(['op', 'session_id', 'block_id', 'max_bytes']);
+            for (const key of Object.keys(p)) {
+              if (!allowedKeys.has(key)) throw Error('Unexpected field in pty.block_query: ' + key);
+            }
+            const entries = blockStore.get(p.session_id) ?? [];
+            const found = entries.find((e) => e.block.block_id === p.block_id);
+            if (!found) throw Error('Unknown command block: ' + p.block_id);
+            const max = typeof p.max_bytes === 'number' ? p.max_bytes : 16384;
+            const out = found.output.slice(0, max);
+            return reply({
+              op: 'pty.block_output',
+              block: { ...found.block },
+              output: out,
+              truncated: found.output.length > max,
+            });
+          }
+          case 'pty.paste': {
+            const allowedKeys = new Set(['op', 'session_id', 'text']);
+            for (const key of Object.keys(p)) {
+              if (!allowedKeys.has(key)) throw Error('Unexpected field in pty.paste: ' + key);
+            }
+            if (!ptys.has(p.session_id)) throw Error('Unknown PTY for paste: ' + p.session_id);
+            send(
+              Protocol.encodeBinary(
+                2,
+                p.session_id,
+                bytes('[PASTED:' + JSON.stringify(String(p.text ?? '')) + ']'),
+              ),
+            );
+            return reply({ op: 'ack' });
+          }
+          case 'pty.set_meta': {
+            const cur = ptySessions.get(p.session_id);
+            if (cur) {
+              if (p.title !== undefined) cur.title = p.title;
+              if (p.pinned !== undefined) cur.pinned = Boolean(p.pinned);
+              emit(
+                uuid(),
+                { op: 'pty.session_updated', session: { ...cur } },
+                localMode ? undefined : (target || 'n1'),
+              );
+            }
+            return reply({ op: 'ack' });
+          }
+          case 'pty.open': {
             pty = uuid();
             ptys.add(pty);
+            const useShellInt =
+              p.shell_integration === null || p.shell_integration === undefined
+                ? v7Settings.terminal.shell_integration
+                : Boolean(p.shell_integration);
+            ptySessions.set(pty, {
+              session_id: pty,
+              cwd: p.cwd || '/work',
+              ssh_host_id: p.ssh_host_id ?? null,
+              title: p.ssh_host_id ? String(p.ssh_host_id) : 'Shell',
+              kind: 'shell',
+              owner_agent_session_id: null,
+              shell_integration: useShellInt ? 'osc133' : 'none',
+              pinned: false,
+              created_at_ms: Date.now(),
+              exited: false,
+              exit_code: null,
+            });
+            if (host.params.withSampleBlocks === true) {
+              const now = Date.now();
+              const out0 = 'error[E0425]: cannot find value foo in this scope\n';
+              const out1 = 'src/lib.rs | 4 ++--\n';
+              blockStore.set(pty, [
+                {
+                  block: {
+                    block_id: uuid(),
+                    session_id: pty,
+                    seq: 0,
+                    command: 'cargo test --lib',
+                    cwd: p.cwd || '/work',
+                    started_at_ms: now - 4200,
+                    finished_at_ms: now - 3100,
+                    exit_code: 1,
+                    source: 'shell',
+                    agent_session_id: null,
+                    output_bytes: out0.length,
+                  },
+                  output: out0,
+                },
+                {
+                  block: {
+                    block_id: uuid(),
+                    session_id: pty,
+                    seq: 1,
+                    command: 'git diff --stat',
+                    cwd: p.cwd || '/work',
+                    started_at_ms: now - 2000,
+                    finished_at_ms: now - 1800,
+                    exit_code: 0,
+                    source: 'agent_pty',
+                    agent_session_id: uuid(),
+                    output_bytes: out1.length,
+                  },
+                  output: out1,
+                },
+              ]);
+            }
             return reply({ op: 'pty.opened', session_id: pty });
+          }
           case 'pty.snapshot_request': {
             const screen = new TerminalBuffer(24, 80);
-            screen.process(bytes('\x1b[32mHello世界\x1b[m'));
+            const info = ptySessions.get(p.session_id);
+            if (info?.kind === 'agent_native') {
+              screen.process(bytes(`native:${info.title}:${info.cwd}`));
+            } else {
+              screen.process(bytes('\x1b[32mHello世界\x1b[m'));
+            }
             send(Protocol.encodeBinary(3, p.session_id, screen.snapshot()));
             screen.dispose();
+            const sampleBlocks = blockStore.get(p.session_id);
+            if (sampleBlocks?.length) {
+              emit(
+                uuid(),
+                {
+                  op: 'pty.blocks',
+                  session_id: p.session_id,
+                  blocks: sampleBlocks.map((e) => ({ ...e.block })),
+                },
+                localMode ? undefined : (target || 'n1'),
+              );
+            }
             return send(Protocol.encodeBinary(2, p.session_id, bytes(' output ')));
           }
           case 'pty.resize':
             sizes.set(p.session_id, p.cols + ' × ' + p.rows);
             return reply({ op: 'ack' });
-          case 'pty.close':
+          case 'pty.close': {
+            const cur = ptySessions.get(p.session_id);
+            if (cur) {
+              cur.exited = true;
+              cur.exit_code = 0;
+            }
             reply({ op: 'ack' });
             return reply({ op: 'pty.closed', session_id: p.session_id, exit_code: 0 });
+          }
           case 'local.git_status':
             if (!folders.has(p.cwd) && p.cwd !== '/work/cli') throw Error('Wrong root');
             if (p.cwd === '/work/projects/norepo' && !noRepoInited) {
@@ -1976,6 +2278,19 @@ const dial: Dial = async (url) => {
             agents: ['claude', 'codex', 'pi', 'agy'],
             allowed_roots: ['/work'],
             recipes: ['lint', 'watch'],
+          });
+        }
+        if (!localMode && host.params.withOfflineNode === true) {
+          nodes.push({
+            node_id: 'offline-box',
+            display_name: 'Offline Box',
+            os_info: 'Linux',
+            online: false,
+            is_cloud_workspace: false,
+            security_mode: 'prompt_high_risk',
+            agents: ['codex'],
+            allowed_roots: ['/srv'],
+            recipes: [],
           });
         }
         emit(id, { op: 'node.presence', nodes });
@@ -2235,7 +2550,8 @@ function Client() {
     const bot = new Resident(w, spec);
     w.bots.set([bot]);
     w.selected.set(bot);
-    queueMicrotask(() => {
+    // Real embedded startup restores the local storage scope before connecting.
+    void w.studio.restore('Local').then(() => {
       w.local.open('ws://127.0.0.1/api/v1/ws?token=session');
       if (host.params.withCloudServer === true) {
         w.cloud.open('ws://127.0.0.1:8787/api/v1/ws?token=session');

@@ -10,6 +10,7 @@ import {
 import { Icon, type Glyph } from './icons';
 import { Action, row } from './kit';
 import { ChatAndStudioTab, GeneralTab } from '../settings/GeneralAndChatTab';
+import { TerminalSettingsTab } from '../settings/TerminalSettingsTab';
 import { AppearanceTab, KeybindingsTab } from '../settings/AppearanceAndKeysTab';
 import { ProvidersMasterDetail } from '../settings/ProvidersMasterDetail';
 import { NodesAndCliMasterDetail } from '../settings/NodesAndCliMasterDetail';
@@ -41,6 +42,14 @@ const PAGES: PageMeta[] = [
     labelKey: 'settings.tab.general',
     subKey: 'settings.sub.general',
     keywords: 'general language chinese english tool model vision fallback keep awake monitor alert 通用 语言 辅助模型 视觉 防休眠 告警',
+  },
+  {
+    id: 'Terminal',
+    group: 'core',
+    icon: 'terminal',
+    labelKey: 'settings.tab.terminal',
+    subKey: 'settings.sub.terminal',
+    keywords: 'terminal congminal font ligatures cursor blink scrollback shell integration osc133 startup switcher 终端 字体 连字 光标 闪烁 回滚 命令块 启动 切换',
   },
   {
     id: 'Chat & Studio',
@@ -259,9 +268,9 @@ export function SettingsModal(props: { w: Workspace }) {
         style={{
           width: '96%',
           maxWidth: 1020,
-          height: '90%',
-          maxHeight: 740,
-          borderRadius: 15,
+          height: '92%',
+          maxHeight: 820,
+          borderRadius: 14,
           borderCurve: 'continuous',
           backgroundColor: colors().canvas,
           borderWidth: 1,
@@ -333,8 +342,8 @@ export function SettingsModal(props: { w: Workspace }) {
               backgroundColor: colors().sidebar,
               borderRightWidth: 1,
               borderColor: colors().line,
-              padding: 10,
-              gap: 8,
+              padding: 8,
+              gap: 6,
             }}
           >
             <View style={{ ...row, paddingHorizontal: 6, paddingTop: 2 }}>
@@ -396,7 +405,7 @@ export function SettingsModal(props: { w: Workspace }) {
             </View>
 
             {/* Settings groups */}
-            <Scroll style={{ flex: 1, minHeight: 0 }} contentStyle={{ gap: 6, paddingBottom: 8 }}>
+            <Scroll style={{ flex: 1, minHeight: 0 }} contentStyle={{ gap: 4, paddingBottom: 4 }}>
               <If
                 when={filteredPages().length > 0}
                 else={
@@ -419,7 +428,7 @@ export function SettingsModal(props: { w: Workspace }) {
                               color: colors().muted,
                               letterSpacing: 0.3,
                               paddingHorizontal: 8,
-                              paddingVertical: 2,
+                              paddingVertical: 1,
                             }}
                           >
                             {t(grp().titleKey)}
@@ -440,10 +449,10 @@ export function SettingsModal(props: { w: Workspace }) {
                                   }}
                                   style={{
                                     ...row,
-                                    height: 28,
-                                    paddingHorizontal: 9,
-                                    gap: 8,
-                                    borderRadius: 8,
+                                    height: 26,
+                                    paddingHorizontal: 8,
+                                    gap: 7,
+                                    borderRadius: 6,
                                     borderCurve: 'continuous',
                                     backgroundColor: active()
                                       ? colors().activeRow
@@ -553,6 +562,9 @@ export function SettingsModal(props: { w: Workspace }) {
               <Scroll style={{ flex: 1, minHeight: 0 }} contentStyle={{ padding: 18, gap: 14 }}>
                 <If when={tab() === 'General'}>
                   <GeneralTab w={w} />
+                </If>
+                <If when={tab() === 'Terminal'}>
+                  <TerminalSettingsTab w={w} />
                 </If>
                 <If when={tab() === 'Chat & Studio'}>
                   <ChatAndStudioTab w={w} />

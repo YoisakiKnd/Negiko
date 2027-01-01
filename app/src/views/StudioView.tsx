@@ -1,14 +1,14 @@
-import { Clipboard, effect, Overlay, Scroll, signal, View, Text } from 'nsh';
+import { Clipboard, effect, Scroll, signal, View, Text } from 'nsh';
 import { ContextMenu, Input, Popover, ResizablePanelGroup, ResizablePanel } from 'nsh/base';
 import { AcpAgentPane } from '../components/AcpAgentPane';
 import { TerminalPane } from '../components/TerminalPane';
 import { MissionBoard } from '../components/MissionBoard';
 import { WorkspaceInspector } from '../components/WorkspaceInspector';
-import { WorkspacePicker } from '../components/WorkspacePicker';
+import { LaunchColumns, type LaunchKind, type LaunchTarget } from '../components/LaunchColumns';
 import { SessionSidebar } from '../components/SessionSidebar';
-import { CompactNavPrefix, useTitleBar } from '../components/Chrome';
+import { AppModeSwitch, CompactNavPrefix, useTitleBar } from '../components/Chrome';
 import { Icon, SessionIcon } from '../components/icons';
-import { Action, Field, Flag, Sheet, card, label, row, wrap } from '../components/kit';
+import { Action, Field, Sheet, card, label, row, wrap } from '../components/kit';
 import { colors } from '../theme';
 import { t, tPaneStatus } from '../i18n';
 import type { Workspace } from '../workspace';
@@ -21,223 +21,8 @@ import {
   type StudioTab,
 } from '../studio';
 import type { SshHostProfile } from '../types';
-import { inside } from '../sessions';
 
-type LaunchKind = 'acp' | 'pty' | 'pin';
-type Target = { kind: LaunchKind; parent?: Pane; splitFrom?: { pane: Pane; axis: SplitAxis } };
-
-function Launch(props: { s: Studio; target: Target; close: () => void }) {
-  const { s, target, close } = props,
-    w = s.w,
-    parent = target.parent,
-    splitFrom = target.splitFrom,
-    anchor = splitFrom?.pane ?? parent,
-    project = s.filter();
-  const kind = signal(target.kind);
-  const id = signal(
-    anchor?.node ??
-      project?.node ??
-      w.nodes.find((n) => n.node_id === s.selectedNode())?.node_id ??
-      w.nodes[0]?.node_id ??
-      '',
-  );
-  const node = () => w.nodes.find((n) => n.node_id === id());
-  const sshHostId = signal<string | null>(anchor?.sshHostId ?? project?.sshHostId ?? null);
-  const cwd = signal(
-    (splitFrom ? s.inheritedCwd(splitFrom.pane) : parent?.cwd) ??
-      project?.path ??
-      (s.focused()?.node === id() && (s.focused()?.sshHostId ?? null) === sshHostId()
-        ? s.focused()?.cwd
-        : null) ??
-      (sshHostId() ? '~' : node()?.allowed_roots[0] ?? ''),
-  );
-  const agent = signal(anchor?.kind === 'acp' ? anchor.name : (node()?.agents[0] ?? '')),
-    shell = signal(''),
-    isolateWorktree = signal(false),
-    worktreeName = signal(''),
-    taskPrompt = signal('');
-  const start = async () => {
-    try {
-      w.notice.set('');
-      const k = kind();
-      const sshId = sshHostId();
-      if (k === 'pin') {
-        const path = cwd(),
-          targetNode = id();
-        if (sshId) {
-          const reply = await s.request(targetNode, {
-            op: 'sftp.list_dir',
-            ssh_host_id: sshId,
-            path,
-          });
-          if (reply.op !== 'sftp.entries') throw Error('Unable to verify remote directory');
-          s.pin({ node: targetNode, path: reply.path || path, sshHostId: sshId });
-        } else {
-          if (!node()?.allowed_roots.some((r) => inside(r, path)))
-            throw Error('Select an allowed workspace');
-          const reply = await s.request(targetNode, { op: 'local.fs_tree', path });
-          if (id() !== targetNode || cwd() !== path) return;
-          if (reply.op !== 'local.fs_entries') throw Error('Unable to verify workspace');
-          s.pin({ node: targetNode, path });
-        }
-      } else if (k === 'acp' && parent && taskPrompt().trim()) {
-        await s.spawnSubagent(
-          parent,
-          id(),
-          cwd(),
-          agent(),
-          taskPrompt().trim(),
-          isolateWorktree(),
-          worktreeName(),
-        );
-      } else {
-        await s.launch(
-          k,
-          id(),
-          cwd(),
-          k === 'acp' ? agent() : shell(),
-          undefined,
-          parent?.id,
-          isolateWorktree() && !sshId
-            ? { isolateWorktree: true, worktreeName: worktreeName() }
-            : undefined,
-          sshId,
-          splitFrom ? { paneId: splitFrom.pane.id, axis: splitFrom.axis } : undefined,
-        );
-      }
-      close();
-    } catch (e) {
-      s.fail(e);
-    }
-  };
-  return (
-    <Sheet
-      title={
-        kind() === 'pin'
-          ? t('studio.launchPin')
-          : kind() === 'acp'
-            ? t('studio.launchAcp')
-            : t('studio.launchPty')
-      }
-      close={close}
-      notice={w.notice()}
-    >
-      <If when={parent || splitFrom}>
-        <Text style={label}>
-          {splitFrom
-            ? t('studio.splitFrom', { title: splitFrom.pane.title() })
-            : t('studio.subsessionOf', { title: parent?.title() ?? '' })}
-        </Text>
-        <View style={row}>
-          <Action
-            id="ACP Agent"
-            text={t('studio.kindAcp')}
-            active={kind() === 'acp'}
-            on={() => kind.set('acp')}
-          />
-          <Action
-            id="Terminal"
-            text={t('studio.kindPty')}
-            active={kind() === 'pty'}
-            on={() => kind.set('pty')}
-          />
-        </View>
-      </If>
-      <Text style={label}>{t('bot.onlineMachines')}</Text>
-      <View style={wrap}>
-        <Each of={w.nodes}>
-          {(n, i) => (
-            <Action
-              id={'node-' + i()}
-              text={n().display_name + (n().node_id === 'local' ? ' · ' + t('studio.localTag') : '')}
-              active={id() === n().node_id}
-              disabled={!!parent && parent.node !== n().node_id}
-              on={() => {
-                if (id() === n().node_id) return;
-                id.set(n().node_id);
-                cwd.set(n().allowed_roots[0] ?? '');
-                agent.set(n().agents[0] ?? '');
-              }}
-            />
-          )}
-        </Each>
-      </View>
-      <If
-        when={!sshHostId()}
-        else={
-          <View style={{ gap: 6 }}>
-            <Text style={{ fontSize: 12, fontWeight: 600, color: colors().jade }}>
-              {'SSH · ' + s.sshHostLabel(id(), sshHostId())}
-            </Text>
-            <Field id="launch-remote-cwd" title={t('ssh.remotePath')} value={cwd} />
-          </View>
-        }
-      >
-        <WorkspacePicker s={s} node={id} cwd={cwd} />
-      </If>
-      <If when={kind() !== 'pin' && !sshHostId()}>
-        <Flag
-          id="Isolate in new Git Worktree"
-          text={t('studio.isolateWorktree')}
-          checked={isolateWorktree()}
-          set={(v) => isolateWorktree.set(v)}
-        />
-        <If when={isolateWorktree()}>
-          <Field
-            id="launch-worktree-name"
-            title={t('studio.worktreeName')}
-            placeholder={t('studio.worktreePlaceholder')}
-            value={worktreeName}
-          />
-        </If>
-      </If>
-      <If when={kind() === 'pty' && !sshHostId()}>
-        <Field id="shell" value={shell} title={t('studio.shellPath')} />
-      </If>
-      <If when={kind() === 'acp'}>
-        <Text style={label}>{t('bot.cliAgent')}</Text>
-        <View style={wrap}>
-          <Each of={node()?.agents}>
-            {(a) => <Action text={a()} active={agent() === a()} on={() => agent.set(a())} />}
-          </Each>
-        </View>
-        <If when={parent}>
-          <Field
-            id="subagent-prompt"
-            title={t('studio.subagentPrompt')}
-            placeholder={t('studio.subagentPlaceholder')}
-            value={taskPrompt}
-          />
-        </If>
-      </If>
-      <Action
-        primary
-        id={
-          kind() === 'acp'
-            ? parent && taskPrompt().trim()
-              ? 'Dispatch sub-agent'
-              : 'Start agent'
-            : kind() === 'pin'
-              ? 'Pin project'
-              : 'Open terminal'
-        }
-        text={
-          s.launching()
-            ? t('studio.starting')
-            : kind() === 'acp'
-              ? parent && taskPrompt().trim()
-                ? t('studio.dispatchSubagent')
-                : t('studio.startAgent')
-              : kind() === 'pin'
-                ? t('studio.pinProject')
-                : t('studio.openTerminal')
-        }
-        disabled={s.launching() || !cwd() || !node() || (kind() === 'acp' && !agent())}
-        on={() => void start()}
-      />
-    </Sheet>
-  );
-}
+type Target = LaunchTarget;
 
 type Panels = {
   s: Studio;
@@ -325,7 +110,12 @@ function Tile(props: Panels & { pane: Pane; inSplit: boolean; zoomed?: boolean }
               }}
               style={{ ...row, flex: 1, minWidth: 120, gap: 7, cursor: 'pointer' }}
             >
-              <SessionIcon name={p.name} kind={p.kind} size={14} />
+              <SessionIcon
+                name={p.name}
+                kind={p.kind}
+                size={14}
+                agentNative={p.ptyKind === 'agent_native'}
+              />
               <Text
                 style={{
                   fontSize: 12.5,
@@ -704,7 +494,12 @@ function StudioTabBar(props: {
                                 minWidth: 0,
                               }}
                             >
-                              <SessionIcon name={p().name} kind={p().kind} size={13} />
+                              <SessionIcon
+                                name={p().name}
+                                kind={p().kind}
+                                size={13}
+                                agentNative={p().ptyKind === 'agent_native'}
+                              />
                               <If when={tab().pinned}>
                                 <Text
                                   testID={'tab-pinned-' + tab().id}
@@ -964,6 +759,225 @@ export function StudioView(props: { w: Workspace }) {
         compact.set(w < 760);
       }}
     >
+      {/* Unified 42px Custom Window Titlebar */}
+      <View
+        desktop={{ windowDrag: true }}
+        style={{
+          ...row,
+          height: 42,
+          paddingLeft: Math.max(12, (tb().left ?? 0) + 8),
+          paddingRight: Math.max(12, (tb().right ?? 0) + 10),
+          backgroundColor: colors().canvas,
+          borderBottomWidth: 1,
+          borderColor: colors().line,
+          gap: 8,
+        }}
+      >
+        <AppModeSwitch w={props.w} />
+        <View style={{ width: 1, height: 18, backgroundColor: colors().line }} />
+        <If when={compact()}>
+          <CompactNavPrefix w={props.w} />
+          <Action
+            size="xs"
+            variant="subtle"
+            id="Sessions"
+            text={t('studio.sessions')}
+            on={() => drawer.set(true)}
+          />
+        </If>
+        <If when={!compact()}>
+          <If
+            when={s.tabs().length > 0}
+            else={
+              <Text
+                style={{
+                  fontSize: 13,
+                  fontWeight: 600,
+                  color: colors().ink,
+                  fontSmoothing: 'antialiased',
+                }}
+              >
+                {t('studio.title')}
+              </Text>
+            }
+          >
+            <StudioTabBar
+              s={s}
+              onNewTab={newStudioTab}
+              onSubsession={child}
+              onSplitHarness={(pane) => splitLaunch(pane, 'vertical')}
+            />
+          </If>
+        </If>
+        <Action
+          size="xs"
+          variant="ghost"
+          compact
+          icon="harness"
+          id="+ ACP Agent"
+          text={t('sidebar.addAcp')}
+          on={() => open('acp')}
+        />
+        <Action
+          size="xs"
+          variant="ghost"
+          compact
+          icon="terminal"
+          id="+ Terminal"
+          text={t('sidebar.addPty')}
+          on={() => open('pty')}
+        />
+        <Action
+          size="xs"
+          variant="subtle"
+          icon="layers"
+          compact={compact()}
+          id="studio-missions-toggle"
+          active={props.w.studioMissionMode()}
+          text={t('mission.toggleBtn')}
+          on={() => props.w.studioMissionMode.set(!props.w.studioMissionMode())}
+        />
+        <If when={compact() || s.tabs().length === 0}>
+          <View style={{ flex: 1 }} />
+        </If>
+        <If when={props.w.activePorts().length > 0}>
+          <If
+            when={props.w.activePorts().length === 1}
+            else={
+              <Popover
+                open={portsOpen()}
+                onOpenChange={(e) => portsOpen.set(e.open)}
+                placement="bottom"
+                popupStyle={{
+                  ...card,
+                  width: 280,
+                  padding: 10,
+                  gap: 6,
+                  borderColor: colors().lineStrong,
+                  boxShadow: colors().shadowMd,
+                }}
+                trigger={
+                  <View
+                    role="button"
+                    testID="active-port-pill"
+                    hoverStyle={{ backgroundColor: colors().hover }}
+                    style={{
+                      ...row,
+                      height: 26,
+                      paddingHorizontal: 8,
+                      gap: 4,
+                      borderRadius: 7,
+                      backgroundColor: colors().soft,
+                      borderWidth: 1,
+                      borderColor: colors().focusRing,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <Icon name="globe" size={12} color={colors().jade} />
+                    <Text style={{ fontFamily: 'monospace', fontSize: 11, fontWeight: 600, color: colors().jade }}>
+                      {':' + (props.w.activePorts()[0]?.port ?? '')}
+                    </Text>
+                  </View>
+                }
+              >
+                <View style={{ gap: 6 }}>
+                  <Text style={label}>{t('ports.activeTitle')}</Text>
+                  <Each of={props.w.activePorts()} key={(pt) => String(pt.port)}>
+                    {(pt) => (
+                      <View style={{ ...row, gap: 6 }}>
+                        <Text style={{ flex: 1, fontFamily: 'monospace', fontSize: 11.5, color: colors().ink, numberOfLines: 1 }}>
+                          {`${pt().url} (${pt().process_name ?? pt().process ?? 'dev'})`}
+                        </Text>
+                        <Action
+                          size="xs"
+                          primary
+                          id={'port-live-preview-' + pt().port}
+                          text={t('preview.openLive')}
+                          on={() => {
+                            props.w.openLivePreview(pt().url);
+                            portsOpen.set(false);
+                          }}
+                        />
+                        <Action
+                          size="xs"
+                          variant="subtle"
+                          text={t('ports.copyUrl')}
+                          on={() => {
+                            void Clipboard.writeText(pt().url);
+                            portsOpen.set(false);
+                          }}
+                        />
+                      </View>
+                    )}
+                  </Each>
+                </View>
+              </Popover>
+            }
+          >
+            <View
+              role="button"
+              testID="active-port-pill"
+              onPress={() => {
+                const pt = props.w.activePorts()[0];
+                if (pt) props.w.openLivePreview(pt.url);
+              }}
+              hoverStyle={{ backgroundColor: colors().hover }}
+              style={{
+                ...row,
+                height: 26,
+                paddingHorizontal: 8,
+                gap: 4,
+                borderRadius: 7,
+                backgroundColor: colors().soft,
+                borderWidth: 1,
+                borderColor: colors().focusRing,
+                cursor: 'pointer',
+              }}
+            >
+              <Icon name="globe" size={12} color={colors().jade} />
+              <Text style={{ fontFamily: 'monospace', fontSize: 11, fontWeight: 600, color: colors().jade }}>
+                {':' + (props.w.activePorts()[0]?.port ?? '')}
+              </Text>
+            </View>
+          </If>
+        </If>
+        <View
+          role="button"
+          testID="command-palette-btn"
+          accessibilityLabel={t('palette.trigger')}
+          onPress={() => props.w.commandPalette.set(true)}
+          hoverStyle={{ backgroundColor: colors().hover, borderColor: colors().lineStrong }}
+          style={{
+            ...row,
+            height: 26,
+            paddingHorizontal: 8,
+            gap: 5,
+            borderRadius: 7,
+            borderCurve: 'continuous',
+            backgroundColor: colors().subtle,
+            borderWidth: 1,
+            borderColor: colors().line,
+            cursor: 'pointer',
+          }}
+        >
+          <Icon name="search" size={12} color={colors().muted} />
+          <Text style={{ fontFamily: 'monospace', fontSize: 11, color: colors().secondary }}>
+            ⌘P
+          </Text>
+        </View>
+        <View style={{ flexShrink: 0 }}>
+          <Action
+            size="xs"
+            text={t('studio.inspector')}
+            id="toggle-inspector"
+            icon="panelRight"
+            active={props.w.studioInspector()}
+            disabled={!s.focused()}
+            on={() => props.w.toggleInspector()}
+          />
+        </View>
+      </View>
+
       <ResizablePanelGroup
         style={{ flex: 1 }}
         handleAccessibilityLabel="Resize workspaces"
@@ -1002,221 +1016,6 @@ export function StudioView(props: { w: Workspace }) {
                   overflow: 'hidden',
                 }}
               >
-                <View
-                  desktop={{ windowDrag: true }}
-                  style={{
-                    ...row,
-                    height: 42,
-                    paddingLeft: 12,
-                    paddingRight: showRight() ? 12 : Math.max(12, (tb().right ?? 0) + 10),
-                    borderBottomWidth: 1,
-                    borderColor: colors().line,
-                    gap: 6,
-                  }}
-                >
-                  <If when={compact()}>
-                    <CompactNavPrefix w={props.w} />
-                    <Action
-                      size="xs"
-                      variant="subtle"
-                      id="Sessions"
-                      text={t('studio.sessions')}
-                      on={() => drawer.set(true)}
-                    />
-                  </If>
-                  <If when={!compact()}>
-                    <If
-                      when={s.tabs().length > 0}
-                      else={
-                        <Text
-                          style={{
-                            fontSize: 13,
-                            fontWeight: 600,
-                            color: colors().ink,
-                            fontSmoothing: 'antialiased',
-                          }}
-                        >
-                          {t('studio.title')}
-                        </Text>
-                      }
-                    >
-                      <StudioTabBar
-                        s={s}
-                        onNewTab={newStudioTab}
-                        onSubsession={child}
-                        onSplitHarness={(pane) => splitLaunch(pane, 'vertical')}
-                      />
-                    </If>
-                  </If>
-                  <Action
-                    size="xs"
-                    variant="ghost"
-                    compact
-                    icon="harness"
-                    id="+ ACP Agent"
-                    text={t('sidebar.addAcp')}
-                    on={() => open('acp')}
-                  />
-                  <Action
-                    size="xs"
-                    variant="ghost"
-                    compact
-                    icon="terminal"
-                    id="+ Terminal"
-                    text={t('sidebar.addPty')}
-                    on={() => open('pty')}
-                  />
-                  <Action
-                    size="xs"
-                    variant="subtle"
-                    icon="layers"
-                    compact={compact()}
-                    id="studio-missions-toggle"
-                    active={props.w.studioMissionMode()}
-                    text={t('mission.toggleBtn')}
-                    on={() => props.w.studioMissionMode.set(!props.w.studioMissionMode())}
-                  />
-                  <If when={compact() || s.tabs().length === 0}>
-                    <View style={{ flex: 1 }} />
-                  </If>
-                  <If when={props.w.activePorts().length > 0}>
-                    <If
-                      when={props.w.activePorts().length === 1}
-                      else={
-                        <Popover
-                          open={portsOpen()}
-                          onOpenChange={(e) => portsOpen.set(e.open)}
-                          placement="bottom"
-                          popupStyle={{
-                            ...card,
-                            width: 280,
-                            padding: 10,
-                            gap: 6,
-                            borderColor: colors().lineStrong,
-                            boxShadow: colors().shadowMd,
-                          }}
-                          trigger={
-                            <View
-                              role="button"
-                              testID="active-port-pill"
-                              hoverStyle={{ backgroundColor: colors().hover }}
-                              style={{
-                                ...row,
-                                height: 26,
-                                paddingHorizontal: 8,
-                                gap: 4,
-                                borderRadius: 7,
-                                backgroundColor: colors().soft,
-                                borderWidth: 1,
-                                borderColor: colors().focusRing,
-                                cursor: 'pointer',
-                              }}
-                            >
-                              <Icon name="globe" size={12} color={colors().jade} />
-                              <Text style={{ fontFamily: 'monospace', fontSize: 11, fontWeight: 600, color: colors().jade }}>
-                                {':' + (props.w.activePorts()[0]?.port ?? '')}
-                              </Text>
-                            </View>
-                          }
-                        >
-                          <View style={{ gap: 6 }}>
-                            <Text style={label}>{t('ports.activeTitle')}</Text>
-                            <Each of={props.w.activePorts()} key={(pt) => String(pt.port)}>
-                              {(pt) => (
-                                <View style={{ ...row, gap: 6 }}>
-                                  <Text style={{ flex: 1, fontFamily: 'monospace', fontSize: 11.5, color: colors().ink, numberOfLines: 1 }}>
-                                    {`${pt().url} (${pt().process_name ?? pt().process ?? 'dev'})`}
-                                  </Text>
-                                  <Action
-                                    size="xs"
-                                    primary
-                                    id={'port-live-preview-' + pt().port}
-                                    text={t('preview.openLive')}
-                                    on={() => {
-                                      props.w.openLivePreview(pt().url);
-                                      portsOpen.set(false);
-                                    }}
-                                  />
-                                  <Action
-                                    size="xs"
-                                    variant="subtle"
-                                    text={t('ports.copyUrl')}
-                                    on={() => {
-                                      void Clipboard.writeText(pt().url);
-                                      portsOpen.set(false);
-                                    }}
-                                  />
-                                </View>
-                              )}
-                            </Each>
-                          </View>
-                        </Popover>
-                      }
-                    >
-                      <View
-                        role="button"
-                        testID="active-port-pill"
-                        onPress={() => {
-                          const pt = props.w.activePorts()[0];
-                          if (pt) props.w.openLivePreview(pt.url);
-                        }}
-                        hoverStyle={{ backgroundColor: colors().hover }}
-                        style={{
-                          ...row,
-                          height: 26,
-                          paddingHorizontal: 8,
-                          gap: 4,
-                          borderRadius: 7,
-                          backgroundColor: colors().soft,
-                          borderWidth: 1,
-                          borderColor: colors().focusRing,
-                          cursor: 'pointer',
-                        }}
-                      >
-                        <Icon name="globe" size={12} color={colors().jade} />
-                        <Text style={{ fontFamily: 'monospace', fontSize: 11, fontWeight: 600, color: colors().jade }}>
-                          {':' + (props.w.activePorts()[0]?.port ?? '')}
-                        </Text>
-                      </View>
-                    </If>
-                  </If>
-                  <View
-                    role="button"
-                    testID="command-palette-btn"
-                    accessibilityLabel={t('palette.trigger')}
-                    onPress={() => props.w.commandPalette.set(true)}
-                    hoverStyle={{ backgroundColor: colors().hover, borderColor: colors().lineStrong }}
-                    style={{
-                      ...row,
-                      height: 26,
-                      paddingHorizontal: 8,
-                      gap: 5,
-                      borderRadius: 7,
-                      borderCurve: 'continuous',
-                      backgroundColor: colors().subtle,
-                      borderWidth: 1,
-                      borderColor: colors().line,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    <Icon name="search" size={12} color={colors().muted} />
-                    <Text style={{ fontFamily: 'monospace', fontSize: 11, color: colors().secondary }}>
-                      ⌘P
-                    </Text>
-                  </View>
-                  <View style={{ flexShrink: 0 }}>
-                    <Action
-                      size="xs"
-                      text={t('studio.inspector')}
-                      id="toggle-inspector"
-                      icon="panelRight"
-                      active={props.w.studioInspector()}
-                      disabled={!s.focused()}
-                      on={() => props.w.toggleInspector()}
-                    />
-                  </View>
-                </View>
-
                 <If
                   when={!props.w.studioMissionMode()}
                   else={<MissionBoard w={props.w} />}
@@ -1342,7 +1141,7 @@ export function StudioView(props: { w: Workspace }) {
       </ResizablePanelGroup>
       <If when={launcher()}>
         {(v) => (
-          <Launch
+          <LaunchColumns
             s={s}
             target={v()}
             close={() => {
@@ -1374,67 +1173,6 @@ export function StudioView(props: { w: Workspace }) {
       </If>
       <If when={templateModal()}>
         <SaveWorkspaceTemplateSheet s={s} close={() => templateModal.set(false)} />
-      </If>
-      <If when={s.closeGuard()}>
-        {(guard) => (
-          <Overlay
-            onCancel={() => s.closeGuard.set(null)}
-            style={{
-              top: 0,
-              bottom: 0,
-              left: 0,
-              right: 0,
-              backgroundColor: '#00000075',
-              backdropFilter: 'blur(6px)',
-              alignItems: 'center',
-              justifyContent: 'center',
-              padding: 20,
-            }}
-          >
-            <View
-              onPress={() => s.closeGuard.set(null)}
-              style={{ position: 'absolute', top: 0, bottom: 0, left: 0, right: 0 }}
-            />
-            <View
-              testID="close-guard-dialog"
-              style={{
-                width: '100%',
-                maxWidth: 420,
-                backgroundColor: colors().card,
-                borderWidth: 1.5,
-                borderColor: colors().amber,
-                borderRadius: 13,
-                borderCurve: 'continuous',
-                boxShadow: colors().shadowLg,
-                padding: 18,
-                gap: 12,
-              }}
-            >
-              <Text style={{ fontSize: 15, fontWeight: 700, color: colors().amber }}>
-                {t('closeGuard.title')}
-              </Text>
-              <Text style={{ fontSize: 13, color: colors().ink, lineHeight: 19 }}>
-                {t('closeGuard.body', { program: guard().program })}
-              </Text>
-              <View style={{ ...row, justifyContent: 'flex-end', gap: 8 }}>
-                <Action
-                  size="sm"
-                  variant="subtle"
-                  id="cancel-close-pane"
-                  text={t('closeGuard.cancel')}
-                  on={() => s.closeGuard.set(null)}
-                />
-                <Action
-                  size="sm"
-                  danger
-                  id="confirm-force-close"
-                  text={t('closeGuard.force')}
-                  on={() => s.forceCloseGuarded()}
-                />
-              </View>
-            </View>
-          </Overlay>
-        )}
       </If>
     </View>
   );

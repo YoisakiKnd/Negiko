@@ -5,14 +5,23 @@
 
 ---
 
-## v0.2.0：Negiko Mobile 与三类工作主机
+## v0.1.0-alpha.2（build 2）：双模式与共享终端
+
+客户端版本显示为 `v0.1.0-alpha.2`，iOS 短版本为 `0.1.0`、构建号为 `2`。桌面采用石墨色界面，下面的视图与操作共享节点资源。
+
+- **视图与进程分离**：`⌘⇧E` 在 **›_ 日常终端** 与 **✦ AI 工作台** 间切换。`TerminalPool` 按 `session_id` 复用同一 PTY，Studio 抽屉和 `⌥Space` Quake 下拉终端不另起进程。`⌘N` 三栏启动器依次选择机器、目录、程序，机器按 Cloud → 远端服务器（含 SSH）→ 本地电脑排列。
+- **会话与命令块**：Node 的 `PtyManager` 区分 `shell`、`agent_native`、`agent_exec`，通过 `pty.list` 和 `pty.session_updated` 同步元数据。默认 zsh、bash、fish 可用临时启动脚本自动集成，不改用户配置；显式程序、SSH 和云端沙箱不注入。OSC 133 标记命令边界，`pty.blocks` 传递索引，`pty.block_query` 按需读取有上限的输出。`⌘K` 行内 AI 生成的幽灵命令经确认后用 `pty.paste` 粘贴，不附加回车。
+- **原生 Agent**：`agent.native_catalog` 探测 CLI 与 `tui_command`，`agent.native_spawn` 建立 Agent UUID 与 PTY UUID 的关联。Claude Code、Codex 默认用 Native-PTY，结构化 ACP / Pi RPC 仍可选。本机用每会话令牌保护回环通知端点，按 `negikod notify` 钩子 → OSC 通知 → Congminal 屏幕识别的优先级发布 `agent.state`（含来源）。SSH 经 `ssh -tt` 运行，只用后两层。
+- **权限边界**：Hub 依据 `agent.native_spawned` 注册 PTY 路由，不转发直接审批。`agent.native_decide` 限本机；手机通过 Ed25519 签名的 `mobile.decide` 回答 `native_agent` 审批卡。节点复核当前屏幕与一次性按键映射，不推测、不自动批准。云端租户白名单不包含 `agent.native_*`。
+
+## Negiko Mobile 与三类工作主机
 
 iOS / Android 共用 Inbox、Bots、Studio、Nodes 四个标签页。Studio 的终端快捷键栏和远程窗口预览使用当前选中的主机；手机本身不启动桌面 Node。
 
 - **Cloud Server**：自托管 Hub 按已认证用户的 UUID 惰性创建独立的进程内 Node。外部 ID 统一为 `cloud-server`，路由、PTY 会话和事件按用户隔离。默认目录是 SQLite 文件旁的 `cloud-workspaces/<user_id>/`，内存数据库使用临时目录。可在 Hub 配置中设置 `cloud_workspaces_dir`，或用 `enable_cloud_workspace = false` 关闭。即使没有在线电脑，也可建目录、克隆仓库、运行命令和使用终端。FullTrust 仅免除本机确认；云端只接受工作区操作白名单，子进程依赖 macOS sandbox-exec 或 Linux bubblewrap，无沙箱不执行，不继承 Hub 密钥或桌面权限。
 - **Desktop Node**：通过 Hub 反向连接或自行开启的 LAN Mobile Gateway 访问电脑。**Agentless SSH** 则沿用所选桌面节点的 SSH 配置，无需在远端安装 Node。
 - **移动配对**：桌面生成五分钟有效的一次性二维码和六位 PIN。手机保存独立的 Ed25519 / X25519 身份；桌面仅保存手机公钥和会话令牌摘要。局域网网关提供配对 HTTP、PWA 和 `/ws/mobile`（256 帧重放）；控制帧可用 X25519 派生密钥和 ChaCha20-Poly1305 加密。配对 HTTP 和原始 PTY 二进制并非加密信封，跨不可信网络应使用 TLS。
-- **Signed Pocket Approvals**：手机对设备、请求、选项与时间戳签名。只有在桌面授予高风险审批权、签名有效、时差不超过 120 秒且请求未兑换时，才可处理 ACP、浏览器、电脑或 SSH 提示。撤销设备会立即终止其 LAN 连接。
+- **Signed Pocket Approvals**：手机对设备、请求、选项与时间戳签名。只有在桌面授予高风险审批权、签名有效、时差不超过 120 秒且请求未兑换时，才可处理 ACP、原生 Agent、浏览器、电脑或 SSH 提示。撤销设备会立即终止其 LAN 连接。
 
 ## 目录
 
@@ -44,8 +53,8 @@ iOS / Android 共用 Inbox、Bots、Studio、Nodes 四个标签页。Studio 的�
    - 同时具备受控操作目标机器本地程序的能力（唤起本地 IDE 并定位文件行列、浏览工作区目录与 Git 状态、执行本地自定义脚本/构建任务）。
 
 ### 1.2 四条架构铁律（避坑准则）
-1. **绝不编写“终端 ANSI 字符转聊天气泡”解析器**：彻底摒弃 Alma/`herdr` 式针对每个 CLI 硬抠终端文本的脆弱路线。凡是 GUI 卡片化交互，一律走标准 **ACP (Agent Client Protocol, JSON-RPC 2.0 over stdio)**；凡是不支持 ACP 的 CLI，一律走原生 PTY 终端面板直通渲染。
-2. **统一内部事件总线 (`UnifiedEvent`)**：三大 HTTP LLM API 的 SSE 流与本地 ACP CLI 的输出在底层全部收敛为同一套结构化事件流，前端 80% 以上的流式消息、思考块、工具状态组件直接复用。
+1. **区分结构化事件与终端画面**：聊天卡片使用 ACP 或 Pi RPC 的原生事件。Native-PTY 原样渲染 CLI 的 TUI，只识别运行状态与审批提示，不把 ANSI 字节重建成聊天记录。
+2. **统一内部事件总线 (`UnifiedEvent`)**：三大 HTTP LLM API 的 SSE 流与本地结构化 CLI 的输出在底层全部收敛为同一套结构化事件流，前端 80% 以上的流式消息、思考块、工具状态组件直接复用。
 3. **零 DOM 终端自绘**：不引入 `xterm.js` 等重 DOM 终端库，基于 NSH 原生提供的 **`GpuView` (`wgpu`) + 自研纯 Rust `negiko-term`（融合 Congminal VT/Grid/Reflow/Search/Links/OSC 7 & 133/Kitty 16 MiB RGBA 图形管线与共享资源预算）+ 1×1 透明光标跟随 IME 输入代理**，一套 Rust 渲染管线同时在桌面端（Metal/DX12/Vulkan）与 Web 端（WASM + WebGPU/WebGL2）实现 120FPS 终端渲染与断线秒恢复。
 4. **内核与传输解耦**：本地中间件能力封装为独立库 `negiko-node`。原生桌面端可在进程内直接嵌入运行（开箱即用无需起后台），也可编译为几 MB 的单文件无头守护进程 `negikod` 反向连接云端 `negiko-hub` 接受网页端远程操控。
 
@@ -88,7 +97,7 @@ flowchart TD
     UserKeys -->|"negiko-llm"| APIs
     LocalKeys -->|"negiko-llm"| APIs
     ACPHost <-->|"stdio"| Agents["Claude Code / Codex / Gemini CLI / OpenCode"]
-    PTYHost <-->|"PTY"| RawCLI["zsh / bash / pwsh / 非 ACP CLI"]
+    PTYHost <-->|"PTY"| RawCLI["Shell / Native-PTY Agent / ACP 工具进程"]
     LocalOps -->|"OS Command"| NativeApps["Cursor / VS Code / Zed / Finder / Git / 本地脚本"]
 ```
 
@@ -659,7 +668,7 @@ Bot 与 Studio 共享产物预览、引用、@ 提及和全局搜索。`resident
 
 `BotRoomView` 按 @ 提及或成员顺序发起回合。`rooms.*` 通过 `BotRoomRecord` 传递标题、成员、目标、轮数上限、预算、暂停状态与消息；`negiko-node/src/rooms.rs` 使用独立锁文件和原子替换保存 `bot_rooms.json`。模型调用与房间存储分离，消息使用 `author_*` 和 `created_at_ms`。
 
-## 13. v0.3 Pre-Alpha：Studio、消息与桌面集成
+## 13. Studio、消息与桌面集成
 
 `negiko-protocol/src/{v8_studio,v8_multimodal}.rs` 定义数据，`rpc.rs` 定义严格的 `ControlOp`。以下新增节点操作只接受本机客户端，不开放给 Hub 或云工作区租户。
 

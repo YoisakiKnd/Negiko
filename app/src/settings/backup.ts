@@ -13,11 +13,17 @@ export function snapshotSettings(input: unknown): NegikoSettings {
   const source = object(input);
   const result: Record<string, Record<string, unknown>> = {};
   for (const [section, defaults] of Object.entries(DEFAULT_V7_SETTINGS)) {
-    const fields = object(source[section]);
+    const fields =
+      source[section] === undefined && section === 'terminal'
+        ? {}
+        : object(source[section]);
     const clean: Record<string, unknown> = {};
     for (const [key, fallback] of Object.entries(defaults)) {
-      const value = fields[key] === undefined && (fallback === null || key === 'no_proxy')
-        ? fallback : fields[key];
+      const value =
+        fields[key] === undefined &&
+        (fallback === null || key === 'no_proxy' || section === 'terminal')
+          ? fallback
+          : fields[key];
       if (fallback === null ? value !== null && typeof value !== 'string' : typeof value !== typeof fallback)
         throw Error('Invalid setting: ' + key);
       if (typeof value === 'number' && (!Number.isSafeInteger(value) || value < 0))

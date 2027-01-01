@@ -2,7 +2,15 @@
 
 **把同一个项目带到电脑、手机和自托管服务器上。** 在 Bot 里交代任务，在 Studio 里看终端、改代码、审 Diff。电脑关机后，也可以登录自己的 Hub，直接使用服务器上的云端工作区。
 
-当前测试版：**v0.1.0-alpha.1** · [下载预发布包](https://github.com/YoisakiKnd/Negiko/releases) · [架构与协议](ARCHITECTURE.md) · [客户端手册](app/README.md)
+当前测试版：**v0.1.0-alpha.2**（build 2） · [下载预发布包](https://github.com/YoisakiKnd/Negiko/releases) · [架构与协议](ARCHITECTURE.md) · [客户端手册](app/README.md)
+
+## 双模式，共用一个终端
+
+按 **⌘⇧E** 在 **›_ 日常终端** 与 **✦ AI 工作台** 之间切换。两种模式、工作区抽屉和 **⌥Space** 呼出的 Quake 下拉终端共用节点上的 Congminal PTY 会话池。切换视图不会重启 Shell，正在跑的命令可以继续执行。
+
+1. **选择运行位置**：按 **⌘N** 打开三栏启动器，依次选机器、目录和要启动的程序。机器按 **Cloud → 远端服务器（含 SSH）→ 本地电脑** 分组。Cloud 租户只开放受隔离的工作区能力，不运行原生 Agent。
+2. **处理失败的命令**：本机默认 Shell 为 zsh、bash 或 fish 时，自动集成会用 OSC 133 标出命令、输出与退出状态。选中命令块后按 **⌘K** 让 AI 分析；接受灰色预览只会通过 `pty.paste` 粘贴建议，不发送回车。检查后自行执行。
+3. **运行 CLI 智能体**：在支持的节点上，Claude Code 和 Codex 默认使用 Native-PTY，直接显示原生 TUI；需要结构化对话时可切换驱动。节点按 `negikod notify` 钩子、OSC 通知、屏幕识别的顺序判断状态。涉及权限时由你在本机决定，或在已授权的手机上签名审批，不会自动批准。
 
 ## 先选一种用法
 
@@ -37,7 +45,7 @@ tar -xzf ../negiko-server-linux-x86_64.tar.gz
 ./negiko-hub --bind 0.0.0.0:8787
 ```
 
-在另一终端执行 `curl -fsS http://127.0.0.1:8787/api/v1/health`，应看到 `ok: true`、`version: "0.1.0-alpha.1"` 和 `cloud_workspace: true`。仅在服务器本机或通过同机反代使用时，省略 `--bind` 即可只监听 `127.0.0.1:8787`。请保持进程运行，常驻部署用服务管理器固定工作目录和数据目录。
+在另一终端执行 `curl -fsS http://127.0.0.1:8787/api/v1/health`，应看到 `ok: true`、`version: "0.1.0-alpha.2"` 和 `cloud_workspace: true`。仅在服务器本机或通过同机反代使用时，省略 `--bind` 即可只监听 `127.0.0.1:8787`。请保持进程运行，常驻部署用服务管理器固定工作目录和数据目录。
 
 ### 方案 B：Docker Compose
 
@@ -189,6 +197,6 @@ rustup target add armv7-linux-androideabi
 ANDROID_ABI=arm64-v8a,armeabi-v7a ./scripts/package-mobile.sh android
 ```
 
-Rust 回归检查：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`。发布标签与 About 使用 `v0.1.0-alpha.1`；iOS 的短版本为纯数字 `0.1.0`、构建号 `1`。
+Rust 回归检查：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`。发布标签与 About 使用 `v0.1.0-alpha.2`；iOS 的短版本为纯数字 `0.1.0`、构建号 `2`。
 
 许可证：[GPL-3.0-only](LICENSE) · [第三方声明](NOTICE)

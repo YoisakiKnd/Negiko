@@ -497,6 +497,60 @@ export type NegikoSettings = {
     scope_search: boolean;
     scope_mcp: boolean;
   };
+  terminal: {
+    shell_integration: boolean;
+  };
+};
+
+export type PtySessionInfo = {
+  session_id: string;
+  cwd: string;
+  ssh_host_id?: string | null;
+  title: string;
+  kind: 'shell' | 'agent_native' | 'agent_exec';
+  owner_agent_session_id?: string | null;
+  shell_integration: 'none' | 'osc133';
+  pinned: boolean;
+  created_at_ms: number;
+  exited: boolean;
+  exit_code?: number | null;
+};
+
+export type BlockSource = 'shell' | 'agent_pty' | 'agent_mirror';
+
+export type CommandBlock = {
+  block_id: string;
+  session_id: string;
+  seq: number;
+  command: string;
+  cwd?: string | null;
+  started_at_ms: number;
+  finished_at_ms?: number | null;
+  exit_code?: number | null;
+  source: BlockSource;
+  agent_session_id?: string | null;
+  output_bytes: number;
+};
+
+export type NativeAgentCatalogEntry = {
+  id: string;
+  label: string;
+  available: boolean;
+  version?: string | null;
+  default_mode: 'structured' | 'native_pty';
+};
+
+export type AgentStateInfo = {
+  agent_session_id: string;
+  pty_session_id?: string | null;
+  agent: string;
+  cwd: string;
+  driver: 'structured' | 'native_pty';
+  state: 'starting' | 'working' | 'waiting_approval' | 'idle' | 'done' | 'error' | 'unknown';
+  source: 'structured' | 'hook' | 'osc' | 'screen';
+  prompt_excerpt?: string | null;
+  last_reply_excerpt?: string | null;
+  updated_at_ms: number;
 };
 
 export type InFlightItem = {
@@ -909,7 +963,15 @@ export type StudioOp =
       external_session_id?: string | null;
     }
   | { op: 'pty.opened'; session_id: string }
+  | { op: 'pty.entries'; sessions: PtySessionInfo[] }
+  | { op: 'pty.session_updated'; session: PtySessionInfo }
+  | { op: 'pty.blocks'; session_id: string; blocks: CommandBlock[] }
+  | { op: 'pty.block_output'; block: CommandBlock; output: string; truncated: boolean }
   | { op: 'pty.foreground_state'; session_id: string; foreground_program: string | null; live_cwd?: string | null }
+  | { op: 'agent.native_catalog_state'; agents: NativeAgentCatalogEntry[] }
+  | { op: 'agent.native_spawned'; agent_session_id: string; pty_session_id: string; cwd: string }
+  | { op: 'agent.state'; info: AgentStateInfo }
+  | { op: 'agent.states'; agents: AgentStateInfo[] }
   | { op: 'token.savings_state'; snapshot: TokenSavingsSnapshot }
   | ({ op: 'token.preview_compressed' } & TokenPreviewResult)
   | { op: 'settings.state'; settings: Partial<NegikoSettings> }

@@ -1,12 +1,14 @@
 import { Resident, newBot, type BotSpec, type RecordBot } from './resident';
 import { inside } from './sessions';
 import { Studio } from './studio';
+import { TerminalPool } from './terminalPool';
 import { signal, Storage, UrlScheme, host, platform } from 'nsh';
 import * as Native from 'negiko-native';
 import { Hub, Transport, hubOrigin, type Dial } from './Transport';
 import {
   type AccountUsage,
   type ActivePortInfo,
+  type AgentStateInfo,
   type Block,
   type BotRoom,
   type Frame,
@@ -15,6 +17,7 @@ import {
   type MissionBoard,
   type MobileState,
   type Mode,
+  type NativeAgentCatalogEntry,
   type NegikoSettings,
   type PendingApprovalSummary,
   type Policy,
@@ -37,8 +40,30 @@ import {
 } from './mobile/mobileCrypto';
 
 export type InspectorTab = 'Files' | 'Git & Worktrees' | 'Artifacts' | 'Monitor' | 'Recipes';
+export type AppMode = 'ai' | 'terminal';
+export type TerminalStartupMode = 'last' | 'ai' | 'terminal';
+export type TerminalCursorStyle = 'block' | 'bar' | 'underline';
+export type TerminalPrefs = {
+  fontFamily: string;
+  fontSize: number;
+  ligatures: boolean;
+  cursorStyle: TerminalCursorStyle;
+  cursorBlink: boolean;
+  scrollbackLines: number;
+  startupMode: TerminalStartupMode;
+};
+export const DEFAULT_TERMINAL_PREFS: TerminalPrefs = {
+  fontFamily: 'Maple Mono NF CN',
+  fontSize: 13,
+  ligatures: true,
+  cursorStyle: 'block',
+  cursorBlink: true,
+  scrollbackLines: 10000,
+  startupMode: 'last',
+};
 export type SettingsCategory =
   | 'General'
+  | 'Terminal'
   | 'Chat & Studio'
   | 'Appearance'
   | 'Keybindings'
@@ -111,6 +136,9 @@ export const DEFAULT_V7_SETTINGS: NegikoSettings = {
     scope_search: true,
     scope_mcp: true,
   },
+  terminal: {
+    shell_integration: true,
+  },
 };
 
 export type KeybindingEntry = {
@@ -120,6 +148,7 @@ export type KeybindingEntry = {
 };
 
 export const DEFAULT_KEYBINDINGS: KeybindingEntry[] = [
+  { id: 'switch_app_mode', labelKey: 'keys.switchAppMode', defaultCombo: '⌘⇧E' },
   { id: 'command_palette', labelKey: 'keys.cmdPalette', defaultCombo: '⌘P' },
   { id: 'open_settings', labelKey: 'keys.openSettings', defaultCombo: '⌘,' },
   { id: 'global_search', labelKey: 'keys.globalSearch', defaultCombo: '⌘⇧F' },
@@ -163,6 +192,7 @@ function overlaps(a: string, b: string) {
 }
 const rosterKey = 'negiko.local.bots';
 export type Tool = {
+  callId?: string;
   name: string;
   kind?: string;
   status: string;
@@ -182,7 +212,12 @@ export type Detail = {
 };
 export type Draft = Detail & { reason: string; text: string; since?: number; model: string; firstTokenAt?: number };
 export class Workspace {
+  readonly appMode = signal<AppMode>('ai');
   readonly view = signal<'Bot' | 'Studio'>('Bot');
+  readonly terminalPrefs = signal<TerminalPrefs>({ ...DEFAULT_TERMINAL_PREFS });
+  readonly agentStates = signal<(AgentStateInfo & { nodeId: string })[]>([]);
+  readonly nativeCatalog = signal<Record<string, NativeAgentCatalogEntry[]>>({});
+  readonly nativeCatalogSupported = signal<Record<string, boolean>>({});
   readonly settings = signal<SettingsCategory | null>(null);
   readonly commandPalette = signal(false);
   readonly globalSearchOpen = signal(false);
@@ -204,6 +239,10 @@ export class Workspace {
   readonly activeArtifactId = signal<string | null>(null);
   readonly botArtifactsOpen = signal(false);
   readonly quickChatOpen = signal(false);
+  readonly quakeTerminalOpen = signal(false);
+  readonly quakeQuickAskOpen = signal(false);
+  readonly terminalDrawerOpen = signal(false);
+  readonly terminalDrawerSessionId = signal<string | null>(null);
   readonly studioMissionMode = signal(false);
   readonly missions = signal<MissionBoard[]>([]);
   readonly activeMissionId = signal<string | null>(null);
@@ -225,6 +264,7 @@ export class Workspace {
       | 'new-pin'
       | 'new-ssh'
       | 'new-bot'
+      | 'open-launcher'
       | 'switch-model'
       | 'split-harness'
       | 'save-template'
@@ -247,6 +287,7 @@ export class Workspace {
       | 'new-pin'
       | 'new-ssh'
       | 'new-bot'
+      | 'open-launcher'
       | 'switch-model'
       | 'split-harness'
       | 'save-template'
@@ -262,12 +303,66 @@ export class Workspace {
   ) {
     this.commandAction.set({ kind, nonce: ++this.commandSeq });
   }
+  setAppMode(mode: AppMode) {
+    this.appMode.set(mode);
+    void Storage.setItem('negiko.app.mode', mode);
+    if (mode === 'terminal') {
+      this.terminalPool.ensureVisibleSession();
+    }
+  }
+  toggleAppMode() {
+    this.setAppMode(this.appMode() === 'terminal' ? 'ai' : 'terminal');
+  }
+  setAiView(next: 'Bot' | 'Studio') {
+    this.view.set(next);
+    void Storage.setItem('negiko.ai.view', next);
+  }
+  updateTerminalPrefs(patch: Partial<TerminalPrefs>) {
+    const next: TerminalPrefs = { ...this.terminalPrefs(), ...patch };
+    this.terminalPrefs.set(next);
+    void Storage.setItem('negiko.terminal.prefs', JSON.stringify(next));
+  }
+  upsertAgentState(nodeId: string, info: AgentStateInfo) {
+    const entry = { ...info, nodeId };
+    this.agentStates.update((list) => {
+      const matches = (a: typeof entry) => a.nodeId === nodeId && a.agent_session_id === info.agent_session_id;
+      if (!list.some(matches)) return [...list, entry];
+      return list.map((a) => matches(a) && a.updated_at_ms <= info.updated_at_ms ? entry : a);
+    });
+  }
+  async refreshAgentStates(nodeId: string) {
+    if (this.closed || !this.studio.online().includes(nodeId)) return;
+    try {
+      const r = await this.studio.request(nodeId, { op: 'agent.state_list' });
+      if (!this.closed && r.op === 'agent.states' && Array.isArray(r.agents)) {
+        for (const info of r.agents) this.upsertAgentState(nodeId, info);
+      }
+    } catch {
+      /* Older nodes may not support agent.state_list */
+    }
+  }
+  async refreshNativeCatalog(nodeId: string) {
+    if (this.closed || !this.studio.online().includes(nodeId)) return;
+    if (this.nodes.find((n) => n.node_id === nodeId)?.is_cloud_workspace) return;
+    try {
+      const r = await this.studio.request(nodeId, { op: 'agent.native_catalog' });
+      if (!this.closed && r.op === 'agent.native_catalog_state' && Array.isArray(r.agents)) {
+        this.nativeCatalog.update((prev) => ({ ...prev, [nodeId]: r.agents }));
+        this.nativeCatalogSupported.update((prev) => ({ ...prev, [nodeId]: true }));
+      }
+    } catch {
+      if (!this.closed) {
+        this.nativeCatalogSupported.update((prev) => ({ ...prev, [nodeId]: false }));
+      }
+    }
+  }
   toggleInspector() {
     this.studioInspectorTouched.set(true);
     this.studioInspector.set(!this.studioInspector());
   }
   openInspectorTab(tab: InspectorTab) {
-    this.view.set('Studio');
+    this.setAppMode('ai');
+    this.setAiView('Studio');
     this.inspectorTab.set(tab);
     this.studioInspectorTouched.set(true);
     this.studioInspector.set(true);
@@ -275,8 +370,85 @@ export class Workspace {
   toggleQuickChat() {
     this.quickChatOpen.set(!this.quickChatOpen());
   }
+  toggleQuakeTerminal() {
+    const next = !this.quakeTerminalOpen();
+    this.quakeTerminalOpen.set(next);
+    if (!next) {
+      this.quakeQuickAskOpen.set(false);
+      return;
+    }
+    this.terminalPool.ensureVisibleSession();
+    if (!this.terminalPool.focusedPane()) {
+      void this.terminalPool.openNewLocalTab().catch(this.studio.fail);
+    }
+  }
+  openTerminalDrawer(
+    nodeId: string,
+    cwd: string,
+    sshHostId?: string | null,
+    selectBlockId?: string | null,
+  ) {
+    this.terminalDrawerOpen.set(true);
+    void this.terminalPool
+      .ensureSessionForWorkspace(nodeId, cwd, sshHostId ?? null)
+      .then((pane) => {
+        if (!pane) return;
+        this.terminalDrawerSessionId.set(pane.sessionId);
+        if (selectBlockId) {
+          this.terminalPool.selectBlock(pane.sessionId, selectBlockId);
+        }
+      })
+      .catch(this.studio.fail);
+  }
+  toggleTerminalDrawer(nodeId?: string, cwd?: string, sshHostId?: string | null) {
+    if (this.terminalDrawerOpen()) {
+      this.terminalDrawerOpen.set(false);
+      return;
+    }
+    let targetNode = nodeId;
+    let targetCwd = cwd;
+    let targetSsh = sshHostId ?? null;
+    if (!targetNode || !targetCwd) {
+      if (this.view() === 'Studio' && this.studio.focused()) {
+        const fp = this.studio.focused()!;
+        targetNode = fp.node;
+        targetCwd = this.studio.inheritedCwd(fp);
+        targetSsh = fp.sshHostId ?? null;
+      } else if (this.selected()) {
+        const b = this.selected()!.spec();
+        targetNode = b.node_id;
+        targetCwd = b.workspace_dir;
+        targetSsh = b.ssh_host_id ?? null;
+      } else {
+        const firstNode = this.nodes.find((n) => n.online) ?? this.nodes[0];
+        targetNode = firstNode?.node_id;
+        targetCwd = firstNode?.allowed_roots[0];
+      }
+    }
+    if (targetNode && targetCwd) {
+      this.openTerminalDrawer(targetNode, targetCwd, targetSsh);
+    } else {
+      this.terminalDrawerOpen.set(true);
+    }
+  }
+  async decideNativeAgent(agentSessionId: string, allow: boolean) {
+    // Never route an approval to whichever machine happens to be selected.
+    const matches = this.agentStates().filter((a) => a.agent_session_id === agentSessionId);
+    if (matches.length !== 1 || matches[0].state !== 'waiting_approval') throw Error('No unique pending approval');
+    const { nodeId } = matches[0];
+    if (nodeId !== 'local' || !this.hasLocalHost() || this.needsMobileSignature()) {
+      return this.mobileDecision('native_agent', agentSessionId, agentSessionId, allow ? 'allow_once' : 'deny', nodeId);
+    }
+    const reply = await this.studio.request(nodeId, {
+      op: 'agent.native_decide',
+      agent_session_id: agentSessionId,
+      allow,
+    });
+    if (reply.op !== 'ack') throw Error('Unexpected native decision response');
+  }
   toggleMissionBoard() {
-    this.view.set('Studio');
+    this.setAppMode('ai');
+    this.setAiView('Studio');
     this.studioMissionMode.set(!this.studioMissionMode());
   }
   upsertMission(mission: MissionBoard) {
@@ -322,18 +494,67 @@ export class Workspace {
     if (this.sshAuthPrompt()) count += 1;
     for (const p of this.studio.panes()) count += p.pending.length;
     for (const b of this.bots()) if (b.approval()) count += 1;
-    return count;
-  }
-  runningAgentsCount(): number {
-    let count = 0;
-    for (const b of this.bots()) if (b.running()) count += 1;
-    for (const p of this.studio.panes()) if (p.kind === 'acp' && p.running()) count += 1;
-    for (const m of this.missions()) {
-      for (const task of m.tasks) {
-        if (task.status === 'running' || task.status === 'verifying') count += 1;
-      }
+    const pending = new Set(this.mobileApprovals().map((item) => item.request_id));
+    for (const a of this.agentStates()) {
+      if (a.state === 'waiting_approval' && !pending.has(a.agent_session_id)) count += 1;
     }
     return count;
+  }
+  private collectRunningAgents(): { id: string; label: string }[] {
+    const activeStates = new Set(['starting', 'working', 'waiting_approval']);
+    const seen = new Set<string>();
+    const out: { id: string; label: string }[] = [];
+    const formatAgent = (name: string) => {
+      const lower = name.toLowerCase();
+      if (lower === 'claude' || lower === 'claude-code') return 'Claude Code';
+      if (lower === 'codex') return 'Codex';
+      if (lower === 'pi') return 'Pi';
+      if (lower === 'agy') return 'Antigravity';
+      return name;
+    };
+    for (const info of this.agentStates()) {
+      if (activeStates.has(info.state) && !seen.has(info.agent_session_id)) {
+        seen.add(info.agent_session_id);
+        out.push({ id: info.agent_session_id, label: formatAgent(info.agent) });
+      }
+    }
+    for (const b of this.bots()) {
+      if (b.running()) {
+        const key = 'bot-' + b.spec().id;
+        if (!seen.has(key)) {
+          seen.add(key);
+          out.push({ id: key, label: b.spec().name });
+        }
+      }
+    }
+    for (const p of this.studio.panes()) {
+      if (p.kind === 'acp' && p.running()) {
+        if (!seen.has(p.id) && !seen.has(p.sessionId)) {
+          seen.add(p.sessionId);
+          out.push({ id: p.sessionId, label: formatAgent(p.name) });
+        }
+      }
+    }
+    for (const m of this.missions()) {
+      for (const task of m.tasks) {
+        if (task.status === 'running' || task.status === 'verifying') {
+          const key = task.session_id ?? 'mission-' + task.id;
+          if (!seen.has(key)) {
+            seen.add(key);
+            out.push({ id: key, label: formatAgent(task.agent) });
+          }
+        }
+      }
+    }
+    return out;
+  }
+  runningAgentsCount(): number {
+    return this.collectRunningAgents().length;
+  }
+  runningAgentLabel(): string {
+    const list = this.collectRunningAgents();
+    if (!list.length) return '';
+    return list.length === 1 ? list[0].label : `${list[0].label} +${list.length - 1}`;
   }
   pushNotification(notice: Omit<WorkspaceNotice, 'id' | 'timestamp'>) {
     const entry: WorkspaceNotice = {
@@ -509,6 +730,7 @@ export class Workspace {
       memory: { ...cur.memory, ...(patch.memory ?? {}) },
       web_search: { ...cur.web_search, ...(patch.web_search ?? {}) },
       proxy: { ...cur.proxy, ...(patch.proxy ?? {}) },
+      terminal: { ...cur.terminal, ...(patch.terminal ?? {}) },
     };
     this.v7Settings.set(next);
     void Storage.setItem('negiko.v7.settings', JSON.stringify(next));
@@ -520,6 +742,7 @@ export class Workspace {
     memory?: Partial<NegikoSettings['memory']>;
     web_search?: Partial<NegikoSettings['web_search']>;
     proxy?: Partial<NegikoSettings['proxy']>;
+    terminal?: Partial<NegikoSettings['terminal']>;
   }) {
     this.mergeV7Settings(patch as Partial<NegikoSettings>);
     try {
@@ -646,6 +869,7 @@ export class Workspace {
 
   readonly mode = signal<Mode>('Cloud');
   readonly studio: Studio;
+  readonly terminalPool: TerminalPool;
   readonly local: Transport;
   readonly cloud: Transport;
   readonly info = signal<LocalInfo | null>(null);
@@ -681,6 +905,7 @@ export class Workspace {
     this.local = make('Local');
     this.cloud = make('Cloud');
     this.studio = new Studio(this);
+    this.terminalPool = new TerminalPool(this);
     if (native) {
       try {
         this.host = new Native.EmbeddedNode(
@@ -699,15 +924,39 @@ export class Workspace {
     if (this.closed) return;
     if (this.startupError) this.fail(this.startupError);
     try {
-      const [kbRaw, pinsRaw, settingsRaw, pairedCred] = await Promise.all([
-        Storage.getItem('negiko.keybindings'),
-        Storage.getItem('negiko.pinned.bots'),
-        Storage.getItem('negiko.v7.settings'),
-        loadPairedCredential(),
-      ]);
+      const [kbRaw, pinsRaw, settingsRaw, pairedCred, termPrefsRaw, savedAppMode, savedAiView] =
+        await Promise.all([
+          Storage.getItem('negiko.keybindings'),
+          Storage.getItem('negiko.pinned.bots'),
+          Storage.getItem('negiko.v7.settings'),
+          loadPairedCredential(),
+          Storage.getItem('negiko.terminal.prefs'),
+          Storage.getItem('negiko.app.mode'),
+          Storage.getItem('negiko.ai.view'),
+        ]);
       if (kbRaw) this.keybindings.set(JSON.parse(kbRaw));
       if (pinsRaw) this.pinnedBotIds.set(JSON.parse(pinsRaw));
       if (settingsRaw) this.mergeV7Settings(JSON.parse(settingsRaw));
+      if (termPrefsRaw) {
+        const parsed = JSON.parse(termPrefsRaw) as Partial<TerminalPrefs>;
+        this.terminalPrefs.set({ ...DEFAULT_TERMINAL_PREFS, ...parsed });
+      }
+      const startupMode = this.terminalPrefs().startupMode;
+      if (startupMode === 'terminal') {
+        this.appMode.set('terminal');
+      } else if (startupMode === 'ai') {
+        this.appMode.set('ai');
+      } else if (savedAppMode === 'terminal' || savedAppMode === 'ai') {
+        this.appMode.set(savedAppMode);
+      } else {
+        this.appMode.set('ai');
+      }
+      const startupView = this.v7Settings().general.startup_view;
+      if (startupView === 'Bot' || startupView === 'Studio') {
+        this.view.set(startupView);
+      } else if (savedAiView === 'Bot' || savedAiView === 'Studio') {
+        this.view.set(savedAiView);
+      }
       if (pairedCred) await this.attachPairedMobile(pairedCred);
     } catch {
       /* ignore storage restore errors */
@@ -1141,7 +1390,8 @@ export class Workspace {
       note,
     );
 
-    this.view.set('Studio');
+    this.setAppMode('ai');
+    this.setAiView('Studio');
     void this.studio
       .launch('acp', nodeId, cwd, agent, brief, undefined, undefined, sshHostId ?? null)
       .catch(this.studio.fail);

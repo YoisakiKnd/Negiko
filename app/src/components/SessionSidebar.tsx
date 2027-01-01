@@ -17,7 +17,28 @@ import {
   type TreeRow,
 } from '../sessions';
 import type { Pane, Studio } from '../studio';
-import type { SshHostProfile } from '../types';
+import type { AgentStateInfo, SshHostProfile } from '../types';
+
+function safeAgentTestId(id: string): string {
+  return id.replace(/[^a-zA-Z0-9._-]+/g, '-');
+}
+
+function nativeAgentBadge(state: AgentStateInfo['state']): { text: string; color: string; bg: string } {
+  switch (state) {
+    case 'starting':
+    case 'working':
+      return { text: t('nativeAgent.working'), color: '#A78BFA', bg: '#A78BFA20' };
+    case 'waiting_approval':
+      return { text: t('nativeAgent.waitingApproval'), color: colors().amber, bg: colors().amberSoft };
+    case 'idle':
+    case 'done':
+      return { text: t('nativeAgent.idle'), color: colors().muted, bg: colors().subtle };
+    case 'error':
+      return { text: t('nativeAgent.error'), color: colors().danger, bg: colors().dangerSoft };
+    default:
+      return { text: t('nativeAgent.unknown'), color: colors().secondary, bg: colors().subtle };
+  }
+}
 
 type SidebarProps = {
   s: Studio;
@@ -42,6 +63,29 @@ function BranchRow(props: {
   const pane = () => props.item.pane;
   const focused = () => props.s.focused() === pane();
   const menuOpen = signal(false);
+  const deciding = signal(false);
+  const nativeState = (): AgentStateInfo | null => {
+    const p = pane();
+    return (
+      props.s.w
+        .agentStates()
+        .find(
+          (a) =>
+            a.nodeId === p.node &&
+            ((p.ownerAgentSessionId && a.agent_session_id === p.ownerAgentSessionId) ||
+              (a.pty_session_id && a.pty_session_id === p.sessionId)),
+        ) ?? null
+    );
+  };
+  const decideNative = (allow: boolean) => {
+    const st = nativeState();
+    if (!st || deciding()) return;
+    deciding.set(true);
+    void props.s.w
+      .decideNativeAgent(st.agent_session_id, allow)
+      .catch(props.s.fail)
+      .finally(() => deciding.set(false));
+  };
   const depthCount = () => Math.min(props.item.lines.length, 6);
   const completedLabel = () =>
     (props.item.expanded ? '▾ ' : '▸ ') +
@@ -161,7 +205,12 @@ function BranchRow(props: {
                     transitionDuration: 120,
                   }}
                 >
-                  <SessionIcon kind={pane().kind} name={pane().name} size={props.p2 ? 14 : 15} />
+                  <SessionIcon
+                    kind={pane().kind}
+                    name={pane().name}
+                    size={props.p2 ? 14 : 15}
+                    agentNative={pane().ptyKind === 'agent_native'}
+                  />
                   <If when={props.p2 && (pane().pending.length > 0 || pane().running())}>
                     <View
                       style={{
@@ -274,6 +323,57 @@ function BranchRow(props: {
                 }}
               />
             </ContextMenu>
+            <If when={nativeState()}>
+              {(st) => {
+                const badge = () => nativeAgentBadge(st().state);
+                const sid = () => safeAgentTestId(st().agent_session_id);
+                return (
+                  <View style={{ paddingHorizontal: 8, paddingBottom: 5, gap: 4 }}>
+                    <View style={{ ...row, gap: 5 }}>
+                      <View
+                        testID={'native-agent-state-' + sid()}
+                        style={{
+                          paddingHorizontal: 6,
+                          paddingVertical: 1,
+                          borderRadius: 5,
+                          backgroundColor: badge().bg,
+                        }}
+                      >
+                        <Text
+                          style={{
+                            fontSize: 10.5,
+                            fontWeight: 600,
+                            color: badge().color,
+                            numberOfLines: 1,
+                          }}
+                        >
+                          {badge().text}
+                        </Text>
+                      </View>
+                      <If when={st().state === 'waiting_approval'}>
+                        <Action
+                          size="xs"
+                          primary
+                          id={'native-agent-allow-' + sid()}
+                          disabled={deciding()}
+                          text={t('nativeAgent.allow')}
+                          on={() => decideNative(true)}
+                        />
+                        <Action
+                          size="xs"
+                          danger
+                          variant="subtle"
+                          id={'native-agent-deny-' + sid()}
+                          disabled={deciding()}
+                          text={t('nativeAgent.deny')}
+                          on={() => decideNative(false)}
+                        />
+                      </If>
+                    </View>
+                  </View>
+                );
+              }}
+            </If>
             <If when={pane().pending[0]}>
               {(q) => (
                 <View style={{ ...row, paddingHorizontal: 8, paddingBottom: 6, gap: 4 }}>
@@ -637,6 +737,27 @@ export function SessionSidebar(props: SidebarProps) {
     hide();
   };
   const node = () => s.w.nodes.find((n) => n.node_id === s.selectedNode()) ?? s.w.nodes[0];
+  const standaloneNativeAgents = () => {
+    const panes = s.panes();
+    return s.w.agentStates().filter((st) => {
+      if (st.driver !== 'native_pty') return false;
+      return !panes.some(
+        (p) =>
+          p.node === st.nodeId &&
+          ((p.ownerAgentSessionId && p.ownerAgentSessionId === st.agent_session_id) ||
+            (st.pty_session_id && p.sessionId === st.pty_session_id)),
+      );
+    });
+  };
+  const nativeDecidingId = signal('');
+  const decideStandaloneNative = (agentSessionId: string, allow: boolean) => {
+    if (nativeDecidingId() === agentSessionId) return;
+    nativeDecidingId.set(agentSessionId);
+    void s.w
+      .decideNativeAgent(agentSessionId, allow)
+      .catch(s.fail)
+      .finally(() => nativeDecidingId.set(''));
+  };
   const summary = () =>
     t('nav.machinesOnline', { count: s.w.nodes.length }) +
     (node() && s.latency()[node()!.node_id] != null ? ' · ' + s.latency()[node()!.node_id] + 'ms' : '');
@@ -664,24 +785,6 @@ export function SessionSidebar(props: SidebarProps) {
             {t('sidebar.projects')}
           </Text>
           <If when={props.compact}>
-            <Action
-              size="xs"
-              variant="ghost"
-              compact
-              icon="harness"
-              id="+ ACP Agent"
-              text={t('sidebar.addAcp')}
-              on={() => open('acp')}
-            />
-            <Action
-              size="xs"
-              variant="ghost"
-              compact
-              icon="terminal"
-              id="+ Terminal"
-              text={t('sidebar.addPty')}
-              on={() => open('pty')}
-            />
             <Action size="xs" id="Back to panes" text={t('sidebar.backToPanes')} on={hide} />
           </If>
           <Popover
@@ -778,6 +881,107 @@ export function SessionSidebar(props: SidebarProps) {
         </If>
 
         <Scroll style={{ flex: 1, minHeight: 0 }} contentStyle={{ paddingBottom: 10 }}>
+          <If when={standaloneNativeAgents().length > 0}>
+            <View
+              testID="native-agents-status-section"
+              style={{
+                marginBottom: 8,
+                paddingBottom: 6,
+                borderBottomWidth: 1,
+                borderColor: colors().line,
+                gap: 4,
+              }}
+            >
+              <Text
+                style={{
+                  fontSize: 10.5,
+                  fontWeight: 700,
+                  color: colors().muted,
+                  paddingHorizontal: 6,
+                  paddingVertical: 2,
+                }}
+              >
+                {t('nativeAgent.sectionTitle')}
+              </Text>
+              <Each of={standaloneNativeAgents()} key={(a) => a.agent_session_id}>
+                {(st) => {
+                  const badge = () => nativeAgentBadge(st().state);
+                  const sid = () => safeAgentTestId(st().agent_session_id);
+                  const busy = () => nativeDecidingId() === st().agent_session_id;
+                  return (
+                    <View
+                      testID={'native-agent-row-' + sid()}
+                      style={{
+                        paddingHorizontal: 8,
+                        paddingVertical: 6,
+                        borderRadius: 6,
+                        backgroundColor:
+                          st().state === 'waiting_approval' ? colors().amberSoft : colors().subtle,
+                        borderWidth: 1,
+                        borderColor:
+                          st().state === 'waiting_approval' ? colors().amber : colors().line,
+                        gap: 5,
+                      }}
+                    >
+                      <View style={{ ...row, gap: 6 }}>
+                        <SessionIcon kind="pty" name={st().agent} size={13} agentNative />
+                        <Text
+                          style={{
+                            flex: 1,
+                            fontSize: 12,
+                            fontWeight: 600,
+                            color: colors().ink,
+                            numberOfLines: 1,
+                          }}
+                        >
+                          {st().agent}
+                        </Text>
+                        <View
+                          testID={'native-agent-state-' + sid()}
+                          style={{
+                            paddingHorizontal: 5,
+                            paddingVertical: 1,
+                            borderRadius: 4,
+                            backgroundColor: badge().bg,
+                          }}
+                        >
+                          <Text style={{ fontSize: 10, fontWeight: 600, color: badge().color }}>
+                            {badge().text}
+                          </Text>
+                        </View>
+                      </View>
+                      <If when={st().prompt_excerpt}>
+                        <Text style={{ fontSize: 11, color: colors().secondary, numberOfLines: 1 }}>
+                          {st().prompt_excerpt!}
+                        </Text>
+                      </If>
+                      <If when={st().state === 'waiting_approval'}>
+                        <View style={{ ...row, gap: 6 }}>
+                          <Action
+                            size="xs"
+                            primary
+                            id={'native-agent-allow-' + sid()}
+                            disabled={busy()}
+                            text={t('nativeAgent.allow')}
+                            on={() => decideStandaloneNative(st().agent_session_id, true)}
+                          />
+                          <Action
+                            size="xs"
+                            danger
+                            variant="subtle"
+                            id={'native-agent-deny-' + sid()}
+                            disabled={busy()}
+                            text={t('nativeAgent.deny')}
+                            on={() => decideStandaloneNative(st().agent_session_id, false)}
+                          />
+                        </View>
+                      </If>
+                    </View>
+                  );
+                }}
+              </Each>
+            </View>
+          </If>
           <If
             when={groupMode() === 'project'}
             else={

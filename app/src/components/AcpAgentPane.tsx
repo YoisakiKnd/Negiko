@@ -9,6 +9,7 @@ import { imageBlock, source, Browser, WindowCaptureButton } from './Composer';
 import { Icon } from './icons';
 import type { Block, CliConfigOption, PromptDelivery, SubagentReport } from '../types';
 import { StreamMessage, Patch } from './StreamMessage';
+import { TerminalDrawer } from './TerminalDrawer';
 
 function isModeConfig(opt: CliConfigOption): boolean {
   const key = (opt.category || opt.id || '').toLowerCase();
@@ -373,7 +374,12 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
                     {turn().prompt}
                   </Text>
                 </View>
-                <StreamMessage draft={turn().data()} completed={turn().done()} />
+                <StreamMessage
+                  w={s.w}
+                  workspaceCtx={{ nodeId: p.node, cwd: p.cwd, sshHostId: p.sshHostId }}
+                  draft={turn().data()}
+                  completed={turn().done()}
+                />
                 <Each of={turn().diffs()}>
                   {(diff) => (
                     <View
@@ -662,6 +668,28 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
               }}
             >
               <If when={!p.closed()}>
+                <View
+                  role="button"
+                  testID="toggle-terminal-drawer"
+                  accessibilityLabel={t('drawer.toggle')}
+                  onPress={() => s.w.toggleTerminalDrawer(p.node, p.cwd, p.sshHostId)}
+                  hoverStyle={{ backgroundColor: colors().hover }}
+                  style={{
+                    width: 26,
+                    height: 26,
+                    borderRadius: 6,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    backgroundColor: s.w.terminalDrawerOpen() ? colors().activeRow : 'transparent',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <Icon
+                    name="drawerBottom"
+                    size={14}
+                    color={s.w.terminalDrawerOpen() ? colors().jade : colors().secondary}
+                  />
+                </View>
                 <View
                   role="button"
                   testID="Attach File"
@@ -1075,6 +1103,16 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
             </View>
           </View>
         </View>
+      </If>
+
+      <If when={s.w.terminalDrawerOpen()}>
+        <TerminalDrawer
+          w={s.w}
+          nodeId={p.node}
+          cwd={p.cwd}
+          sshHostId={p.sshHostId}
+          onClose={() => s.w.terminalDrawerOpen.set(false)}
+        />
       </If>
     </View>
   );

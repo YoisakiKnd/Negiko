@@ -45,10 +45,11 @@ export function initDesktopShell(w: Workspace): () => void {
     };
   }
 
-  // Global Alt+Space shortcut for Quick Chat Spotlight
+  // Global Alt+Space shortcut for Quake Dropdown Terminal
   try {
     void GlobalShortcut.register('alt+space', () => {
-      w.toggleQuickChat();
+      focusMainWindow();
+      w.toggleQuakeTerminal();
     }).catch(() => {});
     cleanups.push(() => {
       try {
@@ -112,8 +113,15 @@ export function initDesktopShell(w: Workspace): () => void {
           },
           { type: 'separator' },
           {
-            label: t('desktop.menu.quickChat'),
+            label: t('quake.title'),
             shortcut: 'alt+space',
+            onSelect: () => {
+              focusMainWindow();
+              w.toggleQuakeTerminal();
+            },
+          },
+          {
+            label: t('desktop.menu.quickChat'),
             onSelect: () => w.toggleQuickChat(),
           },
           { type: 'separator' },

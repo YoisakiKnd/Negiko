@@ -1496,6 +1496,12 @@ export class Resident {
           if (typeof command !== 'string' || !command.trim()) throw Error('Missing command');
           if (this.node()?.security_mode !== 'full_trust' && !(await this.allow(c.name, command)))
             throw Error('Command denied');
+          this.w.terminalPool.recordMirrorCommand(this.spec().node_id, workspace, {
+            callId: c.call_id,
+            command,
+            status: 'running',
+            agentSessionId: this.spec().id,
+          });
           const r = await job({
             op: 'ssh.exec',
             ssh_host_id: sshHostId,
@@ -1505,6 +1511,14 @@ export class Resident {
           if (r.op === 'local.exec_output') {
             const output =
               (r.timed_out ? 'Timed out' : 'Exit ' + r.exit_code) + '\n' + r.stdout + r.stderr;
+            this.w.terminalPool.recordMirrorCommand(this.spec().node_id, workspace, {
+              callId: c.call_id,
+              command,
+              output: r.stdout + r.stderr,
+              status: r.timed_out || r.exit_code !== 0 ? 'failed' : 'completed',
+              exitCode: r.timed_out ? 124 : r.exit_code,
+              agentSessionId: this.spec().id,
+            });
             if (r.timed_out || r.exit_code !== 0) throw Error(output);
             return output;
           }
@@ -1561,6 +1575,12 @@ export class Resident {
           if (typeof command !== 'string' || !command.trim()) throw Error('Missing command');
           if (this.node()?.security_mode !== 'full_trust' && !(await this.allow(c.name, command)))
             throw Error('Command denied');
+          this.w.terminalPool.recordMirrorCommand(this.spec().node_id, workspace, {
+            callId: c.call_id,
+            command,
+            status: 'running',
+            agentSessionId: this.spec().id,
+          });
         }
         const r = await job(
           git ? { op: 'local.workspace_git', workspace } : { op: 'local.exec', workspace, command },
@@ -1568,6 +1588,16 @@ export class Resident {
         if (r.op === 'local.exec_output') {
           const output =
             (r.timed_out ? 'Timed out' : 'Exit ' + r.exit_code) + '\n' + r.stdout + r.stderr;
+          if (!git && typeof command === 'string') {
+            this.w.terminalPool.recordMirrorCommand(this.spec().node_id, workspace, {
+              callId: c.call_id,
+              command,
+              output: r.stdout + r.stderr,
+              status: r.timed_out || r.exit_code !== 0 ? 'failed' : 'completed',
+              exitCode: r.timed_out ? 124 : r.exit_code,
+              agentSessionId: this.spec().id,
+            });
+          }
           if (r.timed_out || r.exit_code !== 0) throw Error(output);
           return output;
         }

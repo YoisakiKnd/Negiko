@@ -122,6 +122,11 @@ const paths = {
   rocket: 'M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09ZM12 15l-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2Z',
   crosshair: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20ZM22 12h-4M6 12H2M12 6V2M12 22v-4',
   radio: 'M4.9 19.1C1 15.2 1 8.8 4.9 4.9M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5M19.1 4.9c3.9 3.9 3.9 10.2 0 14.1M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5M12 12h.01',
+  cloud: 'M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z',
+  laptop: 'M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v10H4V6ZM2 19h20',
+  kanban: 'M4 5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5ZM9 7v10M15 7v6',
+  wand: 'M15 4V2M15 16v-2M8 9h2M20 9h2M17.8 11.8 19 13M17.8 6.2 19 5M3 21l9-9M12.2 6.2 11 5',
+  drawerBottom: 'M4 5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5ZM4 14h16M8 17h4',
 };
 
 export type Glyph = keyof typeof paths;
@@ -132,7 +137,7 @@ export function Icon(p: { name: Glyph; color?: string; size?: number; strokeWidt
       style={{ width: p.size ?? 16, height: p.size ?? 16 }}
       draw={(ctx, s) => {
         ctx.scale(s.width / 24, s.height / 24);
-        ctx.lineWidth = p.strokeWidth ?? 1.75;
+        ctx.lineWidth = p.strokeWidth ?? 1.5;
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
         ctx.strokeStyle = p.color ?? colors().secondary;
@@ -142,7 +147,12 @@ export function Icon(p: { name: Glyph; color?: string; size?: number; strokeWidt
   );
 }
 
-export function SessionIcon(p: { kind: 'acp' | 'pty'; name: string; size?: number }) {
+export function SessionIcon(p: {
+  kind: 'acp' | 'pty';
+  name: string;
+  size?: number;
+  agentNative?: boolean;
+}) {
   const brands = {
     claude: '#F28B65',
     codex: '#2DD4BF',
@@ -158,10 +168,11 @@ export function SessionIcon(p: { kind: 'acp' | 'pty'; name: string; size?: numbe
         .split(/[^a-z]+/)
         .includes(b),
     );
+  const showAgentBrand = p.kind === 'acp' || p.agentNative;
   return (
     <Icon
-      name={p.kind === 'pty' ? 'terminal' : (brand() ?? 'harness')}
-      color={p.kind === 'pty' ? colors().secondary : brand() ? brands[brand()!] : colors().jade}
+      name={!showAgentBrand ? 'terminal' : (brand() ?? 'harness')}
+      color={!showAgentBrand ? colors().secondary : brand() ? brands[brand()!] : colors().jade}
       size={p.size ?? 15}
     />
   );

@@ -29,7 +29,7 @@
     }
   },
   "version": "0.1.0",
-  "build": 1,
+  "build": 2,
   "android": {
     "usesCleartextTraffic": true
   },
@@ -48,7 +48,7 @@
   },
   "dependencies": {
     "negiko-native": {
-      "version": "=0.1.0-alpha.1",
+      "version": "=0.1.0-alpha.2",
       "path": "ext/negiko-native"
     }
   }

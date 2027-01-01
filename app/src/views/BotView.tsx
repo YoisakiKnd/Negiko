@@ -6,7 +6,7 @@ import { t, tDecisionLabel } from '../i18n';
 import { textOf, type Resident } from '../resident';
 import { Action, Field, Sheet, card, label, row, wrap } from '../components/kit';
 import { Icon } from '../components/icons';
-import { CompactNavPrefix, SidebarFooter, SidebarHeader, useTitleBar } from '../components/Chrome';
+import { AppModeSwitch, CompactNavPrefix, SidebarFooter, SidebarHeader, useTitleBar } from '../components/Chrome';
 import { StreamMessage } from '../components/StreamMessage';
 import { WorkspacePicker } from '../components/WorkspacePicker';
 import { leaf } from '../sessions';
@@ -14,6 +14,7 @@ import { BotEditor } from '../components/BotEditor';
 import { Composer, Browser } from '../components/Composer';
 import { ArtifactsPane, extractArtifactsFromText } from '../components/ArtifactsPane';
 import { BotRoomView, CreateRoomSheet } from '../components/BotRoomView';
+import { TerminalDrawer } from '../components/TerminalDrawer';
 
 function DispatchSheet(props: { w: Workspace; through: number; close: () => void }) {
   const { w, through, close } = props;
@@ -618,6 +619,21 @@ function Stage(props: { w: Workspace; bot: Resident; models: () => void; edit: (
         <Action
           size="xs"
           compact
+          icon="drawerBottom"
+          id="toggle-terminal-drawer"
+          active={w.terminalDrawerOpen()}
+          text={t('drawer.toggle')}
+          on={() =>
+            w.toggleTerminalDrawer(
+              bot.spec().node_id,
+              bot.spec().workspace_dir,
+              bot.spec().ssh_host_id,
+            )
+          }
+        />
+        <Action
+          size="xs"
+          compact
           icon="star"
           id="pin-bot-btn"
           active={isPinned()}
@@ -730,6 +746,11 @@ function Stage(props: { w: Workspace; bot: Resident; models: () => void; edit: (
               <If when={m().role !== 'tool'}>
                 <StreamMessage
                   w={w}
+                  workspaceCtx={{
+                    nodeId: bot.spec().node_id,
+                    cwd: bot.spec().workspace_dir,
+                    sshHostId: bot.spec().ssh_host_id,
+                  }}
                   msgIndex={i()}
                   message={m()}
                   detail={bot.details()[m().id]}
@@ -764,7 +785,19 @@ function Stage(props: { w: Workspace; bot: Resident; models: () => void; edit: (
               </If>
             )}
           </Each>
-          <If when={bot.draft()}>{(d) => <StreamMessage draft={d()} />}</If>
+          <If when={bot.draft()}>
+            {(d) => (
+              <StreamMessage
+                w={w}
+                workspaceCtx={{
+                  nodeId: bot.spec().node_id,
+                  cwd: bot.spec().workspace_dir,
+                  sshHostId: bot.spec().ssh_host_id,
+                }}
+                draft={d()}
+              />
+            )}
+          </If>
         </View>
       </Scroll>
       <If when={w.botArtifactsOpen() && botArtifacts().length > 0}>
@@ -833,6 +866,16 @@ function Stage(props: { w: Workspace; bot: Resident; models: () => void; edit: (
         </If>
         <Composer bot={bot} />
       </View>
+
+      <If when={w.terminalDrawerOpen()}>
+        <TerminalDrawer
+          w={w}
+          nodeId={bot.spec().node_id}
+          cwd={bot.spec().workspace_dir}
+          sshHostId={bot.spec().ssh_host_id}
+          onClose={() => w.terminalDrawerOpen.set(false)}
+        />
+      </If>
 
       <If when={browse()}>
         <Sheet title={t('bot.workspaceTitle')} close={() => browse.set(false)} notice={w.notice()}>
@@ -910,26 +953,36 @@ export function BotView(props: { w: Workspace }) {
 
   return (
     <View style={{ flex: 1 }} onLayout={(e) => compact.set(e.bounds.size.width < 680)}>
-      <If when={compact() && !show()}>
-        <View
-          desktop={{ windowDrag: true }}
-          style={{
-            ...row,
-            height: 42,
-            paddingHorizontal: 10,
-            paddingRight: Math.max(10, (tb().right ?? 0) + 10),
-            borderBottomWidth: 1,
-            borderColor: colors().line,
-            backgroundColor: colors().sidebar,
-            gap: 6,
-          }}
+      <View
+        desktop={{ windowDrag: true }}
+        style={{
+          ...row,
+          height: 42,
+          paddingLeft: Math.max(12, (tb().left ?? 0) + 8),
+          paddingRight: Math.max(12, (tb().right ?? 0) + 10),
+          borderBottomWidth: 1,
+          borderColor: colors().line,
+          backgroundColor: colors().canvas,
+          gap: 8,
+        }}
+      >
+        <AppModeSwitch w={w} />
+        <If
+          when={compact() && !show()}
+          else={
+            <Text style={{ fontSize: 12.5, fontWeight: 600, color: colors().secondary }}>
+              Negiko
+            </Text>
+          }
         >
           <CompactNavPrefix w={w} />
-          <View style={{ flex: 1 }} />
+        </If>
+        <View style={{ flex: 1 }} />
+        <If when={compact() && !show()}>
           <Action size="xs" variant="subtle" icon="bot" id="Bots" text={t('bot.bots')} on={() => show.set(true)} />
           <Action size="xs" variant="subtle" icon="plus" id="+ New Bot" text={t('bot.newBot')} on={create} />
-        </View>
-      </If>
+        </If>
+      </View>
       <ResizablePanelGroup
         style={{ flex: 1 }}
         handleStyle={{ width: 1, backgroundColor: colors().line }}

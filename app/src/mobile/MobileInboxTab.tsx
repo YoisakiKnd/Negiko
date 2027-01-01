@@ -10,16 +10,19 @@ import { Patch } from '../components/StreamMessage';
 import { hapticImpact, hapticNotify, hapticSelection } from './haptics';
 
 export type UnifiedApprovalItem = PendingApprovalSummary & {
-  source: 'remote' | 'bot' | 'studio' | 'ssh';
+  source: 'remote' | 'bot' | 'studio' | 'ssh' | 'native_agent';
   botId?: string;
   paneId?: string;
+  agentSessionId?: string;
 };
 
 export function collectPendingApprovals(w: Workspace): UnifiedApprovalItem[] {
   const map = new Map<string, UnifiedApprovalItem>();
 
   for (const item of w.mobileApprovals()) {
-    map.set(item.request_id, { ...item, source: 'remote' });
+    map.set(item.request_id, item.kind === 'native_agent'
+      ? { ...item, source: 'native_agent', agentSessionId: item.session_id }
+      : { ...item, source: 'remote' });
   }
 
   for (const bot of w.bots()) {
@@ -79,6 +82,26 @@ export function collectPendingApprovals(w: Workspace): UnifiedApprovalItem[] {
     });
   }
 
+  for (const ag of w.agentStates()) {
+    if (ag.state !== 'waiting_approval') continue;
+    const reqId = ag.agent_session_id;
+    if (map.has(reqId)) continue;
+    map.set(reqId, {
+      kind: 'native_agent',
+      session_id: ag.agent_session_id,
+      request_id: reqId,
+      title: `${ag.agent} · ${t('nativeAgent.waitingApproval')}`,
+      detail: ag.prompt_excerpt || ag.cwd,
+      options: [
+        { id: 'allow_once', label: 'Allow once', kind: 'allow_once' },
+        { id: 'deny', label: 'Deny', kind: 'deny' },
+      ],
+      created_at_ms: ag.updated_at_ms,
+      source: 'native_agent',
+      agentSessionId: ag.agent_session_id,
+    });
+  }
+
   return [...map.values()];
 }
 
@@ -126,6 +149,9 @@ export function MobileInboxTab(props: { w: Workspace }) {
           const pane = w.studio.panes().find((p) => p.id === item.paneId);
           const req = pane?.pending.find((r) => r.request_id === item.request_id);
           if (pane && req) w.studio.decide(pane, req, choiceId);
+        } else if (item.source === 'native_agent' && item.agentSessionId) {
+          const agent = w.agentStates().find((a) => a.agent_session_id === item.agentSessionId);
+          await w.mobileDecision('native_agent', item.session_id, item.request_id, decisionKind, agent?.nodeId);
         } else {
           const choice =
             item.kind === 'ssh_auth'
@@ -317,17 +343,33 @@ export function MobileInboxTab(props: { w: Workspace }) {
                     <Action
                       primary
                       size="sm"
-                      id={'mobile-approve-once-' + safeId()}
+                      id={
+                        item().source === 'native_agent' && item().agentSessionId
+                          ? 'native-agent-allow-' + item().agentSessionId!.replace(/[^a-zA-Z0-9._-]+/g, '-')
+                          : 'mobile-approve-once-' + safeId()
+                      }
                       disabled={isBusy()}
-                      text={tDecisionLabel('Allow once')}
+                      text={
+                        item().source === 'native_agent'
+                          ? t('nativeAgent.allow')
+                          : tDecisionLabel('Allow once')
+                      }
                       on={() => decide(item(), 'allow_once')}
                     />
                     <Action
                       danger
                       size="sm"
-                      id={'mobile-approve-deny-' + safeId()}
+                      id={
+                        item().source === 'native_agent' && item().agentSessionId
+                          ? 'native-agent-deny-' + item().agentSessionId!.replace(/[^a-zA-Z0-9._-]+/g, '-')
+                          : 'mobile-approve-deny-' + safeId()
+                      }
                       disabled={isBusy()}
-                      text={tDecisionLabel('Deny')}
+                      text={
+                        item().source === 'native_agent'
+                          ? t('nativeAgent.deny')
+                          : tDecisionLabel('Deny')
+                      }
                       on={() => decide(item(), 'deny')}
                     />
                     <Action

@@ -223,7 +223,9 @@ export function Patch(p: { patch: string; path?: string }) {
   );
 }
 
-function CommandToolCard(p: { tool: Tool }) {
+type WorkspaceCtx = { nodeId: string; cwd: string; sshHostId?: string | null };
+
+function CommandToolCard(p: { tool: Tool; w?: Workspace; workspaceCtx?: WorkspaceCtx }) {
   const open = signal(false);
   const cmdText = () => extractCommandText(p.tool);
   const statusColor = () =>
@@ -232,6 +234,30 @@ function CommandToolCard(p: { tool: Tool }) {
       : isStatusRunning(p.tool.status)
         ? colors().amber
         : colors().muted;
+
+  const resolvedCtx = (): WorkspaceCtx | null => {
+    if (p.workspaceCtx) return p.workspaceCtx;
+    if (!p.w) return null;
+    if (p.w.view() === 'Studio' && p.w.studio.focused()) {
+      const fp = p.w.studio.focused()!;
+      return { nodeId: fp.node, cwd: fp.cwd, sshHostId: fp.sshHostId };
+    }
+    const bot = p.w.selected();
+    if (bot) {
+      return {
+        nodeId: bot.spec().node_id,
+        cwd: bot.spec().workspace_dir,
+        sshHostId: bot.spec().ssh_host_id,
+      };
+    }
+    return null;
+  };
+
+  const linkedBlock = () => {
+    const ctx = resolvedCtx();
+    if (!p.w || !ctx) return null;
+    return p.w.terminalPool.mirrorBlockForTool(ctx.nodeId, ctx.cwd, p.tool.callId, cmdText());
+  };
 
   return (
     <View
@@ -271,6 +297,35 @@ function CommandToolCard(p: { tool: Tool }) {
         >
           {cmdText().startsWith('$') ? cmdText() : '$ ' + cmdText()}
         </Text>
+        <If when={p.w && resolvedCtx() && linkedBlock()}>
+          {(blk) => (
+            <View
+              role="button"
+              testID="chat-jump-block-btn"
+              accessibilityLabel={t('blocks.jumpCitation', { seq: blk().seq + 1 })}
+              onPress={() => {
+                const ctx = resolvedCtx();
+                if (p.w && ctx) {
+                  p.w.openTerminalDrawer(ctx.nodeId, ctx.cwd, ctx.sshHostId, blk().block_id);
+                }
+              }}
+              hoverStyle={{ backgroundColor: '#A78BFA28' }}
+              style={{
+                paddingHorizontal: 6,
+                paddingVertical: 2,
+                borderRadius: 5,
+                backgroundColor: '#A78BFA18',
+                borderWidth: 1,
+                borderColor: '#A78BFA44',
+                cursor: 'pointer',
+              }}
+            >
+              <Text style={{ fontFamily: 'monospace', fontSize: 10.5, fontWeight: 600, color: '#A78BFA' }}>
+                {t('blocks.jumpCitation', { seq: blk().seq + 1 })}
+              </Text>
+            </View>
+          )}
+        </If>
         <Text style={{ fontSize: 11, color: statusColor(), fontWeight: 500 }}>
           {tToolStatus(p.tool.status)}
         </Text>
@@ -354,13 +409,13 @@ function QuietToolTrace(p: { tool: Tool }) {
   );
 }
 
-function ToolRow(p: { tool: Tool }) {
+function ToolRow(p: { tool: Tool; w?: Workspace; workspaceCtx?: WorkspaceCtx }) {
   return (
     <If
       when={isTerminalCommandTool(p.tool)}
       else={<QuietToolTrace tool={p.tool} />}
     >
-      <CommandToolCard tool={p.tool} />
+      <CommandToolCard tool={p.tool} w={p.w} workspaceCtx={p.workspaceCtx} />
     </If>
   );
 }
@@ -369,6 +424,7 @@ function ToolRow(p: { tool: Tool }) {
 // action for each fence. Thinking and opaque signatures never enter Markdown.
 export function StreamMessage(p: {
   w?: Workspace;
+  workspaceCtx?: WorkspaceCtx;
   msgIndex?: number;
   message?: Message;
   draft?: Draft;
@@ -408,7 +464,7 @@ export function StreamMessage(p: {
       ? live
       : blocks().flatMap((b) =>
           b.type === 'tool_use'
-            ? [{ kind: b.name, name: b.name, status: 'called', args: b.input_json }]
+            ? [{ callId: b.call_id, kind: b.name, name: b.name, status: 'called', args: b.input_json }]
             : [],
         );
   };
@@ -573,7 +629,7 @@ export function StreamMessage(p: {
             <If when={tools().length > 0}>
               <View style={{ gap: 4, minWidth: 0 }}>
                 <Each of={tools()} key="index">
-                  {(tool) => <ToolRow tool={tool()} />}
+                  {(tool) => <ToolRow tool={tool()} w={p.w} workspaceCtx={p.workspaceCtx} />}
                 </Each>
               </View>
             </If>
