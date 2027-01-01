@@ -29,11 +29,13 @@ mod pi_host;
 mod pi_tools;
 mod preview_inspect;
 mod probes;
+mod pty_blocks;
 mod pty_foreground;
 mod sandbox;
 mod search_engines;
 mod secrets_vault;
 mod settings_store;
+mod shell_inject;
 mod skills_manager;
 mod ssh_upgrade;
 mod studio;
@@ -310,6 +312,7 @@ impl NodeHandle {
             hub: Some(broadcast::channel(EVENT_CAPACITY).0),
         };
         let intel = settings_store::Intelligence::new(&config)?;
+        let ptys = PtyManager::new(bus.clone(), intel.shell.clone());
         let node = Self(Arc::new(Core {
             cloud_workspace,
             mobile: Mutex::new(mobile_pairing::Mobile::load(&config)?),
@@ -358,8 +361,8 @@ impl NodeHandle {
             remote_monitors: Arc::default(),
             config,
             confirm,
-            ptys: PtyManager::new(bus.clone()),
-            acp: CliHost::default(),
+            acp: CliHost::new(ptys.clone()),
+            ptys,
             bus,
             client: LlmClient::new()?,
             web,
@@ -650,6 +653,10 @@ impl NodeHandle {
                         | Op::PtyClose { .. }
                         | Op::PtySnapshotRequest { .. }
                         | Op::PtyForegroundQuery { .. }
+                        | Op::PtyList
+                        | Op::PtySetMeta { .. }
+                        | Op::PtyPaste { .. }
+                        | Op::PtyBlockQuery { .. }
                         | Op::MobilePendingApprovals
                 ),
                 "operation unavailable in cloud workspace"
@@ -832,6 +839,7 @@ impl NodeHandle {
                 rows,
                 cols,
                 ssh_host_id,
+                shell_integration,
             } => {
                 if let Some(ssh_id) = ssh_host_id {
                     let profile = self.resolve_ssh_host(&ssh_id)?;
@@ -847,14 +855,7 @@ impl NodeHandle {
                     let session_id = core
                         .ptys
                         .scoped(origin)
-                        .open(
-                            None,
-                            Some(ssh_prog),
-                            ssh_args,
-                            (rows, cols),
-                            id.into(),
-                            None,
-                        )
+                        .open_ssh(ssh_id, cwd, ssh_prog, ssh_args, (rows, cols), id.into())
                         .await?;
                     Op::PtyOpened { session_id }
                 } else {
@@ -882,10 +883,40 @@ impl NodeHandle {
                     let session_id = core
                         .ptys
                         .scoped(origin)
-                        .open(Some(cwd), program, args, (rows, cols), id.into(), None)
+                        .open_with(
+                            Some(cwd),
+                            program,
+                            args,
+                            (rows, cols),
+                            id.into(),
+                            pty_manager::PtyOpenOptions {
+                                shell_integration,
+                                ..Default::default()
+                            },
+                        )
                         .await?;
                     Op::PtyOpened { session_id }
                 }
+            }
+            Op::PtyBlockQuery {
+                session_id,
+                block_id,
+                max_bytes,
+            } => core.ptys.query(session_id, origin, block_id, max_bytes)?,
+            Op::PtyList => Op::PtyEntries {
+                sessions: core.ptys.list_for(origin),
+            },
+            Op::PtySetMeta {
+                session_id,
+                title,
+                pinned,
+            } => {
+                core.ptys.set_meta(session_id, origin, id, title, pinned)?;
+                Op::Ack
+            }
+            Op::PtyPaste { session_id, text } => {
+                core.ptys.paste(session_id, origin, &text).await?;
+                Op::Ack
             }
             Op::PtyResize {
                 session_id,

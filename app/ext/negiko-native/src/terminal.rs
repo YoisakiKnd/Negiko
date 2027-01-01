@@ -15,6 +15,21 @@ use std::{
 };
 
 type Grid = Mutex<ScreenState>;
+
+#[derive(JsObject)]
+pub struct TerminalBlock {
+    seq: f64,
+    #[prop(rename = "prompt_row")]
+    prompt_row: u32,
+    #[prop(rename = "command_row")]
+    command_row: u32,
+    #[prop(rename = "output_start_row")]
+    output_start_row: u32,
+    #[prop(rename = "output_end_row")]
+    output_end_row: u32,
+    #[prop(rename = "exit_code")]
+    exit_code: Option<i32>,
+}
 static NEXT: AtomicU32 = AtomicU32::new(1);
 static SCREENS: LazyLock<Mutex<HashMap<u32, Weak<Grid>>>> = LazyLock::new(Default::default);
 
@@ -67,6 +82,25 @@ impl TerminalBuffer {
     /// Positive deltas move toward older history.
     pub fn scroll_by(&mut self, delta: i32) {
         self.screen().scroll_by(delta)
+    }
+    /// Absolute rows relative to the oldest retained scrollback row.
+    pub fn blocks(&self) -> Vec<TerminalBlock> {
+        self.screen()
+            .blocks()
+            .into_iter()
+            .map(|m| TerminalBlock {
+                seq: m.seq as f64,
+                prompt_row: m.prompt_row as u32,
+                command_row: m.command_row as u32,
+                output_start_row: m.output_start_row as u32,
+                output_end_row: m.output_end_row as u32,
+                exit_code: m.exit_code,
+            })
+            .collect()
+    }
+    /// Put an absolute scrollback row at the top, clamped to the live tail.
+    pub fn scroll_to_row(&mut self, row: u32) {
+        self.screen().scroll_to_row(row as usize)
     }
     /// Scale logical terminal metrics, independently of device scale.
     pub fn set_zoom(&mut self, zoom: f32) {

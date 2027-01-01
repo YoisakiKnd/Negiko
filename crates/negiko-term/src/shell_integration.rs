@@ -1,19 +1,20 @@
 //! 可选的 shell 集成脚本：OSC 133 提示符标记、OSC 7 工作目录，以及可选的提示符美化。
 //!
-//! 应用只随二进制提供文本，由用户自己 `source`（或先 `--print-shell-integration` 落盘）；
-//! 不读写 `~/.bashrc`、`~/.zshrc`，也不修改用户已有的提示符——只有显式设置
+//! 可由节点在用户初始化文件之后载入，或手动 source。不会写入用户的 rc 文件。只有显式设置
 //! `CONGMINAL_PROMPT=pretty` 才会替换 PS1/PROMPT。
 pub static BASH: &str = include_str!("../assets/shell/congminal.bash");
 pub static ZSH: &str = include_str!("../assets/shell/congminal.zsh");
+pub static FISH: &str = include_str!("../assets/shell/congminal.fish");
 
 /// `--print-shell-integration` 认识的 shell 名。
-pub const SHELLS: [&str; 2] = ["bash", "zsh"];
+pub const SHELLS: [&str; 3] = ["bash", "zsh", "fish"];
 
 /// 取对应 shell 的脚本；不认识的 shell 返回 `None`（调用方负责报错退出）。
 pub fn script(shell: &str) -> Option<&'static str> {
     match shell {
         "bash" => Some(BASH),
         "zsh" => Some(ZSH),
+        "fish" => Some(FISH),
         _ => None,
     }
 }
@@ -23,7 +24,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn both_shells_are_available_and_carry_the_markers() {
+    fn shells_are_available_and_carry_the_markers() {
         for shell in SHELLS {
             let text = script(shell).unwrap();
             assert!(text.contains("133;A"), "{shell} 缺少提示符开始标记");
@@ -31,11 +32,11 @@ mod tests {
             assert!(text.contains("133;D;"), "{shell} 缺少命令结束标记");
             assert!(text.contains("file://"), "{shell} 缺少 OSC 7 目录上报");
             assert!(
-                text.contains("CONGMINAL_PROMPT=pretty"),
+                shell == "fish" || text.contains("CONGMINAL_PROMPT=pretty"),
                 "{shell} 缺少提示符美化的说明"
             );
         }
-        assert!(script("fish").is_none());
+        assert!(script("unknown").is_none());
     }
 
     /// 真实跑一遍：在 pty 里起交互 bash，确认标记、目录上报与美化提示符都出来了。
@@ -107,7 +108,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn scripts_parse_in_their_own_shell_when_it_is_installed() {
-        for (shell, flag) in [("bash", "-n"), ("zsh", "-n")] {
+        for (shell, flag) in [("bash", "-n"), ("zsh", "-n"), ("fish", "-n")] {
             let Ok(status) = std::process::Command::new(shell)
                 .arg(flag)
                 .arg("-")

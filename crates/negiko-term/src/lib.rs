@@ -31,7 +31,14 @@ pub(crate) mod term;
 #[allow(dead_code)]
 mod text;
 #[allow(dead_code)]
-pub(crate) mod vt;
+pub mod vt;
+
+/// Decode a bounded OSC 7 URI using the same validation as the grid.
+pub fn osc7_path(parts: &[&[u8]]) -> Option<String> {
+    let mut state = shell::Shell::default();
+    state.set_directory(parts);
+    state.cwd().map(str::to_owned)
+}
 
 #[cfg(feature = "gpu")]
 pub mod gpu;
@@ -42,6 +49,7 @@ use std::io::Write as _;
 use thiserror::Error;
 
 pub use mouse::{Action as MouseAction, MouseButton, MouseMods};
+pub use shell::BlockMark;
 pub use term::{CursorShape, MouseEncoding, MouseMode};
 
 const HISTORY: usize = 5000;
@@ -483,6 +491,7 @@ impl ScreenState {
             let ch = (20.0 * self.zoom).round().max(1.0) as u32;
             next.set_cell_pixels(cw, ch);
             next.set_palette(self.palette.vt());
+            next.shell.next_seq = self.term.shell.next_seq;
             self.term = next;
         }
         self.parser = vt::Parser::new();
@@ -517,7 +526,9 @@ impl ScreenState {
         // Discard responses not routed back to PTY directly (caller can use take_response if desired).
         let _ = self.term.take_response();
         self.term.prune_links();
-        self.term.shell.prune(self.term.text_bounds().0);
+        if !self.term.is_alt_screen() {
+            self.term.shell.prune(self.term.text_bounds().0);
+        }
 
         if self.search.active {
             self.drain_search();
@@ -840,6 +851,20 @@ impl ScreenState {
 
     // ---- Shell Integration (OSC 7 / OSC 133) ----
 
+    /// Absolute rows in the retained grid: zero is the oldest scrollback row.
+    pub fn blocks(&self) -> Vec<BlockMark> {
+        if self.term.is_alt_screen() {
+            return Vec::new();
+        }
+        let (first, screen, _) = self.term.text_bounds();
+        self.term
+            .shell
+            .blocks(first, screen + u64::from(self.cursor_position().0))
+    }
+    pub fn scroll_to_row(&mut self, row: usize) {
+        self.set_scrollback(self.scrollback_max().saturating_sub(row));
+    }
+
     pub fn shell_cwd(&self) -> Option<&str> {
         self.term.shell.cwd()
     }
@@ -967,6 +992,12 @@ impl ScreenState {
 
         let mut repaint = Vec::new();
         let history = self.recent_scrollback();
+        let screen = self.term.text_bounds().1;
+        self.term.shell.snapshot_marks(
+            &mut repaint,
+            screen.saturating_sub(history.len() as u64),
+            screen + u64::from(self.cursor_position().0),
+        );
         if !history.is_empty() {
             for line in &history {
                 repaint.extend_from_slice(line.as_bytes());
@@ -1169,7 +1200,20 @@ impl ScreenSnapshot {
             return Err(Snapshot);
         }
         let mut state = ScreenState::new(rows, cols)?;
-        state.process(&data);
+        if let Some(rest) = data.strip_prefix(b"\x1b]777;negiko-blocks;") {
+            let n = rest.iter().position(|&b| b == 7).ok_or(Snapshot)?;
+            if n > 32768 {
+                return Err(Snapshot);
+            }
+            state.process(&rest[n + 1..]);
+            state
+                .term
+                .shell
+                .restore_marks(&rest[..n], state.term.text_bounds().2)
+                .ok_or(Snapshot)?;
+        } else {
+            state.process(&data);
+        }
         state.title = title.into();
         Ok(Self(state))
     }
@@ -1178,6 +1222,39 @@ impl ScreenSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn osc133_marks_rebase_when_history_is_trimmed() {
+        let mut s = ScreenState::new(3, 24).unwrap();
+        s.term.set_scrollback_limit(3);
+        s.process(b"\x1b]133;C\x07one\r\n\x1b]133;D;2\x07\r\n\x1b]133;A\x07$\r\n\x1b]133;B\x07cmd\r\n\x1b]133;C\x07two");
+        assert_eq!(s.blocks()[0].exit_code, Some(2));
+        assert_eq!(s.blocks()[1].exit_code, None);
+        s.process(b"\r\n\x1b]133;D;7\x07\r\n");
+        assert_eq!(
+            s.blocks()[1],
+            BlockMark {
+                seq: 1,
+                prompt_row: 1,
+                command_row: 2,
+                output_start_row: 3,
+                output_end_row: 4,
+                exit_code: Some(7)
+            }
+        );
+        s.scroll_to_row(1);
+        assert_eq!(s.scrollback_offset(), 2);
+        s.process(b"\r\n");
+        assert_eq!(s.blocks().len(), 1);
+        assert_eq!(s.blocks()[0].seq, 1);
+        assert_eq!(s.blocks()[0].prompt_row, 0);
+        let mut restored = ScreenSnapshot::decode(&s.encode_snapshot())
+            .unwrap()
+            .into_state();
+        assert_eq!(restored.blocks(), s.blocks());
+        restored.process(b"\x1b]133;C\x07");
+        assert_eq!(restored.blocks().last().unwrap().seq, 2);
+    }
 
     #[test]
     fn shrinking_keeps_live_tail_and_partial_utf8() {

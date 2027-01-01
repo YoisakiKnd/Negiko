@@ -138,7 +138,22 @@ struct Running {
     output: Option<Point>,
     started: Instant,
 }
+/// Grid-only coordinates, independent of command completion notifications.
+/// Unlike those notifications, every C counts, even without a prior A/B.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockMark {
+    pub seq: u64,
+    pub prompt_row: u64,
+    pub command_row: u64,
+    pub output_start_row: u64,
+    pub output_end_row: u64,
+    pub exit_code: Option<i32>,
+}
 pub struct Shell {
+    marks: Tracked<VecDeque<BlockMark>>,
+    pub next_seq: u64,
+    input_row: Option<u64>,
+    mark_running: bool,
     pub directory: Option<Directory>,
     pub phase: Phase,
     prompt: Option<Point>,
@@ -156,6 +171,10 @@ impl Default for Shell {
         let pool = crate::resources::current();
         Self {
             directory: None,
+            marks: Tracked::new(VecDeque::new(), pool.lease(Kind::Shell, 0).unwrap()),
+            next_seq: 0,
+            input_row: None,
+            mark_running: false,
             phase: Phase::Unknown,
             prompt: None,
             running: None,
@@ -232,7 +251,133 @@ impl Shell {
         self.directory_limited = matches!(parsed, Err(DirectoryError::Budget));
         self.directory = parsed.ok();
     }
+    pub fn blocks(&self, first: u64, cursor: u64) -> Vec<BlockMark> {
+        self.marks
+            .iter()
+            .filter_map(|m| {
+                let end = if self.mark_running && m.seq + 1 == self.next_seq {
+                    cursor.max(m.output_start_row)
+                } else {
+                    m.output_end_row
+                };
+                Some(BlockMark {
+                    seq: m.seq,
+                    prompt_row: m.prompt_row.saturating_sub(first),
+                    command_row: m.command_row.saturating_sub(first),
+                    output_start_row: m.output_start_row.saturating_sub(first),
+                    output_end_row: end.checked_sub(first)?,
+                    exit_code: m.exit_code,
+                })
+            })
+            .collect()
+    }
+    // NGS1 replays only the last 200 history lines. Carry sequence and marks
+    // in a private OSC prefix (ignored by older decoders), not live PTY OSCs.
+    pub fn snapshot_marks(&self, dest: &mut Vec<u8>, first: u64, cursor: u64) {
+        use std::io::Write;
+        if self.next_seq == 0 && self.prompt.is_none() {
+            return;
+        }
+        let prompt = self
+            .prompt
+            .map_or(u64::MAX, |p| p.line.saturating_sub(first));
+        let input = self.input_row.map_or(u64::MAX, |r| r.saturating_sub(first));
+        let _ = write!(
+            dest,
+            "\x1b]777;negiko-blocks;{} {} {} {}",
+            self.next_seq,
+            u8::from(self.mark_running),
+            prompt,
+            input
+        );
+        for m in self.blocks(first, cursor) {
+            let _ = write!(
+                dest,
+                " {} {} {} {} {} {}",
+                m.seq,
+                m.prompt_row,
+                m.command_row,
+                m.output_start_row,
+                m.output_end_row,
+                m.exit_code.map_or(i64::MAX, i64::from)
+            );
+        }
+        dest.push(7);
+    }
+    pub fn restore_marks(&mut self, bytes: &[u8], end: u64) -> Option<()> {
+        let mut words = std::str::from_utf8(bytes).ok()?.split_ascii_whitespace();
+        let mut next = || words.next()?.parse::<u64>().ok();
+        self.next_seq = next()?.min(i64::MAX as u64);
+        let running = next()? == 1;
+        self.prompt = next()
+            .filter(|&line| line < end)
+            .map(|line| Point { line, col: 0 });
+        self.input_row = next().filter(|&line| line < end);
+        for _ in 0..200 {
+            let Some(seq) = words.next() else {
+                break;
+            };
+            let m = BlockMark {
+                seq: seq.parse().ok()?,
+                prompt_row: words.next()?.parse().ok()?,
+                command_row: words.next()?.parse().ok()?,
+                output_start_row: words.next()?.parse().ok()?,
+                output_end_row: words.next()?.parse().ok()?,
+                exit_code: words.next()?.parse().ok(),
+            };
+            if m.seq >= self.next_seq
+                || m.prompt_row
+                    .max(m.command_row)
+                    .max(m.output_start_row)
+                    .max(m.output_end_row)
+                    >= end
+            {
+                return None;
+            }
+            record(&mut self.marks, 200, m);
+        }
+        self.mark_running = running
+            && self
+                .marks
+                .back()
+                .is_some_and(|m| m.seq + 1 == self.next_seq);
+        Some(())
+    }
+    fn update_marks(&mut self, parts: &[&[u8]], row: u64) {
+        if matches!(parts.first(), Some(&b"A" | &b"C" | &b"D")) && self.mark_running {
+            if let Some(last) = self.marks.data.back_mut() {
+                last.output_end_row = row.max(last.output_start_row);
+                if let [b"D", code, ..] = parts {
+                    last.exit_code = std::str::from_utf8(code).ok().and_then(|v| v.parse().ok());
+                }
+            }
+            self.mark_running = false;
+        }
+        match parts {
+            [b"A" | b"D", ..] => self.input_row = None,
+            [b"B", ..] => self.input_row = Some(row),
+            [b"C", ..] => {
+                let command_row = self.input_row.take().unwrap_or(row);
+                let prompt_row = self.prompt.map_or(command_row, |p| p.line);
+                self.mark_running = record(
+                    &mut self.marks,
+                    200,
+                    BlockMark {
+                        seq: self.next_seq,
+                        prompt_row,
+                        command_row,
+                        output_start_row: row,
+                        output_end_row: row,
+                        exit_code: None,
+                    },
+                );
+                self.next_seq += 1;
+            }
+            _ => {}
+        }
+    }
     pub fn marker(&mut self, parts: &[&[u8]], point: Point) {
+        self.update_marks(parts, point.line);
         match parts {
             [b"A", ..] => {
                 // 重画提示符不能替执行中的命令捏造成功。
@@ -321,6 +466,9 @@ impl Shell {
     }
     /// 重排后坐标不再可靠，但命令计时继续；备用屏幕只使当前输出范围失效。
     pub fn invalidate_positions(&mut self) {
+        self.marks.data.clear();
+        self.mark_running = false;
+        self.input_row = None;
         self.commands.data.clear();
         self.max_output_end = None;
         self.prompt = None;
@@ -356,6 +504,11 @@ impl Shell {
         self.clear_directory();
     }
     pub fn prune(&mut self, first: u64) {
+        while self.marks.front().is_some_and(|m| {
+            m.output_end_row < first && !(self.mark_running && m.seq + 1 == self.next_seq)
+        }) {
+            self.marks.data.pop_front();
+        }
         while self.commands.front().is_some_and(|c| c.prompt.line < first) {
             self.commands.data.pop_front();
         }
@@ -392,6 +545,7 @@ impl Shell {
     }
     pub fn resource_bytes(&self) -> usize {
         self.commands.capacity() * std::mem::size_of::<Command>()
+            + self.marks.capacity() * std::mem::size_of::<BlockMark>()
             + self.events.capacity() * std::mem::size_of::<Completion>()
             + self.directory.as_ref().map_or(0, |d| d.memory.bytes())
     }

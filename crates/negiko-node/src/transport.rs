@@ -21,6 +21,55 @@ use tokio_tungstenite::{
 };
 use uuid::Uuid;
 
+/// Older clients expect only pty.closed for their own shell, and no PTY
+/// frames at all for ACP tools. A v9 PTY request opts a socket into the pool.
+#[derive(Default)]
+struct PoolEvents {
+    enabled: bool,
+    agents: std::collections::HashSet<Uuid>,
+}
+impl PoolEvents {
+    fn observe(&mut self, op: &Op) {
+        if matches!(
+            op,
+            Op::PtyList
+                | Op::PtyBlockQuery { .. }
+                | Op::PtyPaste { .. }
+                | Op::PtySetMeta { .. }
+                | Op::PtyOpen {
+                    shell_integration: Some(_),
+                    ..
+                }
+        ) {
+            self.enabled = true;
+            self.agents.clear();
+        }
+    }
+    fn accepts(&mut self, packet: &Packet) -> bool {
+        if self.enabled {
+            return true;
+        }
+        match packet {
+            Packet::Control(frame) => match &frame.payload {
+                Op::PtySessionUpdated { session } => {
+                    if session.kind != negiko_protocol::PtySessionKind::Shell {
+                        self.agents.insert(session.session_id);
+                    }
+                    false
+                }
+                Op::PtyBlocks { .. } => false,
+                Op::PtyClosed { session_id, .. } => !self.agents.remove(session_id),
+                _ => true,
+            },
+            Packet::Binary(data) => {
+                self.agents.is_empty()
+                    || !negiko_protocol::BinaryFrame::decode(data)
+                        .is_ok_and(|f| self.agents.contains(&f.session_id))
+            }
+        }
+    }
+}
+
 impl Packet {
     pub(crate) fn wire(self) -> Result<Message> {
         Ok(match self {
@@ -207,6 +256,7 @@ impl NodeHandle {
         heartbeat.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
         let mut last_pong = Instant::now();
         let mut jobs = tokio::task::JoinSet::new();
+        let mut pool_events = PoolEvents::default();
         let mut cancels =
             std::collections::HashMap::<String, tokio_util::sync::CancellationToken>::new();
         'socket: loop {
@@ -227,10 +277,11 @@ impl NodeHandle {
                     Packet::control("",Op::NodePresence{nodes:vec![self.summary(node_id.into())]})
                 },
                 event = events.recv() => match event {
-                    Ok(packet)=>packet,
+                    Ok(packet) if pool_events.accepts(&packet)=>packet,
+                    Ok(_)=>continue,
                     Err(RecvError::Closed)=>return Ok(()),
                     Err(RecvError::Lagged(_))=>{
-                        self.recover(&mut ws,origin,&mut events).await?;
+                        self.recover(&mut ws,origin,&mut events,&mut pool_events).await?;
                         continue;
                     }
                 },
@@ -256,6 +307,7 @@ impl NodeHandle {
                                 continue;
                             }
                         }
+                        pool_events.observe(&frame.payload);
                         // The same socket must remain responsive to Stop and heartbeat
                         // while the child or a high-risk approval is pending.
                         if let Op::LocalExecCancel { request_id } = frame.payload {
@@ -286,9 +338,10 @@ impl NodeHandle {
                                     // never apply old bytes to a freshly restored screen.
                                     for _ in 0..pending {
                                         match events.try_recv() {
-                                            Ok(event)=>send(&mut ws,event).await?,
+                                            Ok(event) if pool_events.accepts(&event)=>send(&mut ws,event).await?,
+                                            Ok(_)=>{},
                                             Err(TryRecvError::Lagged(_))=>{
-                                                self.recover(&mut ws,origin,&mut events).await?;
+                                                self.recover(&mut ws,origin,&mut events,&mut pool_events).await?;
                                                 continue 'socket;
                                             }
                                             Err(e)=>return Err(e.into()),
@@ -312,9 +365,12 @@ impl NodeHandle {
         ws: &mut WebSocketStream<S>,
         origin: Origin,
         events: &mut Receiver<Packet>,
+        pool_events: &mut PoolEvents,
     ) -> Result<()> {
         for packet in self.0.ptys.recover(origin, events) {
-            send(ws, packet).await?;
+            if pool_events.accepts(&packet) {
+                send(ws, packet).await?;
+            }
         }
         if origin == Origin::Hub {
             // The dropped prefix could have contained the last policy update.
@@ -379,6 +435,7 @@ mod tests {
                     program: Some("/bin/sh".into()),
                     args: vec!["-c".into(), "printf live; exec /bin/cat".into()],
                     ssh_host_id: None,
+                    shell_integration: None,
                 };
                 let Packet::Control(reply) = node.request(origin, frame(open)).await else {
                     panic!()

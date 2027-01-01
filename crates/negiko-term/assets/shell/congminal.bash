@@ -1,9 +1,5 @@
 # 可选：在 ~/.bashrc 最后 source 本文件。PS0 需要 Bash >= 4.4。
 [[ $- == *i* && -z ${CONGMINAL_BASH_INTEGRATION-} ]] || return 0
-if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4) )); then
-    printf 'congminal: Shell 集成需要 Bash 4.4+；当前 shell 仍可正常使用。\n' >&2
-    return 0
-fi
 CONGMINAL_BASH_INTEGRATION=1
 _congminal_bash_cwd() {
     local LC_ALL=C value=$PWD out='' byte ch i
@@ -52,12 +48,24 @@ _congminal_bash_prompt() {
     fi
     _congminal_bash_wrapped='\[\e]133;A\a\]'"$_congminal_bash_base"'\[\e]133;B\a\]'
     PS1=$_congminal_bash_wrapped
+    _congminal_bash_ready=1
     return "$_congminal_bash_status"
 }
-# 数组 hook (Bash 5.1+) 和字符串 hook 均保留，不安装 DEBUG trap。
+# 数组 hook (Bash 5.1+) 和字符串 hook 均保留。
 if [[ $(declare -p PROMPT_COMMAND 2>/dev/null) == 'declare -a '* ]]; then
     PROMPT_COMMAND=(_congminal_bash_capture "${PROMPT_COMMAND[@]}" _congminal_bash_prompt)
 else
     PROMPT_COMMAND="_congminal_bash_capture; ${PROMPT_COMMAND:+$PROMPT_COMMAND; }_congminal_bash_prompt"
 fi
-PS0='\e]133;C\a'"${PS0-}"
+if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )); then
+    PS0='\e]133;C\a'"${PS0-}"
+elif [[ -z $(trap -p DEBUG) ]]; then
+    # macOS Bash 3.2 has no PS0. Never replace a user's DEBUG trap.
+    _congminal_bash_preexec() {
+        if [[ ${_congminal_bash_ready-0} == 1 && $BASH_COMMAND != _congminal_bash_capture ]]; then
+            _congminal_bash_ready=0
+            printf '\033]133;C\007'
+        fi
+    }
+    trap _congminal_bash_preexec DEBUG
+fi

@@ -1,10 +1,10 @@
 //! JSON text frames. Responses echo the request ID; session events are routed
 //! by session UUID. Security policy announcements originate at the node only.
 use crate::{
-    AgentDriver, CanonicalMessage, ContentBlock, GitCommitEntry, GitStashAction, GitStashEntry,
-    GitSyncAction, McpServerDefinition, McpToolSpec, MissionBoard, MonitorData,
-    PickedElementContext, PromptDelivery, SshDaemonStatus, SshHostProfile, StudioSessionRecord,
-    SubagentReport, UnifiedEvent, WebSearchResult, WorktreeInfo,
+    AgentDriver, CanonicalMessage, CommandBlock, ContentBlock, GitCommitEntry, GitStashAction,
+    GitStashEntry, GitSyncAction, McpServerDefinition, McpToolSpec, MissionBoard, MonitorData,
+    PickedElementContext, PromptDelivery, PtySessionInfo, SshDaemonStatus, SshHostProfile,
+    StudioSessionRecord, SubagentReport, UnifiedEvent, WebSearchResult, WorktreeInfo,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -643,6 +643,8 @@ pub enum ControlOp {
         cols: u16,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ssh_host_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shell_integration: Option<bool>,
     },
     #[serde(rename = "pty.opened")]
     PtyOpened { session_id: Uuid },
@@ -670,6 +672,40 @@ pub enum ControlOp {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         live_cwd: Option<String>,
     },
+    #[serde(rename = "pty.list")]
+    PtyList,
+    #[serde(rename = "pty.entries")]
+    PtyEntries { sessions: Vec<PtySessionInfo> },
+    #[serde(rename = "pty.session_updated")]
+    PtySessionUpdated { session: PtySessionInfo },
+    #[serde(rename = "pty.set_meta")]
+    PtySetMeta {
+        session_id: Uuid,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        pinned: Option<bool>,
+    },
+    #[serde(rename = "pty.blocks")]
+    PtyBlocks {
+        session_id: Uuid,
+        blocks: Vec<CommandBlock>,
+    },
+    #[serde(rename = "pty.block_query")]
+    PtyBlockQuery {
+        session_id: Uuid,
+        block_id: Uuid,
+        #[serde(default)]
+        max_bytes: Option<u64>,
+    },
+    #[serde(rename = "pty.block_output")]
+    PtyBlockOutput {
+        block: CommandBlock,
+        output: String,
+        truncated: bool,
+    },
+    #[serde(rename = "pty.paste")]
+    PtyPaste { session_id: Uuid, text: String },
 
     #[serde(rename = "ssh.host_list")]
     SshHostList,

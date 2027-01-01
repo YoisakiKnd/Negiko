@@ -58,12 +58,19 @@ struct Session {
     tx: mpsc::Sender<Action>,
     requests: Requests,
 }
-#[derive(Default)]
 pub(super) struct CliHost {
+    ptys: crate::PtyManager,
     sessions: Arc<Mutex<HashMap<Uuid, Session>>>,
 }
 impl CliHost {
+    pub fn new(ptys: crate::PtyManager) -> Self {
+        Self {
+            ptys,
+            sessions: Default::default(),
+        }
+    }
     pub async fn spawn(&self, launch: Launch, config: AgentConfig, id: String) -> Result<Op> {
+        let ptys = self.ptys.scoped(launch.origin);
         let sid = Uuid::new_v4();
         let driver = config.driver;
         let (tx, rx) = mpsc::channel(16);
@@ -84,6 +91,7 @@ impl CliHost {
                 .name(format!("cli-{sid}"))
                 .spawn(move || {
                     let host = Rc::new(Host {
+                        ptys,
                         auth,
                         askpass: RefCell::default(),
                         sid,
@@ -209,6 +217,7 @@ impl CliHost {
 
 type Ready = oneshot::Sender<Result<Option<String>>>;
 pub(super) struct Host {
+    pub ptys: crate::PtyManager,
     auth: Option<crate::askpass::Channel>,
     askpass: RefCell<Option<crate::askpass::Guard>>,
     pub sid: Uuid,

@@ -21,6 +21,7 @@ pub mod v7_engines;
 pub mod v7_intelligence;
 pub mod v8_multimodal;
 pub mod v8_studio;
+pub mod v9_terminal;
 
 pub use binary::*;
 pub use cli::*;
@@ -36,3 +37,4 @@ pub use v7_engines::*;
 pub use v7_intelligence::*;
 pub use v8_multimodal::*;
 pub use v8_studio::*;
+pub use v9_terminal::*;
