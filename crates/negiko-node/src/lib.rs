@@ -29,6 +29,7 @@ mod pi_host;
 mod pi_tools;
 mod preview_inspect;
 mod probes;
+mod pty_blocks;
 mod pty_foreground;
 mod sandbox;
 mod search_engines;
@@ -650,6 +651,9 @@ impl NodeHandle {
                         | Op::PtyClose { .. }
                         | Op::PtySnapshotRequest { .. }
                         | Op::PtyForegroundQuery { .. }
+                        | Op::PtyList
+                        | Op::PtySetMeta { .. }
+                        | Op::PtyPaste { .. }
                         | Op::MobilePendingApprovals
                 ),
                 "operation unavailable in cloud workspace"
@@ -832,6 +836,7 @@ impl NodeHandle {
                 rows,
                 cols,
                 ssh_host_id,
+                shell_integration,
             } => {
                 if let Some(ssh_id) = ssh_host_id {
                     let profile = self.resolve_ssh_host(&ssh_id)?;
@@ -847,14 +852,7 @@ impl NodeHandle {
                     let session_id = core
                         .ptys
                         .scoped(origin)
-                        .open(
-                            None,
-                            Some(ssh_prog),
-                            ssh_args,
-                            (rows, cols),
-                            id.into(),
-                            None,
-                        )
+                        .open_ssh(ssh_id, cwd, ssh_prog, ssh_args, (rows, cols), id.into())
                         .await?;
                     Op::PtyOpened { session_id }
                 } else {
@@ -882,10 +880,35 @@ impl NodeHandle {
                     let session_id = core
                         .ptys
                         .scoped(origin)
-                        .open(Some(cwd), program, args, (rows, cols), id.into(), None)
+                        .open_with(
+                            Some(cwd),
+                            program,
+                            args,
+                            (rows, cols),
+                            id.into(),
+                            pty_manager::PtyOpenOptions {
+                                shell_integration,
+                                ..Default::default()
+                            },
+                        )
                         .await?;
                     Op::PtyOpened { session_id }
                 }
+            }
+            Op::PtyList => Op::PtyEntries {
+                sessions: core.ptys.list_for(origin),
+            },
+            Op::PtySetMeta {
+                session_id,
+                title,
+                pinned,
+            } => {
+                core.ptys.set_meta(session_id, origin, id, title, pinned)?;
+                Op::Ack
+            }
+            Op::PtyPaste { session_id, text } => {
+                core.ptys.paste(session_id, origin, &text).await?;
+                Op::Ack
             }
             Op::PtyResize {
                 session_id,

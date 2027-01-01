@@ -31,7 +31,14 @@ pub(crate) mod term;
 #[allow(dead_code)]
 mod text;
 #[allow(dead_code)]
-pub(crate) mod vt;
+pub mod vt;
+
+/// Decode a bounded OSC 7 URI using the same validation as the grid.
+pub fn osc7_path(parts: &[&[u8]]) -> Option<String> {
+    let mut state = shell::Shell::default();
+    state.set_directory(parts);
+    state.cwd().map(str::to_owned)
+}
 
 #[cfg(feature = "gpu")]
 pub mod gpu;
