@@ -1588,7 +1588,7 @@ const dial: Dial = async (url) => {
               content: `mcp:${p.server_id}:${p.tool_name}:${p.arguments?.text ?? 'ok'}`,
               is_error: false,
             });
-          case 'local.workspace_rules':
+          case 'local.workspace_rules': {
             if (p.workspace === '/work/rules-bot') {
               return reply({
                 op: 'local.workspace_rules_loaded',
@@ -1596,7 +1596,22 @@ const dial: Dial = async (url) => {
                 combined_prompt: '# AGENTS.md\n\nFollow strict v3 rules.',
               });
             }
-            return reply({ op: 'local.workspace_rules_loaded', files: [], combined_prompt: '' });
+            const base = String(p.workspace || '').replace(/\/+$/, '');
+            const found: string[] = [];
+            const parts: string[] = [];
+            for (const fname of ['SOUL.md', 'USER.md', 'MEMORY.md', 'IDENTITY.md', 'AGENTS.md', 'CLAUDE.md']) {
+              const body = files.get(`${base}/${fname}`)?.trim();
+              if (body) {
+                found.push(fname);
+                parts.push(`# ${fname}\n\n${body}`);
+              }
+            }
+            return reply({
+              op: 'local.workspace_rules_loaded',
+              files: found,
+              combined_prompt: parts.join('\n\n'),
+            });
+          }
           case 'local.fs_save':
             files.set(p.path, p.content);
             return reply({ op: 'local.fs_saved', sha256: 'sha-' + p.content.length });
@@ -2655,6 +2670,22 @@ const dial: Dial = async (url) => {
           },
         });
       }
+      if (
+        instruction?.includes('帮我拆解本周最想推进的一件事') ||
+        instruction?.includes('Help me break down my top focus')
+      ) {
+        const sp = String(p.system_prompt || '');
+        const flags = [
+          sp.includes('CUSTOM_MUSE_SOUL') ? 'soul=ok' : 'soul=miss',
+          sp.includes('USER_LIKES_RUST') ? 'user=ok' : 'user=miss',
+          sp.includes('# Recalled Long-Term Memories') && sp.includes('weekly sprint cadence')
+            ? 'mem=ok'
+            : 'mem=miss',
+          sp.includes('# Memory Protocol') ? 'proto=ok' : 'proto=miss',
+        ].join(' ');
+        event({ kind: 'text_delta', text: 'Muse verified: ' + flags });
+        return event({ kind: 'turn_completed', stop_reason: 'end_turn' });
+      }
       if (!p.tools?.length) {
         event({ kind: 'tool_call_started', call_id: 'tool', name: 'inspect' });
         event({ kind: 'tool_call_args_delta', call_id: 'tool', args_chunk: '{}' });
@@ -2678,6 +2709,7 @@ function Client() {
   if (host.params.withMockDesktopHost === true) {
     let securityMode = 'local_only';
     let pairedId: string | null = null;
+    let pairedOrigin: string | null = null;
     let allowedRoots = ['/work', '/work/main'];
     const localProviders = [
       {
@@ -2703,14 +2735,17 @@ function Client() {
             allowed_roots: allowedRoots,
           },
           paired_id: pairedId,
+          paired_origin: pairedOrigin,
           hub_enabled: true,
         }),
       publicProviders: () => JSON.stringify(localProviders),
-      pair: async (_origin: string, _code: string) => {
+      pair: async (origin: string, _code: string) => {
         pairedId = 'mac-paired-1';
+        pairedOrigin = origin;
       },
       unpair: () => {
         pairedId = null;
+        pairedOrigin = null;
       },
       setSecurityMode: async (mode: string) => {
         securityMode = mode;

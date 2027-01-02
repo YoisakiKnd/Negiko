@@ -1,9 +1,9 @@
 import { Clipboard, effect, linkedSignal, Scroll, signal, Text, View, type JSX } from 'nsh';
-import { THEMES, applyThemePreset, colors, themePresetId } from '../theme';
-import { appLocale, setAppLocale, t } from '../i18n';
+import { colors } from '../theme';
+import { t } from '../i18n';
 import type { ActivePortInfo, MonitorData, NodeInfo } from '../types';
 import type { Workspace } from '../workspace';
-import { Action, Field, Flag, label, row, wrap } from '../components/kit';
+import { Action, Field, label, row, wrap } from '../components/kit';
 import { Icon } from '../components/icons';
 import { FluidReveal, StatusDot } from '../design/Primitives';
 import { PRESS_SCALE } from '../design/motion';
@@ -22,13 +22,13 @@ function isCloudHost(node: NodeInfo): boolean {
 
 function GroupedSection(props: { id?: string; title: string; subtitle?: string; children?: JSX.Element }) {
   return (
-    <View testID={props.id} style={{ gap: 6 }}>
-      <View style={{ paddingHorizontal: 4, gap: 2 }}>
-        <Text style={{ fontSize: 11.5, fontWeight: 600, color: colors().muted }}>
+    <View testID={props.id} style={{ gap: 8 }}>
+      <View style={{ paddingHorizontal: 4, gap: 3 }}>
+        <Text style={{ fontSize: 12.5, fontWeight: 600, color: colors().muted }}>
           {props.title}
         </Text>
         <If when={props.subtitle}>
-          <Text style={{ fontSize: 11.5, color: colors().muted, lineHeight: 16 }}>
+          <Text style={{ fontSize: 12, color: colors().muted, lineHeight: 17 }}>
             {props.subtitle}
           </Text>
         </If>
@@ -40,9 +40,9 @@ function GroupedSection(props: { id?: string; title: string; subtitle?: string; 
           backgroundColor: colors().card,
           borderWidth: 1,
           borderColor: colors().line,
-          paddingHorizontal: 14,
-          paddingVertical: 12,
-          gap: 10,
+          paddingHorizontal: 18,
+          paddingVertical: 16,
+          gap: 14,
         }}
       >
         {props.children}
@@ -56,15 +56,15 @@ function MeterBar(p: { labelText: string; valueText: string; percent: number }) 
   const fill = () =>
     pct() >= 95 ? colors().danger : pct() >= 85 ? colors().amber : colors().accent;
   return (
-    <View style={{ gap: 5 }}>
+    <View style={{ gap: 6 }}>
       <View style={{ ...row, justifyContent: 'space-between' }}>
-        <Text style={{ fontSize: 12, fontWeight: 500, color: colors().secondary }}>
+        <Text style={{ fontSize: 12.5, fontWeight: 500, color: colors().secondary }}>
           {p.labelText}
         </Text>
         <Text
           style={{
             fontFamily: monoFont(),
-            fontSize: 11.5,
+            fontSize: 12,
             color: colors().ink,
             fontVariant: ['tabular-nums'],
           }}
@@ -72,11 +72,11 @@ function MeterBar(p: { labelText: string; valueText: string; percent: number }) 
           {p.valueText}
         </Text>
       </View>
-      <View style={{ height: 4, borderRadius: 2, backgroundColor: colors().subtle, overflow: 'hidden' }}>
+      <View style={{ height: 5, borderRadius: 2.5, backgroundColor: colors().subtle, overflow: 'hidden' }}>
         <View
           style={{
-            height: 4,
-            borderRadius: 2,
+            height: 5,
+            borderRadius: 2.5,
             width: `${pct()}%`,
             backgroundColor: fill(),
           }}
@@ -197,7 +197,6 @@ export function MobileNodesTab(props: { w: Workspace }) {
         w.mobileTargetNodeId.set(firstTarget.node_id);
         w.studio.selectedNode.set(firstTarget.node_id);
       }
-      void w.ensureHubMobileEnrolled(onlineDesktop?.node_id).catch(() => {});
       hapticNotify('success');
     });
 
@@ -258,9 +257,6 @@ export function MobileNodesTab(props: { w: Workspace }) {
     hapticSelection();
     w.mobileTargetNodeId.set(node.node_id);
     w.studio.selectedNode.set(node.node_id);
-    if (!isCloudHost(node) && w.account()) {
-      void w.ensureHubMobileEnrolled(node.node_id).catch(() => {});
-    }
     loadTelemetry();
   };
 
@@ -298,18 +294,21 @@ export function MobileNodesTab(props: { w: Workspace }) {
 
   return (
     <View testID="mobile-page-nodes" style={{ flex: 1, minHeight: 0, backgroundColor: colors().canvas }}>
-      {/* Borderless compact action strip */}
+      {/* 1. Clean Account & Connection Strip */}
       <View
         style={{
           ...row,
-          paddingHorizontal: 18,
+          paddingHorizontal: 20,
           paddingTop: 2,
-          paddingBottom: 6,
-          gap: 6,
+          paddingBottom: 8,
+          gap: 10,
         }}
       >
-        <Text style={{ flex: 1, fontSize: 12, color: colors().muted, numberOfLines: 1 }}>
-          {w.account() ? `${w.account()!.username} · ${w.origin()}` : t('mobile.hostsCount', { count: w.nodes.length })}
+        <StatusDot tone={w.account() ? 'online' : 'idle'} size={5.5} />
+        <Text style={{ flex: 1, fontSize: 12.5, color: colors().secondary, numberOfLines: 1 }}>
+          {w.account()
+            ? `${w.account()!.username} · ${w.origin()}`
+            : t('mobile.hostsCount', { count: w.nodes.length })}
         </Text>
         <Action
           size="xs"
@@ -329,22 +328,23 @@ export function MobileNodesTab(props: { w: Workspace }) {
           onPress={loadTelemetry}
           activeStyle={PRESS_SCALE}
           style={{
-            width: 28,
-            height: 28,
+            width: 32,
+            height: 32,
+            borderRadius: 8,
             alignItems: 'center',
             justifyContent: 'center',
             cursor: 'pointer',
           }}
         >
-          <Icon name="refresh" size={14} color={loading() ? colors().ink : colors().secondary} />
+          <Icon name="refresh" size={15} color={loading() ? colors().ink : colors().secondary} />
         </View>
       </View>
 
       <Scroll
         style={{ flex: 1 }}
-        contentStyle={{ paddingHorizontal: 16, paddingTop: 4, paddingBottom: 22, gap: 16 }}
+        contentStyle={{ paddingHorizontal: 20, paddingTop: 10, paddingBottom: 32, gap: 22 }}
       >
-        {/* 0. Native iOS Grouped Inset Inline Cloud Login Card (auto-open when no hosts connected yet, or toggled via Sign in) */}
+        {/* 1b. Inline Cloud Login Card when signed out */}
         <If when={!w.account() && (w.nodes.length === 0 || loginExpanded())}>
           <FluidReveal offsetY={4}>
             <GroupedSection
@@ -364,18 +364,18 @@ export function MobileNodesTab(props: { w: Workspace }) {
               <If when={w.notice()}>
                 <View
                   style={{
-                    paddingHorizontal: 10,
-                    paddingVertical: 7,
-                    borderRadius: 8,
+                    paddingHorizontal: 12,
+                    paddingVertical: 9,
+                    borderRadius: 10,
                     backgroundColor: colors().dangerSoft,
                     borderWidth: 1,
                     borderColor: colors().danger,
                   }}
                 >
-                  <Text style={{ fontSize: 12, color: colors().danger }}>{w.notice()}</Text>
+                  <Text style={{ fontSize: 12.5, color: colors().danger }}>{w.notice()}</Text>
                 </View>
               </If>
-              <View style={wrap}>
+              <View style={{ ...wrap, gap: 10, paddingTop: 2 }}>
                 <Action
                   primary
                   size="sm"
@@ -397,7 +397,129 @@ export function MobileNodesTab(props: { w: Workspace }) {
           </FluidReveal>
         </If>
 
-        {/* 1. Self-Hosted Headless Cloud Server */}
+        {/* 2a. My Devices: Personal Desktop / Computer Hosts */}
+        <GroupedSection
+          id="mobile-desktop-hosts-section"
+          title={t('mobile.desktopHostsSection')}
+          subtitle={t('mobile.desktopHostsDesc')}
+        >
+          <Each of={desktopNodes()} key={(n) => n.node_id}>
+            {(node, idx) => {
+              const safeId = () => node().node_id.replace(/:/g, '-');
+              const isSelected = () => activeHost()?.node_id === node().node_id;
+              return (
+                <View
+                  role="button"
+                  testID={'mobile-host-' + safeId()}
+                  onPress={() => selectHost(node())}
+                  activeStyle={{ opacity: 0.72 }}
+                  style={{
+                    ...row,
+                    paddingTop: idx() > 0 ? 14 : 2,
+                    paddingBottom: 2,
+                    borderTopWidth: idx() > 0 ? 1 : 0,
+                    borderColor: colors().line,
+                    gap: 12,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <StatusDot tone="online" size={6} />
+                  <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
+                    <Text style={{ fontSize: 15, fontWeight: 600, color: colors().ink, numberOfLines: 1 }}>
+                      {node().display_name}
+                    </Text>
+                    <Text style={{ fontSize: 12, color: colors().muted, numberOfLines: 1 }}>
+                      {node().allowed_roots[0] || t('mobile.desktopCaps')}
+                    </Text>
+                  </View>
+                  <If when={isSelected()}>
+                    <Text
+                      style={{
+                        fontSize: 11,
+                        fontWeight: 600,
+                        color: colors().ink,
+                        backgroundColor: colors().activeRow,
+                        paddingHorizontal: 9,
+                        paddingVertical: 3,
+                        borderRadius: 8,
+                      }}
+                    >
+                      {t('mobile.activeTarget')}
+                    </Text>
+                  </If>
+                </View>
+              );
+            }}
+          </Each>
+
+          <If when={paired()}>
+            {(cred) => (
+              <View
+                testID="mobile-paired-mac-info"
+                style={{
+                  gap: 4,
+                  paddingTop: desktopNodes().length > 0 ? 14 : 0,
+                  borderTopWidth: desktopNodes().length > 0 ? 1 : 0,
+                  borderColor: colors().line,
+                }}
+              >
+                <View style={{ ...row, gap: 8 }}>
+                  <StatusDot tone="online" size={6} />
+                  <Text style={{ fontSize: 14.5, fontWeight: 600, color: colors().ink }}>
+                    {cred().node_display_name}
+                  </Text>
+                </View>
+                <Text style={{ fontFamily: monoFont(), fontSize: 12, color: colors().muted }}>
+                  {`Device: ${cred().device_id}`}
+                </Text>
+                <If when={cred().lan_url}>
+                  <Text
+                    style={{
+                      fontFamily: monoFont(),
+                      fontSize: 12,
+                      color: colors().secondary,
+                    }}
+                  >
+                    {cred().lan_url}
+                  </Text>
+                </If>
+              </View>
+            )}
+          </If>
+
+          <View
+            style={{
+              ...wrap,
+              gap: 8,
+              paddingTop: desktopNodes().length > 0 || Boolean(paired()) ? 10 : 0,
+              borderTopWidth: desktopNodes().length > 0 || Boolean(paired()) ? 1 : 0,
+              borderColor: colors().line,
+            }}
+          >
+            <Action
+              variant="ghost"
+              size="xs"
+              icon="qrCode"
+              id="mobile-open-pair-btn"
+              text={t('mobile.moreConnectOptions')}
+              on={() => {
+                hapticSelection();
+                pairOpen.set(true);
+              }}
+            />
+            <If when={w.mobilePreview()}>
+              <Action
+                size="xs"
+                variant="ghost"
+                id="mobile-exit-preview-btn"
+                text={t('mobile.exitPreview')}
+                on={() => w.mobilePreview.set(false)}
+              />
+            </If>
+          </View>
+        </GroupedSection>
+
+        {/* 2b. My Devices: Cloud Workspaces */}
         <GroupedSection
           id="mobile-cloud-hosts-section"
           title={t('mobile.cloudHostsSection')}
@@ -414,10 +536,10 @@ export function MobileNodesTab(props: { w: Workspace }) {
                 <View
                   testID={'mobile-host-' + safeId()}
                   style={{
-                    paddingTop: idx() > 0 ? 10 : 0,
+                    paddingTop: idx() > 0 ? 14 : 2,
                     borderTopWidth: idx() > 0 ? 1 : 0,
                     borderColor: colors().line,
-                    gap: 9,
+                    gap: 12,
                   }}
                 >
                   <View
@@ -425,34 +547,34 @@ export function MobileNodesTab(props: { w: Workspace }) {
                     testID={'mobile-select-host-' + safeId()}
                     onPress={() => selectHost(node())}
                     activeStyle={{ opacity: 0.72 }}
-                    style={{ ...row, gap: 9, cursor: 'pointer' }}
+                    style={{ ...row, gap: 12, cursor: 'pointer' }}
                   >
-                    <StatusDot tone="online" size={5.5} />
-                    <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                      <Text style={{ fontSize: 14, fontWeight: 600, color: colors().ink }}>
+                    <StatusDot tone="online" size={6} />
+                    <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
+                      <Text style={{ fontSize: 15, fontWeight: 600, color: colors().ink, numberOfLines: 1 }}>
                         {node().display_name}
                       </Text>
-                      <Text style={{ fontSize: 11.5, color: colors().muted, numberOfLines: 1 }}>
+                      <Text style={{ fontSize: 12, color: colors().muted, numberOfLines: 1 }}>
                         {node().allowed_roots.join(', ') || '/work'}
                       </Text>
                     </View>
                     <If when={isSelected()}>
                       <Text
                         style={{
-                          fontSize: 10.5,
+                          fontSize: 11,
                           fontWeight: 600,
                           color: colors().ink,
                           backgroundColor: colors().activeRow,
-                          paddingHorizontal: 7,
-                          paddingVertical: 2,
-                          borderRadius: 6,
+                          paddingHorizontal: 9,
+                          paddingVertical: 3,
+                          borderRadius: 8,
                         }}
                       >
                         {t('mobile.activeTarget')}
                       </Text>
                     </If>
                   </View>
-                  <View style={wrap}>
+                  <View style={{ ...wrap, gap: 8 }}>
                     <Action
                       size="xs"
                       primary
@@ -492,7 +614,7 @@ export function MobileNodesTab(props: { w: Workspace }) {
             }}
           </Each>
           <If when={mkdirTarget()}>
-            <View style={{ ...row, gap: 6, alignItems: 'flex-end', paddingTop: 4 }}>
+            <View style={{ ...row, gap: 8, alignItems: 'flex-end', paddingTop: 4 }}>
               <View style={{ flex: 1 }}>
                 <Field
                   id="mobile-cloud-mkdir-input"
@@ -512,13 +634,13 @@ export function MobileNodesTab(props: { w: Workspace }) {
             </View>
           </If>
           <If when={clonedPaths().length > 0}>
-            <View testID="mobile-cloud-cloned-list" style={{ gap: 4, paddingTop: 2 }}>
+            <View testID="mobile-cloud-cloned-list" style={{ gap: 6, paddingTop: 2 }}>
               <Each of={clonedPaths()}>
                 {(p) => (
                   <Text
                     style={{
                       fontFamily: monoFont(),
-                      fontSize: 11.5,
+                      fontSize: 12,
                       color: colors().secondary,
                     }}
                   >
@@ -530,175 +652,7 @@ export function MobileNodesTab(props: { w: Workspace }) {
           </If>
         </GroupedSection>
 
-        {/* 2. Personal Desktop / Computer Daemon Hosts */}
-        <GroupedSection
-          id="mobile-desktop-hosts-section"
-          title={t('mobile.desktopHostsSection')}
-          subtitle={t('mobile.desktopHostsDesc')}
-        >
-          <Each of={desktopNodes()} key={(n) => n.node_id}>
-            {(node, idx) => {
-              const safeId = () => node().node_id.replace(/:/g, '-');
-              const isSelected = () => activeHost()?.node_id === node().node_id;
-              return (
-                <View
-                  role="button"
-                  testID={'mobile-host-' + safeId()}
-                  onPress={() => selectHost(node())}
-                  activeStyle={{ opacity: 0.72 }}
-                  style={{
-                    ...row,
-                    paddingTop: idx() > 0 ? 10 : 0,
-                    borderTopWidth: idx() > 0 ? 1 : 0,
-                    borderColor: colors().line,
-                    gap: 9,
-                    cursor: 'pointer',
-                  }}
-                >
-                  <StatusDot tone="online" size={5.5} />
-                  <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                    <Text style={{ fontSize: 14, fontWeight: 600, color: colors().ink }}>
-                      {node().display_name}
-                    </Text>
-                    <Text style={{ fontSize: 11.5, color: colors().muted, numberOfLines: 1 }}>
-                      {t('mobile.desktopCaps')}
-                    </Text>
-                  </View>
-                  <If when={isSelected()}>
-                    <Text
-                      style={{
-                        fontSize: 10.5,
-                        fontWeight: 600,
-                        color: colors().ink,
-                        backgroundColor: colors().activeRow,
-                        paddingHorizontal: 7,
-                        paddingVertical: 2,
-                        borderRadius: 6,
-                      }}
-                    >
-                      {t('mobile.activeTarget')}
-                    </Text>
-                  </If>
-                </View>
-              );
-            }}
-          </Each>
-
-          <If when={paired()}>
-            {(cred) => (
-              <View
-                testID="mobile-paired-mac-info"
-                style={{
-                  gap: 3,
-                  paddingTop: desktopNodes().length > 0 ? 10 : 0,
-                  borderTopWidth: desktopNodes().length > 0 ? 1 : 0,
-                  borderColor: colors().line,
-                }}
-              >
-                <View style={{ ...row, gap: 7 }}>
-                  <StatusDot tone="online" size={5.5} />
-                  <Text style={{ fontSize: 13.5, fontWeight: 600, color: colors().ink }}>
-                    {cred().node_display_name}
-                  </Text>
-                </View>
-                <Text style={{ fontFamily: monoFont(), fontSize: 11.5, color: colors().muted }}>
-                  {`Device: ${cred().device_id}`}
-                </Text>
-                <If when={cred().lan_url}>
-                  <Text
-                    style={{
-                      fontFamily: monoFont(),
-                      fontSize: 11.5,
-                      color: colors().secondary,
-                    }}
-                  >
-                    {cred().lan_url}
-                  </Text>
-                </If>
-              </View>
-            )}
-          </If>
-
-          <View style={wrap}>
-            <Action
-              variant="subtle"
-              size="xs"
-              icon="qrCode"
-              id="mobile-open-pair-btn"
-              text={t('mobile.moreConnectOptions')}
-              on={() => {
-                hapticSelection();
-                pairOpen.set(true);
-              }}
-            />
-            <If when={w.mobilePreview()}>
-              <Action
-                size="xs"
-                variant="subtle"
-                id="mobile-exit-preview-btn"
-                text={t('mobile.exitPreview')}
-                on={() => w.mobilePreview.set(false)}
-              />
-            </If>
-          </View>
-        </GroupedSection>
-
-        {/* 3. Agentless SSH Bare-Metal Hosts */}
-        <GroupedSection
-          id="mobile-ssh-hosts-section"
-          title={t('mobile.sshHostsSection')}
-          subtitle={t('mobile.sshHostsDesc')}
-        >
-          <If when={!sshEntries().length}>
-            <Text style={label}>{t('mobile.sshHostsEmpty')}</Text>
-          </If>
-          <Each of={sshEntries()} key={(item) => item.node + '-' + item.host.id}>
-            {(entry, idx) => {
-              const safeId = () => entry().host.id.replace(/:/g, '-');
-              const viaNode = () => w.nodes.find((n) => n.node_id === entry().node);
-              return (
-                <View
-                  testID={'mobile-ssh-host-' + safeId()}
-                  style={{
-                    ...row,
-                    paddingTop: idx() > 0 ? 10 : 0,
-                    borderTopWidth: idx() > 0 ? 1 : 0,
-                    borderColor: colors().line,
-                    gap: 8,
-                  }}
-                >
-                  <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                    <Text
-                      style={{
-                        fontSize: 13.5,
-                        fontWeight: 600,
-                        color: colors().ink,
-                        numberOfLines: 1,
-                      }}
-                    >
-                      {entry().host.label || entry().host.host}
-                    </Text>
-                    <Text style={{ fontSize: 11.5, color: colors().muted, numberOfLines: 1 }}>
-                      {`${entry().host.user ? entry().host.user + '@' : ''}${entry().host.host} · via ${viaNode()?.display_name ?? entry().node}`}
-                    </Text>
-                  </View>
-                  <Action
-                    size="xs"
-                    variant="subtle"
-                    icon="terminal"
-                    id={'mobile-ssh-launch-' + safeId()}
-                    text={t('mobile.sshOpenBtn')}
-                    on={() =>
-                      openSshTerminal(entry().node, entry().host.id, entry().host.default_dir)
-                    }
-                  />
-                </View>
-              );
-            }}
-          </Each>
-        </GroupedSection>
-
-        {/* 4. Live Telemetry */}
+        {/* 3a. Current Device Telemetry (with Active Dev Ports attached only when non-empty) */}
         <GroupedSection title={t('mobile.telemetrySection')}>
           <If
             when={monitor()}
@@ -709,7 +663,7 @@ export function MobileNodesTab(props: { w: Workspace }) {
             }
           >
             {(m) => (
-              <View testID="mobile-mac-telemetry" style={{ gap: 11 }}>
+              <View testID="mobile-mac-telemetry" style={{ gap: 14 }}>
                 <MeterBar
                   labelText="CPU"
                   valueText={`${m().cpu_percent.toFixed(1)}% (${m().cores}c)`}
@@ -732,95 +686,113 @@ export function MobileNodesTab(props: { w: Workspace }) {
               </View>
             )}
           </If>
-        </GroupedSection>
 
-        {/* 5. Active Ports */}
-        <GroupedSection title={t('ports.activeTitle')}>
-          <If when={!ports().length}>
-            <Text style={label}>{t('mobile.noActivePorts')}</Text>
+          <If when={ports().length > 0}>
+            <View
+              style={{
+                paddingTop: 12,
+                borderTopWidth: 1,
+                borderColor: colors().line,
+                gap: 10,
+              }}
+            >
+              <Text style={{ fontSize: 12, fontWeight: 600, color: colors().muted }}>
+                {t('ports.activeTitle')}
+              </Text>
+              <View style={{ ...wrap, gap: 8 }}>
+                <Each of={ports()} key={(p) => String(p.port)}>
+                  {(port) => (
+                    <Action
+                      size="xs"
+                      variant="subtle"
+                      icon="copy"
+                      id={'mobile-port-' + String(port().port)}
+                      text={`:${port().port} · ${port().process_name ?? port().process ?? 'dev'}`}
+                      on={() => {
+                        hapticSelection();
+                        void Clipboard.writeText(port().url);
+                        w.pushToast({ title: t('common.copied'), detail: port().url, tone: 'success' });
+                      }}
+                    />
+                  )}
+                </Each>
+              </View>
+            </View>
           </If>
-          <View style={wrap}>
-            <Each of={ports()} key={(p) => String(p.port)}>
-              {(port) => (
-                <Action
-                  size="xs"
-                  variant="subtle"
-                  icon="copy"
-                  id={'mobile-port-' + String(port().port)}
-                  text={`:${port().port} · ${port().process_name ?? port().process ?? 'dev'}`}
-                  on={() => {
-                    hapticSelection();
-                    void Clipboard.writeText(port().url);
-                    w.pushToast({ title: t('common.copied'), detail: port().url, tone: 'success' });
-                  }}
-                />
-              )}
-            </Each>
-          </View>
         </GroupedSection>
 
-        {/* 6. Power */}
-        <GroupedSection title={t('mobile.powerSection')}>
-          <Flag
-            id="mobile-keep-awake"
-            text={t('general.keepAwake')}
-            desc={t('general.keepAwakeHint')}
-            checked={w.v7Settings().general.keep_awake}
-            set={(keep_awake) => {
-              hapticSelection();
-              void w.patchV7Settings({ general: { keep_awake } });
-            }}
-          />
-        </GroupedSection>
-
-        {/* 7. Appearance */}
-        <GroupedSection title={t('settings.appearance')}>
-          <View style={wrap}>
-            <Each of={THEMES} key={(th) => th.id}>
-              {(theme) => (
-                <Action
-                  size="xs"
-                  variant="subtle"
-                  active={themePresetId() === theme().id}
-                  id={'mobile-theme-' + theme().id}
-                  text={theme().name}
-                  on={() => {
-                    hapticSelection();
-                    applyThemePreset(theme().id);
-                  }}
-                />
-              )}
-            </Each>
-          </View>
-        </GroupedSection>
-
-        {/* 8. Language */}
-        <GroupedSection title={t('settings.language')}>
-          <View style={wrap}>
-            <Action
-              size="xs"
-              variant="subtle"
-              active={appLocale() === 'zh-CN'}
-              id="mobile-lang-zh"
-              text="中文"
-              on={() => {
-                hapticSelection();
-                setAppLocale('zh-CN');
+        {/* 3b. Remote SSH Channels */}
+        <If
+          when={sshEntries().length > 0}
+          else={
+            <View
+              testID="mobile-ssh-hosts-section"
+              style={{
+                ...row,
+                paddingHorizontal: 6,
+                paddingVertical: 4,
+                gap: 8,
               }}
-            />
-            <Action
-              size="xs"
-              variant="subtle"
-              active={appLocale() === 'en'}
-              id="mobile-lang-en"
-              text="English"
-              on={() => {
-                hapticSelection();
-                setAppLocale('en');
+            >
+              <Icon name="key" size={13.5} color={colors().muted} />
+              <Text style={{ fontSize: 12, color: colors().muted, flex: 1 }}>
+                {`${t('mobile.sshHostsSection')} · ${t('mobile.sshHostsEmpty')}`}
+              </Text>
+            </View>
+          }
+        >
+          <GroupedSection
+            id="mobile-ssh-hosts-section"
+            title={t('mobile.sshHostsSection')}
+            subtitle={t('mobile.sshHostsDesc')}
+          >
+            <Each of={sshEntries()} key={(item) => item.node + '-' + item.host.id}>
+              {(entry, idx) => {
+                const safeId = () => entry().host.id.replace(/:/g, '-');
+                const viaNode = () => w.nodes.find((n) => n.node_id === entry().node);
+                return (
+                  <View
+                    testID={'mobile-ssh-host-' + safeId()}
+                    style={{
+                      ...row,
+                      paddingTop: idx() > 0 ? 14 : 2,
+                      paddingBottom: 2,
+                      borderTopWidth: idx() > 0 ? 1 : 0,
+                      borderColor: colors().line,
+                      gap: 10,
+                    }}
+                  >
+                    <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
+                      <Text
+                        style={{
+                          fontSize: 14.5,
+                          fontWeight: 600,
+                          color: colors().ink,
+                          numberOfLines: 1,
+                        }}
+                      >
+                        {entry().host.label || entry().host.host}
+                      </Text>
+                      <Text style={{ fontSize: 12, color: colors().muted, numberOfLines: 1 }}>
+                        {`${entry().host.user ? entry().host.user + '@' : ''}${entry().host.host} · via ${viaNode()?.display_name ?? entry().node}`}
+                      </Text>
+                    </View>
+                    <Action
+                      size="xs"
+                      variant="subtle"
+                      icon="terminal"
+                      id={'mobile-ssh-launch-' + safeId()}
+                      text={t('mobile.sshOpenBtn')}
+                      on={() =>
+                        openSshTerminal(entry().node, entry().host.id, entry().host.default_dir)
+                      }
+                    />
+                  </View>
+                );
               }}
-            />
-          </View>
-        </GroupedSection>
+            </Each>
+          </GroupedSection>
+        </If>
       </Scroll>
 
       <If when={accountSheetOpen() && w.account()}>
@@ -832,9 +804,9 @@ export function MobileNodesTab(props: { w: Workspace }) {
           maxHeight="62%"
           close={() => accountSheetOpen.set(false)}
         >
-          <View style={{ gap: 12 }}>
-            <View style={{ gap: 3 }}>
-              <Text style={{ fontSize: 15, fontWeight: 700, color: colors().ink }}>
+          <View style={{ gap: 16 }}>
+            <View style={{ gap: 4 }}>
+              <Text style={{ fontSize: 15.5, fontWeight: 700, color: colors().ink }}>
                 {w.account()!.username +
                   ' · ' +
                   t(w.account()!.role === 'admin' ? 'account.admin' : 'account.member')}
@@ -843,17 +815,17 @@ export function MobileNodesTab(props: { w: Workspace }) {
                 {w.origin()}
               </Text>
             </View>
-            <View style={{ gap: 6 }}>
+            <View style={{ gap: 7 }}>
               <View style={{ ...row, justifyContent: 'space-between' }}>
                 <Text style={label}>{t('account.usage')}</Text>
                 <Text style={{ ...label, color: colors().ink, fontVariant: ['tabular-nums'] }}>
                   {(w.usage()?.daily_used_tokens ?? '—') + ' / ' + (quota() ?? t('common.unlimited'))}
                 </Text>
               </View>
-              <View style={{ height: 5, borderRadius: 3, backgroundColor: colors().subtle, overflow: 'hidden' }}>
+              <View style={{ height: 6, borderRadius: 3, backgroundColor: colors().subtle, overflow: 'hidden' }}>
                 <View
                   style={{
-                    height: 5,
+                    height: 6,
                     borderRadius: 3,
                     width: `${quotaPct()}%`,
                     backgroundColor: quotaPct() >= 85 ? colors().amber : colors().agentGlow,
@@ -861,7 +833,7 @@ export function MobileNodesTab(props: { w: Workspace }) {
                 />
               </View>
             </View>
-            <View style={wrap}>
+            <View style={{ ...wrap, gap: 8 }}>
               <Action
                 size="xs"
                 variant="subtle"

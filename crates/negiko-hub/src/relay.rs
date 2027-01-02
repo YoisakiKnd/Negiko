@@ -203,6 +203,10 @@ impl Relay {
         self.nodes.get(nid).is_some_and(|n| n.peer.id == peer.id)
     }
 
+    pub fn is_online(&self, nid: &str) -> bool {
+        self.nodes.contains_key(nid)
+    }
+
     pub fn online_count(&self, uid: &str) -> usize {
         self.nodes.values().filter(|n| n.peer.uid == uid).count()
     }

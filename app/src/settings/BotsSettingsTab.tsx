@@ -3,24 +3,43 @@ import { Input } from 'nsh/base';
 import { colors } from '../theme';
 import { appLocale, t } from '../i18n';
 import { newBot, type BotSpec, type Resident } from '../resident';
-import { joinPath } from '../studio';
-import type { FileEntry } from '../types';
 import type { SettingsCategory, Workspace } from '../workspace';
 import {
   Action,
   Field,
   Flag,
   Segments,
+  Sheet,
   StyledSlider,
   label,
   row,
   wrap,
 } from '../components/kit';
-import { EXPERT_TEMPLATES } from '../components/BotEditor';
+import {
+  BOT_AVATAR_COLORS,
+  BOT_AVATAR_ICONS,
+  BOT_BACKDROP_PRESETS,
+  EXPERT_TEMPLATES,
+  defaultMemoryMd,
+  defaultSoulMd,
+  defaultUserMd,
+  isValidHexColor,
+  type ExpertBotTemplate,
+} from '../botTemplates';
+import { BotAvatar, pickAvatarDataUrl } from '../components/BotAvatar';
+import { BotSoulMemoryDrawer } from '../components/BotSoulMemoryDrawer';
+import { MillerColumnExplorer } from '../components/MillerColumnExplorer';
 import { Icon } from '../components/icons';
+import { monoFont } from '../design/tokens';
 import { EASE_FLUID, MOTION_FAST, PRESS_SCALE, SPRING_TACTILE } from '../design/motion';
 
-const AVATAR_COLORS = ['#2563EB', '#0D9488', '#7C3AED', '#BE466E', '#C26328', '#475569'];
+function parseStarters(raw: string): string[] {
+  return raw
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .slice(0, 4);
+}
 
 function SectionCard(props: { title: string; right?: any; children?: any }) {
   return (
@@ -56,7 +75,7 @@ function SectionCard(props: { title: string; right?: any; children?: any }) {
 
 /**
  * Full-bleed Master-Detail Assistant management page inside Settings -> Bots.
- * Uses the exact same visual language as ProvidersMasterDetail (248px rounded left rail + spacious right stage).
+ * Includes full visual customization, Miller Column workspace explorer, and Soul & Memory access.
  */
 export function BotsSettingsTab(props: {
   w: Workspace;
@@ -87,9 +106,14 @@ export function BotsSettingsTab(props: {
   const spec = signal<BotSpec>(initialSpec);
   const name = signal(initialSpec.name);
   const badge = signal(initialSpec.badge);
+  const tagline = signal(initialSpec.tagline ?? '');
+  const greeting = signal(initialSpec.greeting ?? '');
+  const startersText = signal((initialSpec.starters ?? []).join('\n'));
+  const backdropHex = signal(initialSpec.backdrop ?? '');
   const folder = signal(initialSpec.workspace_dir);
   const auto = signal(!initialBot && initialSpec.node_id === 'local');
-  const dirs = signal<FileEntry[]>([]);
+  const selectedTemplate = signal<ExpertBotTemplate | null>(null);
+  const soulSheetOpen = signal(false);
   const advancedOpen = signal(false);
   const confirmDelete = signal(false);
   const saving = signal(false);
@@ -101,13 +125,17 @@ export function BotsSettingsTab(props: {
     return (id ? w.bots().find((b) => b.spec().id === id) : null) ?? w.bots()[0] ?? null;
   };
 
-  const loadIntoForm = (s: BotSpec, isNew: boolean) => {
+  const loadIntoForm = (s: BotSpec, isNew: boolean, tpl: ExpertBotTemplate | null = null) => {
     spec.set({ ...s });
     name.set(s.name);
     badge.set(s.badge);
+    tagline.set(s.tagline ?? '');
+    greeting.set(s.greeting ?? '');
+    startersText.set((s.starters ?? []).join('\n'));
+    backdropHex.set(s.backdrop ?? '');
     folder.set(s.workspace_dir);
     auto.set(isNew && s.node_id === 'local');
-    dirs.set([]);
+    selectedTemplate.set(tpl);
     confirmDelete.set(false);
     err.set('');
   };
@@ -115,28 +143,40 @@ export function BotsSettingsTab(props: {
   const selectBot = (bot: Resident) => {
     creating.set(false);
     selectedId.set(bot.spec().id);
-    loadIntoForm(bot.spec(), false);
+    loadIntoForm(bot.spec(), false, null);
   };
 
-  const startNew = (tpl?: (typeof EXPERT_TEMPLATES)[number]) => {
+  const startNew = (tpl?: ExpertBotTemplate) => {
     creating.set(true);
     selectedId.set(null);
     const base = blankSpec();
     if (tpl) {
-      const tplName = appLocale() === 'zh-CN' ? tpl.nameZh : tpl.nameEn;
+      const isZh = appLocale() === 'zh-CN';
+      const tplName = isZh ? tpl.nameZh : tpl.nameEn;
+      const tplTag = isZh ? tpl.taglineZh : tpl.taglineEn;
+      const tplGreeting = isZh ? tpl.greetingZh : tpl.greetingEn;
+      const tplStarters = isZh ? tpl.startersZh : tpl.startersEn;
       loadIntoForm(
         {
           ...base,
           name: tplName,
           badge: tpl.badge,
           color: tpl.color,
+          backdrop: tpl.backdrop,
+          avatar_icon: tpl.avatar_icon,
+          tagline: tplTag,
+          greeting: tplGreeting,
+          starters: tplStarters,
           system_prompt: tpl.prompt,
           tools: true,
+          memory_tools: true,
+          web_tools: true,
         },
         true,
+        tpl,
       );
     } else {
-      loadIntoForm(base, true);
+      loadIntoForm(base, true, null);
     }
   };
 
@@ -153,6 +193,7 @@ export function BotsSettingsTab(props: {
         workspace_dir: src.node_id === 'local' ? '' : src.workspace_dir,
       },
       true,
+      null,
     );
   };
 
@@ -160,25 +201,10 @@ export function BotsSettingsTab(props: {
   const machine = () => nodes().find((n) => n.node_id === spec().node_id);
   const sshHosts = () => w.studio.allSshHosts(spec().node_id);
 
-  const browse = (path: string) =>
+  const uploadAvatar = () =>
     void w.run(async () => {
-      const sshId = spec().ssh_host_id;
-      const r = sshId
-        ? await w.studio.request(spec().node_id, {
-            op: 'sftp.list_dir',
-            ssh_host_id: sshId,
-            path,
-          })
-        : await w.studio.request(spec().node_id, { op: 'local.fs_tree', path });
-      if (r.op === 'sftp.entries') {
-        folder.set(r.path || path);
-        auto.set(false);
-        dirs.set(r.entries.filter((e) => e.is_dir));
-      } else if (r.op === 'local.fs_entries') {
-        folder.set(path);
-        auto.set(false);
-        dirs.set(r.entries.filter((e) => e.is_dir));
-      }
+      const dataUrl = await pickAvatarDataUrl(w);
+      if (dataUrl) patch({ avatar_image: dataUrl });
     });
 
   const save = async () => {
@@ -190,23 +216,41 @@ export function BotsSettingsTab(props: {
     saving.set(true);
     err.set('');
     try {
+      const cleanHex = backdropHex().trim();
       const next: BotSpec = {
         ...spec(),
         name: name().trim(),
         badge: badge().slice(0, 2),
+        tagline: tagline().trim(),
+        greeting: greeting().trim(),
+        starters: parseStarters(startersText()),
+        backdrop: isValidHexColor(cleanHex) ? cleanHex : '',
         workspace_dir: folder().trim(),
       };
-      await w.saveBot(next, existing, auto());
+      const loc = appLocale();
+      const tpl = selectedTemplate();
+      const seedSoul = auto()
+        ? {
+            soul: tpl
+              ? loc === 'zh-CN'
+                ? tpl.soulMarkdownZh
+                : tpl.soulMarkdownEn
+              : defaultSoulMd(next, loc),
+            user: defaultUserMd(loc),
+            memory: defaultMemoryMd(next, loc),
+          }
+        : undefined;
+      await w.saveBot(next, existing, auto(), seedSoul);
       if (!existing) {
         const created = w.selected() ?? w.bots()[0] ?? null;
         if (created) {
           creating.set(false);
           selectedId.set(created.spec().id);
-          loadIntoForm(created.spec(), false);
+          loadIntoForm(created.spec(), false, null);
         }
         w.pushToast({ title: t('botsSettings.createdToast'), tone: 'success' });
       } else {
-        loadIntoForm(existing.spec(), false);
+        loadIntoForm(existing.spec(), false, null);
         w.pushToast({ title: t('botsSettings.savedToast'), tone: 'success' });
       }
     } catch (e) {
@@ -254,12 +298,6 @@ export function BotsSettingsTab(props: {
   const effortItems = ['Auto', 'Low', 'Med', 'High'];
   const effortValues = ['', 'low', 'medium', 'high'];
 
-  const avatarBg = () => {
-    const c = spec().color?.trim() || '';
-    return /^#[0-9a-fA-F]{6}$/.test(c) ? c + '26' : colors().subtle;
-  };
-  const avatarText = () =>
-    (badge().trim() || name().trim().slice(0, 1) || 'B').toUpperCase().slice(0, 2);
   const headerSubtitle = () => {
     if (spec().backend === 'acp') {
       return `${t('botsSettings.tagCli')} · ${spec().agent || 'ACP'}`;
@@ -270,6 +308,14 @@ export function BotsSettingsTab(props: {
     const model = spec().model || '';
     return [t('botsSettings.tagApi'), providerName, model].filter(Boolean).join(' · ');
   };
+
+  const liveAvatarSpec = () => ({
+    name: name() || 'Bot',
+    badge: badge(),
+    color: spec().color,
+    avatar_image: spec().avatar_image,
+    avatar_icon: spec().avatar_icon,
+  });
 
   return (
     <View
@@ -376,9 +422,6 @@ export function BotsSettingsTab(props: {
                   const id = () => b().spec().id;
                   const active = () => !creating() && currentBot()?.spec().id === id();
                   const isPinned = () => w.pinnedBotIds().includes(id());
-                  const rawColor = () => b().spec().color?.trim() || '';
-                  const tileBg = () =>
-                    /^#[0-9a-fA-F]{6}$/.test(rawColor()) ? rawColor() + '24' : colors().subtle;
                   return (
                     <View
                       role="button"
@@ -401,28 +444,7 @@ export function BotsSettingsTab(props: {
                         transitionTimingFunction: EASE_FLUID,
                       }}
                     >
-                      <View
-                        style={{
-                          width: 28,
-                          height: 28,
-                          borderRadius: 8,
-                          borderCurve: 'continuous',
-                          backgroundColor: tileBg(),
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          flexShrink: 0,
-                        }}
-                      >
-                        <Text
-                          style={{
-                            fontSize: 11.5,
-                            fontWeight: 600,
-                            color: colors().ink,
-                          }}
-                        >
-                          {(b().spec().badge || b().spec().name.slice(0, 1)).toUpperCase()}
-                        </Text>
-                      </View>
+                      <BotAvatar spec={b().spec()} size={28} radius={8} />
                       <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
                         <View style={{ ...row, gap: 4 }}>
                           <Text
@@ -447,9 +469,10 @@ export function BotsSettingsTab(props: {
                             numberOfLines: 1,
                           }}
                         >
-                          {b().spec().backend === 'acp'
-                            ? `${t('botsSettings.tagCli')} · ${b().spec().agent || 'ACP'}`
-                            : `${t('botsSettings.tagApi')} · ${b().spec().model || 'Default'}`}
+                          {b().spec().tagline?.trim() ||
+                            (b().spec().backend === 'acp'
+                              ? `${t('botsSettings.tagCli')} · ${b().spec().agent || 'ACP'}`
+                              : `${t('botsSettings.tagApi')} · ${b().spec().model || 'Default'}`)}
                         </Text>
                       </View>
                     </View>
@@ -459,7 +482,7 @@ export function BotsSettingsTab(props: {
             </If>
           </Scroll>
 
-          {/* Bottom Expert Templates */}
+          {/* Bottom Flagship Templates */}
           <View
             style={{
               borderTopWidth: 1,
@@ -484,6 +507,7 @@ export function BotsSettingsTab(props: {
                   <Action
                     size="xs"
                     variant="subtle"
+                    icon={tpl().avatar_icon}
                     id={'bots-settings-tpl-' + tpl().id}
                     text={appLocale() === 'zh-CN' ? tpl().nameZh : tpl().nameEn}
                     on={() => startNew(tpl())}
@@ -515,28 +539,15 @@ export function BotsSettingsTab(props: {
               paddingVertical: 14,
               borderRadius: 12,
               borderCurve: 'continuous',
-              backgroundColor: colors().card,
+              backgroundColor: isValidHexColor(backdropHex())
+                ? backdropHex().trim() + '14'
+                : colors().card,
               borderWidth: 1,
               borderColor: colors().line,
               flexWrap: 'wrap',
             }}
           >
-            <View
-              style={{
-                width: 40,
-                height: 40,
-                borderRadius: 11,
-                borderCurve: 'continuous',
-                backgroundColor: avatarBg(),
-                alignItems: 'center',
-                justifyContent: 'center',
-                flexShrink: 0,
-              }}
-            >
-              <Text style={{ fontSize: 15, fontWeight: 700, color: colors().ink }}>
-                {avatarText()}
-              </Text>
-            </View>
+            <BotAvatar spec={liveAvatarSpec()} size={42} radius={11} />
             <View style={{ flex: 1, minWidth: 140, gap: 2 }}>
               <Text
                 style={{
@@ -549,7 +560,7 @@ export function BotsSettingsTab(props: {
                 {name().trim() || t('botsSettings.newBlank')}
               </Text>
               <Text style={{ fontSize: 12, color: colors().muted, numberOfLines: 1 }}>
-                {headerSubtitle()}
+                {tagline().trim() || headerSubtitle()}
               </Text>
             </View>
             <View style={{ ...row, gap: 6, flexWrap: 'wrap' }}>
@@ -558,6 +569,14 @@ export function BotsSettingsTab(props: {
                   const pinned = () => w.pinnedBotIds().includes(bot().spec().id);
                   return (
                     <>
+                      <Action
+                        size="xs"
+                        variant="subtle"
+                        icon="database"
+                        id="bots-settings-open-soul"
+                        text={t('soul.drawerTitle')}
+                        on={() => soulSheetOpen.set(true)}
+                      />
                       <Action
                         size="xs"
                         variant="subtle"
@@ -617,7 +636,7 @@ export function BotsSettingsTab(props: {
             </View>
           </If>
 
-          {/* Identity Card */}
+          {/* Identity & Visual Customization Card */}
           <SectionCard title={t('botsSettings.sectionIdentity')}>
             <View style={{ ...row, gap: 10 }}>
               <View style={{ flex: 1 }}>
@@ -637,9 +656,69 @@ export function BotsSettingsTab(props: {
                 />
               </View>
             </View>
-            <View style={{ ...row, gap: 8 }}>
+
+            <View style={{ ...row, gap: 8, flexWrap: 'wrap' }}>
+              <Text style={label}>{t('editor.avatarImage')}</Text>
+              <Action
+                size="xs"
+                variant="subtle"
+                icon="image"
+                id="bots-settings-avatar-upload"
+                text={t('editor.uploadAvatar')}
+                on={uploadAvatar}
+              />
+              <If when={spec().avatar_image}>
+                <Action
+                  size="xs"
+                  variant="ghost"
+                  icon="close"
+                  id="bots-settings-avatar-clear"
+                  text={t('editor.clearAvatar')}
+                  on={() => patch({ avatar_image: '' })}
+                />
+              </If>
+            </View>
+
+            <View style={{ gap: 6 }}>
+              <Text style={label}>{t('editor.avatarIcon')}</Text>
+              <View style={{ ...wrap, gap: 6 }}>
+                <Action
+                  size="xs"
+                  variant="subtle"
+                  active={!spec().avatar_icon}
+                  text={t('editor.iconBadgeMode')}
+                  on={() => patch({ avatar_icon: '' })}
+                />
+                <Each of={BOT_AVATAR_ICONS} key={(g) => g}>
+                  {(g) => (
+                    <View
+                      role="button"
+                      accessibilityLabel={g()}
+                      onPress={() => patch({ avatar_icon: g() })}
+                      hoverStyle={{ backgroundColor: colors().hover }}
+                      style={{
+                        width: 28,
+                        height: 28,
+                        borderRadius: 7,
+                        borderWidth: spec().avatar_icon === g() ? 1.5 : 1,
+                        borderColor: spec().avatar_icon === g() ? colors().ink : colors().line,
+                        backgroundColor:
+                          spec().avatar_icon === g() ? colors().activeRow : colors().subtle,
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <Icon name={g()} size={14} color={colors().ink} />
+                    </View>
+                  )}
+                </Each>
+              </View>
+            </View>
+
+            <View style={{ ...row, gap: 8, flexWrap: 'wrap' }}>
               <Text style={label}>{t('editor.avatar')}</Text>
-              <Each of={AVATAR_COLORS}>
+              <Each of={BOT_AVATAR_COLORS}>
                 {(c) => (
                   <View
                     role="button"
@@ -657,6 +736,128 @@ export function BotsSettingsTab(props: {
                   />
                 )}
               </Each>
+            </View>
+
+            {/* Atmospheric Backdrop */}
+            <View style={{ gap: 6 }}>
+              <View style={{ ...row, gap: 8 }}>
+                <Text style={label}>{t('editor.backdrop')}</Text>
+                <Input
+                  testID="bots-settings-backdrop-hex"
+                  placeholder="#8B5CF6"
+                  value={backdropHex()}
+                  onChange={(e) => {
+                    backdropHex.set(e.value);
+                    const raw = e.value.trim();
+                    if (!raw || isValidHexColor(raw)) {
+                      patch({ backdrop: raw });
+                    }
+                  }}
+                  style={{
+                    width: 96,
+                    height: 24,
+                    paddingHorizontal: 7,
+                    borderRadius: 6,
+                    borderWidth: 1,
+                    borderColor: colors().line,
+                    backgroundColor: colors().canvas,
+                    color: colors().ink,
+                    placeholderColor: colors().muted,
+                    fontFamily: monoFont(),
+                    fontSize: 11,
+                  }}
+                />
+              </View>
+              <View style={{ ...wrap, gap: 6 }}>
+                <Each of={BOT_BACKDROP_PRESETS} key={(p) => p.hex || 'none'}>
+                  {(preset, idx) => {
+                    const active = () => (backdropHex().trim() || '') === preset().hex;
+                    return (
+                      <View
+                        role="button"
+                        testID={'bots-settings-backdrop-' + idx()}
+                        onPress={() => {
+                          backdropHex.set(preset().hex);
+                          patch({ backdrop: preset().hex });
+                        }}
+                        hoverStyle={{ borderColor: colors().ink }}
+                        style={{
+                          ...row,
+                          height: 24,
+                          paddingHorizontal: 8,
+                          gap: 5,
+                          borderRadius: 7,
+                          borderWidth: active() ? 1.5 : 1,
+                          borderColor: active() ? colors().ink : colors().line,
+                          backgroundColor: preset().hex ? preset().hex + '22' : colors().subtle,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <View
+                          style={{
+                            width: 10,
+                            height: 10,
+                            borderRadius: 5,
+                            backgroundColor: preset().hex || colors().muted,
+                          }}
+                        />
+                        <Text style={{ fontSize: 11, color: colors().ink }}>
+                          {appLocale() === 'zh-CN' ? preset().nameZh : preset().nameEn}
+                        </Text>
+                      </View>
+                    );
+                  }}
+                </Each>
+              </View>
+            </View>
+
+            <Field
+              title={t('editor.tagline')}
+              id="bots-settings-tagline"
+              value={tagline}
+              placeholder={t('editor.taglinePlaceholder')}
+            />
+            <View style={{ gap: 4 }}>
+              <Text style={label}>{t('editor.greeting')}</Text>
+              <Input
+                testID="bots-settings-greeting"
+                multiline
+                placeholder={t('editor.greetingPlaceholder')}
+                value={greeting()}
+                onChange={(e) => greeting.set(e.value)}
+                style={{
+                  height: 54,
+                  padding: 9,
+                  borderRadius: 8,
+                  borderWidth: 1,
+                  borderColor: colors().line,
+                  backgroundColor: colors().canvas,
+                  color: colors().ink,
+                  placeholderColor: colors().muted,
+                  fontSize: 12.5,
+                }}
+              />
+            </View>
+            <View style={{ gap: 4 }}>
+              <Text style={label}>{t('editor.starters')}</Text>
+              <Input
+                testID="bots-settings-starters"
+                multiline
+                placeholder={t('editor.startersPlaceholder')}
+                value={startersText()}
+                onChange={(e) => startersText.set(e.value)}
+                style={{
+                  height: 68,
+                  padding: 9,
+                  borderRadius: 8,
+                  borderWidth: 1,
+                  borderColor: colors().line,
+                  backgroundColor: colors().canvas,
+                  color: colors().ink,
+                  placeholderColor: colors().muted,
+                  fontSize: 12,
+                }}
+              />
             </View>
           </SectionCard>
 
@@ -721,7 +922,7 @@ export function BotsSettingsTab(props: {
             </View>
           </SectionCard>
 
-          {/* Workspace & Node Card */}
+          {/* Workspace & Node Card (Miller Column Explorer) */}
           <SectionCard title={t('botsSettings.sectionWorkspace')}>
             <View style={{ ...wrap, gap: 6 }}>
               <Each of={nodes()}>
@@ -736,7 +937,6 @@ export function BotsSettingsTab(props: {
                       patch({ node_id: n().node_id, agent: n().agents[0] ?? '' });
                       folder.set(n().allowed_roots[0] ?? '');
                       auto.set(creating() && n().node_id === 'local');
-                      dirs.set([]);
                     }}
                   />
                 )}
@@ -757,7 +957,6 @@ export function BotsSettingsTab(props: {
                       patch({ ssh_host_id: null });
                       folder.set(machine()?.allowed_roots[0] ?? '');
                       auto.set(creating() && spec().node_id === 'local');
-                      dirs.set([]);
                     }}
                   />
                   <Each of={sshHosts()} key={(item) => item.host.id}>
@@ -772,7 +971,6 @@ export function BotsSettingsTab(props: {
                           patch({ ssh_host_id: item().host.id });
                           auto.set(false);
                           folder.set(item().host.default_dir || '~/work');
-                          dirs.set([]);
                         }}
                       />
                     )}
@@ -808,35 +1006,14 @@ export function BotsSettingsTab(props: {
             </If>
 
             <If when={!auto() || !!spec().ssh_host_id}>
-              <Field
-                title={t('editor.dedicatedWorkspace')}
-                id="bots-settings-workspace"
-                value={folder}
+              <MillerColumnExplorer
+                w={w}
+                nodeId={() => spec().node_id}
+                sshHostId={() => spec().ssh_host_id ?? null}
+                cwd={folder}
+                height={236}
+                pathInputId="bots-settings-workspace"
               />
-              <If when={!spec().ssh_host_id && (machine()?.allowed_roots.length ?? 0) > 0}>
-                <View style={{ ...wrap, gap: 5 }}>
-                  <Each of={machine()?.allowed_roots}>
-                    {(r) => (
-                      <Action size="xs" variant="subtle" icon="folder" text={r()} on={() => browse(r())} />
-                    )}
-                  </Each>
-                </View>
-              </If>
-              <If when={dirs().length > 0}>
-                <View style={{ ...wrap, gap: 5 }}>
-                  <Each of={dirs()}>
-                    {(d) => (
-                      <Action
-                        size="xs"
-                        variant="subtle"
-                        icon="folder"
-                        text={d().name}
-                        on={() => browse(joinPath(folder(), d().name))}
-                      />
-                    )}
-                  </Each>
-                </View>
-              </If>
             </If>
           </SectionCard>
 
@@ -1062,6 +1239,20 @@ export function BotsSettingsTab(props: {
           </If>
         </View>
       </Scroll>
+
+      {/* Inline Soul & Memory Sheet for the selected Bot */}
+      <If when={soulSheetOpen() ? currentBot() : null}>
+        {(bot) => (
+          <Sheet
+            title={`${t('soul.drawerTitle')} · ${bot().spec().name}`}
+            close={() => soulSheetOpen.set(false)}
+          >
+            <View style={{ height: 460 }}>
+              <BotSoulMemoryDrawer w={w} bot={bot()} embedded />
+            </View>
+          </Sheet>
+        )}
+      </If>
     </View>
   );
 }

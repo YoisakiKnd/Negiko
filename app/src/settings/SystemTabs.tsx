@@ -458,8 +458,14 @@ export function AccountTab(props: { w: Workspace; onNavigate?: (page: SettingsCa
     if (!limit || !w.usage()) return 0;
     return Math.min(100, Math.max(0, w.usage()!.daily_used_tokens / limit * 100));
   };
-  const cloudNodes = () => w.cloud.nodes();
-  const enrolledDevices = () => w.mobileState()?.devices ?? [];
+  const cloudNodes = () => {
+    const pairedId = w.hasLocalHost() ? w.info()?.paired_id : null;
+    return pairedId
+      ? w.cloud.nodes().filter((n) => n.node_id !== pairedId)
+      : w.cloud.nodes();
+  };
+  const enrolledDevices = () =>
+    (w.mobileState()?.devices ?? []).filter((d) => d.platform !== 'web');
   const localRoots = () => w.info()?.node.allowed_roots ?? [];
   const loadAdminUsers = async () => {
     if (w.account()?.role !== 'admin') return;
@@ -1346,7 +1352,7 @@ export function DataTab(props: { w: Workspace }) {
   );
 }
 
-const version = 'v0.1.0-alpha.3';
+const version = 'v0.1.0-alpha.4';
 const runtime = 'Longbridge NSH 0.10.1';
 
 export function AboutTab(props: { w: Workspace }) {

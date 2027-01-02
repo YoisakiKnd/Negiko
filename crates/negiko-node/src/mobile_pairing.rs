@@ -157,14 +157,36 @@ pub(super) struct Mobile {
 fn hash(token: &str) -> String {
     STANDARD.encode(Sha256::digest(token))
 }
+fn dedup_web_devices(devices: &mut Vec<Device>) {
+    let best_web_idx = devices
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| d.public.platform == "web")
+        .max_by_key(|(_, d)| (d.public.last_seen_ms, d.public.paired_at_ms))
+        .map(|(idx, _)| idx);
+    if let Some(keep) = best_web_idx {
+        let mut idx = 0usize;
+        devices.retain(|d| {
+            let keep_row = d.public.platform != "web" || idx == keep;
+            idx += 1;
+            keep_row
+        });
+    }
+}
 impl Mobile {
     pub(super) fn load(config: &NodeConfig) -> Result<Self> {
         let directory = config.paths.as_ref().map(|p| p.directory.clone());
         let identity = Identity::load(directory.as_deref())?;
         let path = |name: &str| directory.as_ref().map(|d| d.join(name));
+        let mut devices: Vec<Device> = engine_load(path("paired_mobiles.json").as_deref())?;
+        let before = devices.len();
+        dedup_web_devices(&mut devices);
+        if devices.len() < before {
+            let _ = engine_save(path("paired_mobiles.json").as_deref(), &devices);
+        }
         Ok(Self {
             config: engine_load(path("mobile_gateway.json").as_deref())?,
-            devices: engine_load(path("paired_mobiles.json").as_deref())?,
+            devices,
             ed: STANDARD.encode(
                 SigningKey::from_bytes(&identity.ed25519)
                     .verifying_key()
@@ -178,7 +200,8 @@ impl Mobile {
             redeemed: HashMap::new(),
         })
     }
-    fn save_devices(&mut self, devices: Vec<Device>) -> Result<()> {
+    fn save_devices(&mut self, mut devices: Vec<Device>) -> Result<()> {
+        dedup_web_devices(&mut devices);
         engine_save(
             self.directory
                 .as_ref()
@@ -329,13 +352,14 @@ impl Mobile {
         let session_token = URL_SAFE_NO_PAD.encode(OsRng.r#gen::<[u8; 32]>());
         let token_hash = hash(&session_token);
         let mut devices = self.devices.clone();
-        let device_id = if let Some(existing) = devices
-            .iter_mut()
-            .find(|d| d.public.ed25519_pubkey_b64 == ed25519_pubkey_b64)
-        {
+        let device_id = if let Some(existing) = devices.iter_mut().find(|d| {
+            d.public.ed25519_pubkey_b64 == ed25519_pubkey_b64
+                || (d.public.platform == platform && d.public.device_name == trimmed_name)
+        }) {
             existing.token_hash = token_hash;
             existing.public.device_name = trimmed_name.to_owned();
             existing.public.platform = platform;
+            existing.public.ed25519_pubkey_b64 = ed25519_pubkey_b64;
             existing.public.x25519_pubkey_b64 = x25519_pubkey_b64;
             existing.public.last_seen_ms = time;
             existing.public.device_id.clone()

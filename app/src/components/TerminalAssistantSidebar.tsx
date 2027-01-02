@@ -5,6 +5,7 @@ import { t, tDecisionLabel } from '../i18n';
 import type { Resident } from '../resident';
 import type { Workspace } from '../workspace';
 import { Icon } from './icons';
+import { BotAvatar } from './BotAvatar';
 import { Action, card, row } from './kit';
 import { BotEditor } from './BotEditor';
 import { StreamMessage } from './StreamMessage';
@@ -65,19 +66,7 @@ function SidebarBotChat(props: { w: Workspace; bot: Resident }) {
                   gap: 8,
                 }}
               >
-                <View
-                  style={{
-                    width: 34,
-                    height: 34,
-                    borderRadius: 9,
-                    borderCurve: 'continuous',
-                    backgroundColor: colors().subtle,
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                  }}
-                >
-                  <Icon name="bot" size={16} color={colors().secondary} />
-                </View>
+                <BotAvatar spec={bot.spec()} size={40} radius={11} />
                 <Text
                   style={{
                     fontSize: 13.5,
@@ -96,7 +85,7 @@ function SidebarBotChat(props: { w: Workspace; bot: Resident }) {
                     lineHeight: 18,
                   }}
                 >
-                  {t('termAssistant.emptyHint')}
+                  {bot.spec().tagline?.trim() || t('termAssistant.emptyHint')}
                 </Text>
               </View>
             </If>
@@ -306,7 +295,12 @@ export function TerminalAssistantSidebar(props: { w: Workspace }) {
                 transitionTimingFunction: SPRING_TACTILE,
               }}
             >
-              <Icon name="bot" size={13.5} color={colors().ink} />
+              <If
+                when={activeBot()}
+                else={<Icon name="bot" size={13.5} color={colors().ink} />}
+              >
+                {(bot) => <BotAvatar spec={bot().spec()} size={18} radius={5} />}
+              </If>
               <Text
                 style={{
                   fontSize: 12.5,
@@ -358,11 +352,7 @@ export function TerminalAssistantSidebar(props: { w: Workspace }) {
                         cursor: 'pointer',
                       }}
                     >
-                      <Icon
-                        name="bot"
-                        size={12.5}
-                        color={isSelected() ? colors().ink : colors().muted}
-                      />
+                      <BotAvatar spec={b().spec()} size={18} radius={5} />
                       <Text
                         style={{
                           flex: 1,

@@ -389,7 +389,15 @@ fn provision_workspace_without_granting_profile_access() {
     let mut host = EmbeddedNode::new(Some(d.path().to_string_lossy().into_owned())).unwrap();
     assert!(host.ensure_bot_workspace("../other".into()).is_err());
     let path = host.ensure_bot_workspace("negiko".into()).unwrap();
-    assert!(std::path::Path::new(&path).is_dir());
+    let ws = std::path::Path::new(&path);
+    assert!(ws.is_dir());
+    for fname in ["SOUL.md", "USER.md", "MEMORY.md"] {
+        assert!(ws.join(fname).is_file(), "expected seeded {fname}");
+    }
+    // Existing custom soul file must never be overwritten on subsequent ensure_bot_workspace calls
+    std::fs::write(ws.join("SOUL.md"), "# Custom Soul").unwrap();
+    host.ensure_bot_workspace("negiko".into()).unwrap();
+    assert_eq!(std::fs::read_to_string(ws.join("SOUL.md")).unwrap(), "# Custom Soul");
     let url = host.url();
     host.ensure_bot_workspace("second".into()).unwrap();
     assert_eq!(host.url(), url);

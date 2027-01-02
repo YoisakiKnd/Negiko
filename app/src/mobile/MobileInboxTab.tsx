@@ -4,7 +4,7 @@ import { colors } from '../theme';
 import { t, tDecisionLabel } from '../i18n';
 import type { Decision, PendingApprovalSummary } from '../types';
 import type { Workspace } from '../workspace';
-import { Action, label, row } from '../components/kit';
+import { Action, row } from '../components/kit';
 import { Icon, type Glyph } from '../components/icons';
 import { Patch } from '../components/StreamMessage';
 import { parseApprovalDisplay, summarizeApprovalOneLine } from '../chat/CleanApprovalCard';
@@ -253,68 +253,71 @@ export function MobileInboxTab(props: { w: Workspace }) {
 
   return (
     <View testID="mobile-page-inbox" style={{ flex: 1, minHeight: 0, backgroundColor: colors().canvas }}>
-      {/* Borderless subheader strip */}
-      <View
-        style={{
-          ...row,
-          paddingHorizontal: 18,
-          paddingTop: 2,
-          paddingBottom: 6,
-          justifyContent: 'space-between',
-        }}
+      <Scroll
+        style={{ flex: 1 }}
+        contentStyle={{ paddingHorizontal: 20, paddingTop: 8, paddingBottom: 32, gap: 20 }}
       >
-        <Text
-          style={{
-            fontSize: 12,
-            fontWeight: 500,
-            color: colors().muted,
-            fontVariant: ['tabular-nums'],
-          }}
-        >
-          {t('mobile.pendingApprovals', { count: items().length })}
-        </Text>
-        <View
-          role="button"
-          testID="mobile-inbox-refresh"
-          accessibilityLabel={loading() ? t('common.loading') : t('common.refresh')}
-          onPress={refresh}
-          activeStyle={PRESS_SCALE}
-          style={{
-            width: 28,
-            height: 28,
-            alignItems: 'center',
-            justifyContent: 'center',
-            cursor: 'pointer',
-          }}
-        >
-          <Icon name="refresh" size={14} color={loading() ? colors().ink : colors().secondary} />
+        {/* Quiet summary & refresh bar */}
+        <View style={{ ...row, justifyContent: 'space-between', paddingHorizontal: 2 }}>
+          <Text
+            style={{
+              fontSize: 12.5,
+              fontWeight: 600,
+              color: colors().muted,
+              fontVariant: ['tabular-nums'],
+            }}
+          >
+            {t('mobile.pendingApprovals', { count: items().length })}
+          </Text>
+          <View
+            role="button"
+            testID="mobile-inbox-refresh"
+            accessibilityLabel={loading() ? t('common.loading') : t('common.refresh')}
+            onPress={refresh}
+            activeStyle={PRESS_SCALE}
+            style={{
+              width: 32,
+              height: 32,
+              borderRadius: 8,
+              alignItems: 'center',
+              justifyContent: 'center',
+              cursor: 'pointer',
+            }}
+          >
+            <Icon name="refresh" size={15} color={loading() ? colors().ink : colors().secondary} />
+          </View>
         </View>
-      </View>
 
-      <Scroll style={{ flex: 1 }} contentStyle={{ paddingHorizontal: 16, paddingTop: 4, paddingBottom: 20, gap: 18 }}>
-        <View style={{ gap: 11 }}>
+        <View style={{ gap: 14 }}>
           <If when={!items().length}>
             <If
               when={!w.account() && !w.pairedMobileCred() && w.nodes.length === 0}
               else={
                 <View
                   style={{
-                    paddingVertical: 28,
-                    paddingHorizontal: 16,
+                    paddingVertical: 38,
+                    paddingHorizontal: 24,
                     borderRadius: 16,
                     borderCurve: 'continuous',
                     backgroundColor: colors().card,
                     borderWidth: 1,
                     borderColor: colors().line,
-                    gap: 6,
+                    gap: 10,
                     alignItems: 'center',
                   }}
                 >
-                  <Icon name="shield" size={20} color={colors().muted} />
-                  <Text style={{ fontSize: 13.5, fontWeight: 600, color: colors().ink }}>
+                  <Icon name="shield" size={24} color={colors().muted} />
+                  <Text style={{ fontSize: 15, fontWeight: 600, color: colors().ink }}>
                     {t('mobile.inboxClear')}
                   </Text>
-                  <Text style={{ fontSize: 12, color: colors().muted, textAlign: 'center' }}>
+                  <Text
+                    style={{
+                      fontSize: 12.5,
+                      color: colors().muted,
+                      textAlign: 'center',
+                      lineHeight: 19,
+                    }}
+                  >
                     {resolvedCount() > 0
                       ? t('mobile.resolvedCount', { count: resolvedCount() })
                       : t('mobile.inboxClearHint')}
@@ -366,22 +369,21 @@ export function MobileInboxTab(props: { w: Workspace }) {
                 <View
                   testID={'mobile-approval-card-' + safeId()}
                   style={{
-                    padding: 14,
+                    padding: 18,
                     borderRadius: 16,
                     borderCurve: 'continuous',
                     backgroundColor: colors().card,
                     borderWidth: 1,
                     borderColor: colors().line,
-                    gap: 11,
+                    gap: 14,
                   }}
                 >
-                  {/* Quiet-luxury sticker-free header */}
-                  <View style={{ ...row, gap: 10 }}>
+                  <View style={{ ...row, gap: 12 }}>
                     <View
                       style={{
-                        width: 30,
-                        height: 30,
-                        borderRadius: 9,
+                        width: 34,
+                        height: 34,
+                        borderRadius: 10,
                         borderCurve: 'continuous',
                         backgroundColor: colors().subtle,
                         alignItems: 'center',
@@ -390,14 +392,14 @@ export function MobileInboxTab(props: { w: Workspace }) {
                     >
                       <Icon
                         name={approvalGlyph(item(), Boolean(parsed().command))}
-                        size={14}
+                        size={15.5}
                         color={colors().secondary}
                       />
                     </View>
-                    <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                    <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
                       <Text
                         style={{
-                          fontSize: 13.5,
+                          fontSize: 14.5,
                           fontWeight: 600,
                           color: colors().ink,
                           numberOfLines: 1,
@@ -408,7 +410,7 @@ export function MobileInboxTab(props: { w: Workspace }) {
                       <If when={subtitle()}>
                         <Text
                           style={{
-                            fontSize: 11,
+                            fontSize: 12,
                             color: colors().muted,
                             numberOfLines: 1,
                           }}
@@ -417,10 +419,9 @@ export function MobileInboxTab(props: { w: Workspace }) {
                         </Text>
                       </If>
                     </View>
-                    <StatusDot tone="pending" size={5.5} />
+                    <StatusDot tone="pending" size={6} />
                   </View>
 
-                  {/* Recessed borderless code / diff well */}
                   <If
                     when={looksLikeDiff(item().detail)}
                     else={
@@ -428,7 +429,7 @@ export function MobileInboxTab(props: { w: Workspace }) {
                         when={parsed().command}
                         else={
                           <If when={parsed().targetPath || parsed().note}>
-                            <Text style={{ fontSize: 12, color: colors().muted, lineHeight: 18 }}>
+                            <Text style={{ fontSize: 12.5, color: colors().muted, lineHeight: 19 }}>
                               {parsed().targetPath || parsed().note}
                             </Text>
                           </If>
@@ -437,26 +438,26 @@ export function MobileInboxTab(props: { w: Workspace }) {
                         <View
                           style={{
                             backgroundColor: colors().codeBg,
-                            borderRadius: 11,
+                            borderRadius: 12,
                             borderCurve: 'continuous',
                             overflow: 'hidden',
                           }}
                         >
                           <Scroll
-                            style={{ maxHeight: 116 }}
+                            style={{ maxHeight: 128 }}
                             contentStyle={{
-                              paddingHorizontal: 11,
-                              paddingVertical: 9,
+                              paddingHorizontal: 13,
+                              paddingVertical: 11,
                               flexDirection: 'row',
                               alignItems: 'flex-start',
-                              gap: 6,
+                              gap: 7,
                             }}
                           >
                             <Text
                               style={{
                                 fontFamily: monoFont(),
-                                fontSize: 11.5,
-                                lineHeight: 17,
+                                fontSize: 12,
+                                lineHeight: 18,
                                 color: colors().muted,
                               }}
                             >
@@ -466,8 +467,8 @@ export function MobileInboxTab(props: { w: Workspace }) {
                               style={{
                                 flex: 1,
                                 fontFamily: monoFont(),
-                                fontSize: 11.5,
-                                lineHeight: 17,
+                                fontSize: 12,
+                                lineHeight: 18,
                                 color: colors().secondary,
                               }}
                             >
@@ -491,22 +492,22 @@ export function MobileInboxTab(props: { w: Workspace }) {
                         sshSecrets.update((cur) => ({ ...cur, [item().request_id]: e.value }))
                       }
                       style={{
-                        height: 36,
-                        paddingHorizontal: 10,
-                        borderRadius: 10,
+                        height: 40,
+                        paddingHorizontal: 12,
+                        borderRadius: 11,
                         borderCurve: 'continuous',
                         borderWidth: 1,
                         borderColor: colors().lineStrong,
                         backgroundColor: colors().subtle,
                         color: colors().ink,
                         placeholderColor: colors().muted,
-                        fontSize: 13,
+                        fontSize: 13.5,
                       }}
                     />
                   </If>
 
-                  {/* Calm balanced action row: Deny | Primary Allow (flex: 1) | Steer */}
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
+                  {/* Spacious balanced action row: Deny | Primary Allow (flex: 1) | Steer */}
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                     <View
                       role="button"
                       testID={denyId()}
@@ -518,9 +519,9 @@ export function MobileInboxTab(props: { w: Workspace }) {
                       hoverStyle={{ backgroundColor: colors().dangerSoft }}
                       activeStyle={PRESS_SCALE}
                       style={{
-                        height: 34,
-                        paddingHorizontal: 13,
-                        borderRadius: 10,
+                        height: 38,
+                        paddingHorizontal: 15,
+                        borderRadius: 11,
                         borderCurve: 'continuous',
                         backgroundColor: colors().subtle,
                         alignItems: 'center',
@@ -532,7 +533,7 @@ export function MobileInboxTab(props: { w: Workspace }) {
                         transitionTimingFunction: EASE_OUT_QUINT,
                       }}
                     >
-                      <Text style={{ fontSize: 12.5, fontWeight: 500, color: colors().secondary }}>
+                      <Text style={{ fontSize: 13, fontWeight: 500, color: colors().secondary }}>
                         {denyLabel()}
                       </Text>
                     </View>
@@ -549,9 +550,9 @@ export function MobileInboxTab(props: { w: Workspace }) {
                       activeStyle={PRESS_SCALE}
                       style={{
                         flex: 1,
-                        height: 34,
-                        paddingHorizontal: 14,
-                        borderRadius: 10,
+                        height: 38,
+                        paddingHorizontal: 16,
+                        borderRadius: 11,
                         borderCurve: 'continuous',
                         backgroundColor: colors().accent,
                         alignItems: 'center',
@@ -565,7 +566,7 @@ export function MobileInboxTab(props: { w: Workspace }) {
                     >
                       <Text
                         style={{
-                          fontSize: 12.5,
+                          fontSize: 13,
                           fontWeight: 600,
                           color: colors().onAccent,
                           numberOfLines: 1,
@@ -585,9 +586,9 @@ export function MobileInboxTab(props: { w: Workspace }) {
                       }}
                       activeStyle={PRESS_SCALE}
                       style={{
-                        height: 34,
-                        paddingHorizontal: 12,
-                        borderRadius: 10,
+                        height: 38,
+                        paddingHorizontal: 14,
+                        borderRadius: 11,
                         borderCurve: 'continuous',
                         backgroundColor: isSteerOpen() ? colors().activeRow : colors().subtle,
                         alignItems: 'center',
@@ -600,7 +601,7 @@ export function MobileInboxTab(props: { w: Workspace }) {
                     >
                       <Text
                         style={{
-                          fontSize: 12.5,
+                          fontSize: 13,
                           fontWeight: isSteerOpen() ? 600 : 500,
                           color: isSteerOpen() ? colors().ink : colors().secondary,
                         }}
@@ -611,7 +612,7 @@ export function MobileInboxTab(props: { w: Workspace }) {
                   </View>
 
                   <If when={isSteerOpen()}>
-                    <View style={{ ...row, gap: 6, paddingTop: 2 }}>
+                    <View style={{ ...row, gap: 8, paddingTop: 2 }}>
                       <Input
                         testID={'mobile-steer-input-' + safeId()}
                         value={steerText()}
@@ -620,21 +621,21 @@ export function MobileInboxTab(props: { w: Workspace }) {
                         onSubmit={() => sendSteer(item())}
                         style={{
                           flex: 1,
-                          height: 34,
-                          paddingHorizontal: 10,
-                          borderRadius: 9,
+                          height: 38,
+                          paddingHorizontal: 12,
+                          borderRadius: 10,
                           borderCurve: 'continuous',
                           borderWidth: 1,
                           borderColor: colors().lineStrong,
                           backgroundColor: colors().subtle,
                           color: colors().ink,
                           placeholderColor: colors().muted,
-                          fontSize: 12.5,
+                          fontSize: 13,
                         }}
                       />
                       <Action
                         primary
-                        size="xs"
+                        size="sm"
                         id={'mobile-steer-send-' + safeId()}
                         text={t('composer.send')}
                         on={() => sendSteer(item())}
@@ -647,68 +648,73 @@ export function MobileInboxTab(props: { w: Workspace }) {
           </Each>
         </View>
 
-        {/* Quiet recent activity feed */}
-        <View style={{ gap: 6 }}>
-          <Text
-            style={{
-              fontSize: 11.5,
-              fontWeight: 600,
-              color: colors().muted,
-              paddingHorizontal: 2,
-            }}
-          >
-            {t('mobile.recentFeed')}
-          </Text>
-          <If when={!digestItems().length}>
-            <Text style={{ ...label, paddingVertical: 8, paddingHorizontal: 2 }}>
-              {t('mobile.feedEmpty')}
+        {/* Quiet recent activity feed — hidden completely when empty */}
+        <If when={digestItems().length > 0}>
+          <View style={{ gap: 10 }}>
+            <Text
+              style={{
+                fontSize: 12.5,
+                fontWeight: 600,
+                color: colors().muted,
+                paddingHorizontal: 2,
+              }}
+            >
+              {t('mobile.recentFeed')}
             </Text>
-          </If>
-          <View>
-            <Each of={digestItems()} key={(d) => d.id}>
-              {(entry) => (
-                <View
-                  style={{
-                    paddingVertical: 10,
-                    paddingHorizontal: 2,
-                    borderTopWidth: 1,
-                    borderColor: colors().line,
-                    gap: 3,
-                  }}
-                >
-                  <View style={{ ...row, gap: 7 }}>
-                    <StatusDot
-                      tone={entry().kind === 'pty' || entry().kind === 'acp' ? 'agent' : 'online'}
-                      size={5}
-                    />
-                    <Text
-                      style={{
-                        flex: 1,
-                        fontSize: 13,
-                        fontWeight: 600,
-                        color: colors().ink,
-                        numberOfLines: 1,
-                      }}
-                    >
-                      {entry().title}
-                    </Text>
-                  </View>
-                  <Text
+            <View
+              style={{
+                borderRadius: 16,
+                borderCurve: 'continuous',
+                backgroundColor: colors().card,
+                borderWidth: 1,
+                borderColor: colors().line,
+                paddingHorizontal: 16,
+              }}
+            >
+              <Each of={digestItems()} key={(d) => d.id}>
+                {(entry, idx) => (
+                  <View
                     style={{
-                      fontSize: 12,
-                      color: colors().muted,
-                      lineHeight: 17,
-                      paddingLeft: 12,
-                      numberOfLines: 2,
+                      paddingVertical: 13,
+                      borderTopWidth: idx() > 0 ? 1 : 0,
+                      borderColor: colors().line,
+                      gap: 4,
                     }}
                   >
-                    {entry().detail}
-                  </Text>
-                </View>
-              )}
-            </Each>
+                    <View style={{ ...row, gap: 8 }}>
+                      <StatusDot
+                        tone={entry().kind === 'pty' || entry().kind === 'acp' ? 'agent' : 'online'}
+                        size={5.5}
+                      />
+                      <Text
+                        style={{
+                          flex: 1,
+                          fontSize: 13.5,
+                          fontWeight: 600,
+                          color: colors().ink,
+                          numberOfLines: 1,
+                        }}
+                      >
+                        {entry().title}
+                      </Text>
+                    </View>
+                    <Text
+                      style={{
+                        fontSize: 12.5,
+                        color: colors().muted,
+                        lineHeight: 18,
+                        paddingLeft: 13.5,
+                        numberOfLines: 2,
+                      }}
+                    >
+                      {entry().detail}
+                    </Text>
+                  </View>
+                )}
+              </Each>
+            </View>
           </View>
-        </View>
+        </If>
       </Scroll>
     </View>
   );

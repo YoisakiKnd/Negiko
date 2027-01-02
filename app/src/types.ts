@@ -41,7 +41,12 @@ export type NodeInfo = {
   recipes: string[];
   allowed_roots: string[];
 };
-export type LocalInfo = { node: NodeInfo; paired_id: string | null; hub_enabled: boolean };
+export type LocalInfo = {
+  node: NodeInfo;
+  paired_id: string | null;
+  paired_origin?: string | null;
+  hub_enabled: boolean;
+};
 
 export type Block =
   | { type: 'thinking' | 'text'; text: string; signature?: string | null }

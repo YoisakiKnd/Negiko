@@ -830,10 +830,42 @@ export class Studio {
         );
         if (rec.turns?.length) pane.hydrateFromRecord(rec);
         added.push(pane);
+        if (mode === 'Cloud' && rec.cwd && !rec.ssh_host_id) {
+          this.pin({ node: rec.node_id, path: rec.cwd });
+        }
       }
       if (added.length) this.panes.update((list) => [...list, ...added]);
     } catch {
       /* Studio transcript backend is optional in older servers or mock fixtures. */
+    }
+  }
+  async syncLocalSessionsToHub() {
+    const pairedId = this.w.info()?.paired_id;
+    if (!this.w.hasLocalHost() || !this.w.account() || !pairedId || !this.online().includes('local')) {
+      return;
+    }
+    try {
+      const r = await this.request('local', { op: 'local.studio_sessions_list' });
+      if (r.op !== 'local.studio_sessions' || !Array.isArray(r.sessions)) return;
+      for (const rec of r.sessions) {
+        if (!rec.id) continue;
+        let full = rec;
+        if (!full.turns?.length && full.kind === 'acp') {
+          try {
+            const detail = await this.request('local', { op: 'local.studio_session_get', id: rec.id });
+            if (detail.op === 'local.studio_session' && detail.session) full = detail.session;
+          } catch {
+            /* Fall back to metadata-only record */
+          }
+        }
+        const mapped: StudioSessionRecord = {
+          ...full,
+          node_id: full.node_id === 'local' ? pairedId : full.node_id,
+        };
+        await this.w.hub.api('studio/sessions', 'POST', mapped).catch(() => {});
+      }
+    } catch {
+      /* Optional in mock fixtures or older nodes */
     }
   }
   async loadTranscript(p: Pane) {
@@ -866,6 +898,14 @@ export class Studio {
     if (p.mode === 'Local') {
       if (!this.online().includes('local')) return;
       void this.request('local', { op: 'local.studio_session_upsert', session }).catch(() => {});
+      const pairedId = this.w.info()?.paired_id;
+      if (this.w.account() && pairedId) {
+        const mapped: StudioSessionRecord = {
+          ...session,
+          node_id: session.node_id === 'local' ? pairedId : session.node_id,
+        };
+        void this.w.hub.api('studio/sessions', 'POST', mapped).catch(() => {});
+      }
     } else if (this.w.account()) {
       void this.w.hub.api('studio/sessions', 'POST', session).catch(() => {});
     }
@@ -884,6 +924,12 @@ export class Studio {
     if (p.mode === 'Local') {
       if (this.online().includes('local'))
         void this.request('local', { op: 'local.studio_session_delete', id: p.id }).catch(() => {});
+      const pairedId = this.w.info()?.paired_id;
+      if (this.w.account() && pairedId) {
+        void this.w.hub
+          .api('studio/sessions/' + encodeURIComponent(p.id), 'DELETE')
+          .catch(() => {});
+      }
     } else if (this.w.account()) {
       void this.w.hub
         .api('studio/sessions/' + encodeURIComponent(p.id), 'DELETE')

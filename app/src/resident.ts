@@ -16,6 +16,7 @@ import {
   type Message,
   type Frame,
   type Mode,
+  type MemoryItem,
   type Permission,
   type AgentEvent,
   type McpToolSpec,
@@ -27,6 +28,12 @@ export type BotSpec = {
   name: string;
   badge: string;
   color: string;
+  avatar_image?: string;
+  avatar_icon?: string;
+  backdrop?: string;
+  tagline?: string;
+  greeting?: string;
+  starters?: string[];
   backend: 'api' | 'acp';
   node_id: string;
   ssh_host_id?: string | null;
@@ -54,6 +61,12 @@ export const newBot = (name: string, node: string): BotSpec => ({
   name,
   badge: '',
   color: '#2563EB',
+  avatar_image: '',
+  avatar_icon: '',
+  backdrop: '',
+  tagline: '',
+  greeting: '',
+  starters: [],
   backend: 'api',
   node_id: node,
   ssh_host_id: null,
@@ -68,7 +81,7 @@ export const newBot = (name: string, node: string): BotSpec => ({
   mcp_tools: false,
   browser_tools: false,
   computer_tools: false,
-  memory_tools: false,
+  memory_tools: true,
   fallback_targets: [],
   effort: '',
   budget: '',
@@ -128,6 +141,8 @@ type Flight = {
   text: string;
   mcpMap: Map<string, { server_id: string; tool_name: string }>;
   rulesPrompt?: string;
+  recalledMemories?: MemoryItem[];
+  memoryUpdated?: boolean;
   streamMode?: Mode;
 };
 type ToolSpecDef = { name: string; description: string; parameters: Record<string, unknown> };
@@ -182,8 +197,233 @@ const message = (role: Message['role'], blocks: Block[]): Message => ({
 const fresh = (model: string): Draft => ({ model, reason: '', text: '', tools: {} });
 const labels = { allow_once: 'Allow once', allow_session: 'Allow for session', deny: 'Deny' };
 
+const SOUL_RULE_FILES = [
+  'SOUL.md',
+  'USER.md',
+  'MEMORY.md',
+  'IDENTITY.md',
+  'AGENTS.md',
+  'CLAUDE.md',
+] as const;
+
+const RECALL_STOPWORDS = new Set([
+  'the', 'and', 'for', 'with', 'that', 'this', 'from', 'have', 'what', 'when',
+  'where', 'how', 'please', 'about', 'help', 'make', 'need', 'want', 'into',
+  '可以', '帮我', '一下', '什么', '怎么', '请问', '这个', '那个', '我们', '我的',
+]);
+
+function extractMemoryQueryTokens(text: string): string[] {
+  const clean = text.trim();
+  if (!clean) return [];
+  const rawTokens: string[] = [];
+  const asciiMatches = clean.match(/[a-zA-Z0-9_-]{3,}/g) ?? [];
+  for (const tok of asciiMatches) {
+    const low = tok.toLowerCase();
+    if (!RECALL_STOPWORDS.has(low)) rawTokens.push(low);
+  }
+  const cjkMatches = clean.match(/[\u4e00-\u9fff]{2,8}/g) ?? [];
+  for (const tok of cjkMatches) {
+    if (!RECALL_STOPWORDS.has(tok)) rawTokens.push(tok);
+  }
+  const unique = [...new Set(rawTokens)];
+  unique.sort((a, b) => b.length - a.length);
+  return unique.slice(0, 3);
+}
+
+function withShortTimeout<T>(promise: Promise<T>, ms = 1200): Promise<T | null> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        resolve(null);
+      }
+    }, ms);
+    promise
+      .then((val) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve(val);
+        }
+      })
+      .catch(() => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve(null);
+        }
+      });
+  });
+}
+
 function sanitizeMcpName(serverId: string, toolName: string) {
   return ('mcp__' + serverId + '__' + toolName).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+}
+
+export function recordBotMessageCount(rec: RecordBot): number {
+  if (rec.topics?.length) {
+    return rec.topics.reduce((sum, tp) => sum + (tp.history?.messages?.length ?? 0), 0);
+  }
+  return rec.history?.messages?.length ?? 0;
+}
+
+function topicsOfRecord(rec: RecordBot): SavedTopic[] {
+  if (rec.topics?.length) return rec.topics;
+  if (rec.history || rec.thread_id) {
+    const id = rec.history?.id || rec.thread_id || 'default';
+    return [
+      {
+        id,
+        title: rec.history?.title || 'Default topic',
+        thread_id: rec.thread_id,
+        history: rec.history,
+        details: rec.details,
+        branches: rec.branches,
+        updated: rec.updated ?? 0,
+      },
+    ];
+  }
+  return [];
+}
+
+function mergeMessageLists(localMsgs: Message[], remoteMsgs: Message[]): {
+  messages: Message[];
+  localChanged: boolean;
+  needsUpload: boolean;
+} {
+  if (!remoteMsgs.length) {
+    return { messages: localMsgs, localChanged: false, needsUpload: localMsgs.length > 0 };
+  }
+  if (!localMsgs.length) {
+    return { messages: remoteMsgs, localChanged: true, needsUpload: false };
+  }
+  const localIds = new Set(localMsgs.map((m) => m.id));
+  const remoteIds = new Set(remoteMsgs.map((m) => m.id));
+  const hasRemoteOnly = remoteMsgs.some((m) => !localIds.has(m.id));
+  const hasLocalOnly = localMsgs.some((m) => !remoteIds.has(m.id));
+  if (!hasRemoteOnly && !hasLocalOnly) {
+    return { messages: localMsgs, localChanged: false, needsUpload: false };
+  }
+  if (!hasLocalOnly) {
+    return { messages: remoteMsgs, localChanged: true, needsUpload: false };
+  }
+  if (!hasRemoteOnly) {
+    return { messages: localMsgs, localChanged: false, needsUpload: true };
+  }
+  // True divergence: union by message.id preserving chronological order.
+  const byId = new Map<string, Message>();
+  for (const m of localMsgs) byId.set(m.id, m);
+  for (const m of remoteMsgs) {
+    if (!byId.has(m.id)) byId.set(m.id, m);
+  }
+  const merged = [...byId.values()].sort(
+    (a, b) => (a.created_at_ms ?? 0) - (b.created_at_ms ?? 0),
+  );
+  return { messages: merged, localChanged: true, needsUpload: true };
+}
+
+/**
+ * Union-merge a local Bot snapshot with a remote Hub Bot snapshot by topic.id and message.id
+ * so concurrent chats on Mac and Web/Mobile never wipe each other's messages or topics.
+ */
+export function mergeBotRecords(
+  localRec: RecordBot,
+  remoteRec: RecordBot,
+): { merged: RecordBot; localChanged: boolean; needsUpload: boolean } {
+  const localUpdated = localRec.updated || 0;
+  const remoteUpdated = remoteRec.updated || 0;
+  const preferRemoteSpec = remoteUpdated > localUpdated;
+
+  const localTopics = topicsOfRecord(localRec);
+  const remoteTopics = topicsOfRecord(remoteRec);
+  const localMap = new Map(localTopics.map((tp) => [tp.id, tp]));
+  const remoteMap = new Map(remoteTopics.map((tp) => [tp.id, tp]));
+
+  let localChanged = preferRemoteSpec;
+  let needsUpload = localUpdated > remoteUpdated;
+
+  const mergedTopics: SavedTopic[] = [];
+  const seenTopicIds = new Set<string>();
+
+  for (const lt of localTopics) {
+    seenTopicIds.add(lt.id);
+    const rt = remoteMap.get(lt.id);
+    if (!rt) {
+      mergedTopics.push(lt);
+      if ((lt.history?.messages?.length ?? 0) > 0 || lt.thread_id) {
+        needsUpload = true;
+      }
+      continue;
+    }
+    const lMsgs = lt.history?.messages ?? [];
+    const rMsgs = rt.history?.messages ?? [];
+    const mm = mergeMessageLists(lMsgs, rMsgs);
+    if (mm.localChanged) localChanged = true;
+    if (mm.needsUpload) needsUpload = true;
+
+    const baseHistory = lt.history ?? rt.history;
+    const mergedHistory: Thread | undefined =
+      baseHistory || mm.messages.length > 0
+        ? {
+            id: baseHistory?.id ?? lt.id,
+            title:
+              (rt.updated ?? 0) > (lt.updated ?? 0)
+                ? rt.title || lt.title || baseHistory?.title || 'New thread'
+                : lt.title || rt.title || baseHistory?.title || 'New thread',
+            messages: mm.messages,
+          }
+        : undefined;
+
+    mergedTopics.push({
+      id: lt.id,
+      title: mergedHistory?.title || lt.title || rt.title || 'New thread',
+      thread_id: lt.thread_id || rt.thread_id,
+      history: mergedHistory,
+      details: { ...(rt.details ?? {}), ...(lt.details ?? {}) },
+      branches: lt.branches ?? rt.branches,
+      updated: Math.max(lt.updated ?? 0, rt.updated ?? 0),
+    });
+  }
+
+  for (const rt of remoteTopics) {
+    if (seenTopicIds.has(rt.id)) continue;
+    seenTopicIds.add(rt.id);
+    mergedTopics.push(rt);
+    if ((rt.history?.messages?.length ?? 0) > 0 || rt.thread_id) {
+      localChanged = true;
+    }
+  }
+
+  mergedTopics.sort((a, b) => (b.updated ?? 0) - (a.updated ?? 0));
+
+  const activeTopicId =
+    (preferRemoteSpec ? remoteRec.active_topic_id : localRec.active_topic_id) ||
+    localRec.active_topic_id ||
+    remoteRec.active_topic_id ||
+    mergedTopics[0]?.id;
+  const activeTopic = mergedTopics.find((tp) => tp.id === activeTopicId) ?? mergedTopics[0];
+  const baseSpecSource = preferRemoteSpec ? remoteRec : localRec;
+  const mergedSnippet =
+    preferRemoteSpec
+      ? remoteRec.snippet || localRec.snippet || ''
+      : localRec.snippet || remoteRec.snippet || '';
+
+  const merged: RecordBot = {
+    ...baseSpecSource,
+    // Keep local node_id unless remote spec intentionally points to a distinct remote node
+    node_id: localRec.node_id === 'local' ? 'local' : baseSpecSource.node_id,
+    snippet: mergedSnippet,
+    updated: Math.max(localUpdated, remoteUpdated),
+    thread_id: activeTopic?.thread_id || localRec.thread_id || remoteRec.thread_id,
+    history: activeTopic?.history,
+    details: activeTopic?.details,
+    branches: activeTopic?.branches,
+    topics: mergedTopics.length > 0 ? mergedTopics : undefined,
+    active_topic_id: activeTopic?.id,
+  };
+
+  return { merged, localChanged, needsUpload };
 }
 
 export class Resident {
@@ -302,6 +542,105 @@ export class Resident {
     };
   }
 
+  /**
+   * Snapshot for Hub cloud sync: always embeds full `history` and `topics` so Web / Mobile
+   * can read local Mac API & ACP conversations that do not exist in the Hub's `threads` table.
+   */
+  recordForHub(pairedNodeId?: string | null): RecordBot {
+    const t = this.active?.previous ?? this.thread();
+    const hasEmbedded = !this.remote && t.messages.length > 0;
+    const topics = this.syncActiveTopic(hasEmbedded || this.w.mode() === 'Local');
+    this.topics.set(topics);
+    const base = this.spec();
+    const mappedNodeId =
+      base.node_id === 'local' && pairedNodeId ? pairedNodeId : base.node_id;
+    const includeTopics =
+      topics.length > 1 || topics.some((tp) => (tp.history?.messages?.length ?? 0) > 0);
+    return {
+      ...base,
+      node_id: mappedNodeId,
+      workspace_dir: base.workspace_dir?.trim() || '/',
+      snippet: this.snippet(),
+      updated: this.updated() || Date.now(),
+      thread_id: this.remote || (t.messages.length ? t.id : undefined),
+      history: hasEmbedded ? t : undefined,
+      details: this.historyDetails(t),
+      branches: Object.keys(this.branches()).length ? this.branches() : undefined,
+      topics: includeTopics ? topics : undefined,
+      active_topic_id: includeTopics ? this.activeTopicId() || topics[0]?.id : undefined,
+    };
+  }
+
+  totalMessageCount(): number {
+    const curId = this.activeTopicId();
+    const curCount = this.thread().messages.length;
+    const topics = this.topics();
+    if (!topics.length) return curCount;
+    let sum = 0;
+    let sawCurrent = false;
+    for (const tp of topics) {
+      if (tp.id === curId) {
+        sum += curCount;
+        sawCurrent = true;
+      } else {
+        sum += tp.history?.messages?.length ?? 0;
+      }
+    }
+    return sawCurrent ? sum : sum + curCount;
+  }
+
+  applySyncedRecord(rec: RecordBot) {
+    if (this.running()) return;
+    const {
+      thread_id,
+      snippet,
+      updated,
+      history,
+      details,
+      branches,
+      topics,
+      active_topic_id,
+      ...spec
+    } = rec;
+    this.spec.set({ ...newBot(spec.name, spec.node_id), ...spec });
+    this.snippet.set(snippet ?? '');
+    this.updated.set(updated ?? Date.now());
+    if (topics?.length) {
+      this.topics.set(topics);
+      const current = topics.find((tp) => tp.id === active_topic_id) ?? topics[0];
+      this.activeTopicId.set(current.id);
+      this.thread.set(current.history ?? blank());
+      this.details.set(current.details ?? {});
+      this.branches.set(current.branches ?? {});
+      this.remote = current.history?.messages?.length ? '' : (current.thread_id ?? '');
+      this.branch = !!current.history && !current.thread_id;
+      if (this.remote) void this.restore();
+    } else if (history) {
+      this.thread.set(history);
+      this.details.set(details ?? {});
+      this.branches.set(branches ?? {});
+      this.remote = history.messages.length ? '' : (thread_id ?? '');
+      this.branch = !thread_id;
+      this.activeTopicId.set(history.id);
+      this.topics.set([
+        {
+          id: history.id,
+          title: history.title || 'Default topic',
+          thread_id: thread_id || undefined,
+          history,
+          details,
+          branches,
+          updated: updated ?? Date.now(),
+        },
+      ]);
+      if (this.remote) void this.restore();
+    } else if (thread_id) {
+      this.remote = thread_id;
+      this.branch = false;
+      void this.restore();
+    }
+  }
+
   private historyDetails(t: Thread) {
     const details = this.details();
     return Object.fromEntries(t.messages.filter((m) => details[m.id]).map((m) => [m.id, details[m.id]]));
@@ -383,7 +722,12 @@ export class Resident {
     this.loading.set(true);
     try {
       const t = await this.w.hub.api<Thread>('threads/' + encodeURIComponent(this.remote));
-      this.thread.set(t);
+      if (t.messages.length >= this.thread().messages.length) {
+        this.thread.set(t);
+      }
+      this.remote = '';
+    } catch {
+      // Keep locally embedded / synced history if the Hub threads table does not hold this ID.
       this.remote = '';
     } finally {
       this.loading.set(false);
@@ -697,9 +1041,11 @@ export class Resident {
 
   node() {
     const id = this.spec().node_id;
+    const effectiveId =
+      this.w.host && this.w.info()?.paired_id && id === this.w.info()!.paired_id ? 'local' : id;
     return (this.w.mode() === 'Local' ? this.w.local : this.w.cloud)
       .nodes()
-      .find((n) => n.online && n.node_id === id);
+      .find((n) => n.online && n.node_id === effectiveId);
   }
 
   request(payload: object, id?: string) {
@@ -707,10 +1053,58 @@ export class Resident {
     return this.w.studio.request(this.spec().node_id, payload, id);
   }
 
+  private isLocalEffectiveNode(): boolean {
+    const id = this.spec().node_id;
+    if (id === 'cloud-server') return false;
+    const targetNode = this.node();
+    if (targetNode?.is_cloud_workspace) return false;
+    return (
+      id === 'local' ||
+      Boolean(this.w.host && this.w.info()?.paired_id && id === this.w.info()!.paired_id)
+    );
+  }
+
+  private async recallMemoriesForPrompt(promptText: string, workspaceDir: string): Promise<MemoryItem[]> {
+    const tokens = extractMemoryQueryTokens(promptText);
+    const seen = new Map<string, MemoryItem>();
+    const addItems = (items: MemoryItem[]) => {
+      for (const item of items) {
+        if (!item?.id || !item.content?.trim()) continue;
+        if (!seen.has(item.id)) seen.set(item.id, item);
+      }
+    };
+    const queries = tokens.length ? [...tokens.slice(0, 2), ''] : [''];
+    for (const q of queries) {
+      const r = await withShortTimeout(
+        this.w.requestLocal({ op: 'memory.list', query: q || undefined }),
+        1200,
+      );
+      if (r && r.op === 'memory.entries' && Array.isArray(r.items)) {
+        addItems(r.items);
+      }
+    }
+    const list = [...seen.values()];
+    if (!list.length) return [];
+    const normWs = workspaceDir.replace(/[\\/]+$/, '').toLowerCase();
+    const score = (m: MemoryItem) => {
+      let s = 0;
+      const body = m.content.toLowerCase();
+      for (const tok of tokens) {
+        if (body.includes(tok.toLowerCase())) s += 10;
+      }
+      const mws = (m.workspace ?? '').replace(/[\\/]+$/, '').toLowerCase();
+      if (normWs && mws && (mws === normWs || normWs.startsWith(mws + '/'))) s += 6;
+      else if (!mws) s += 2;
+      return s;
+    };
+    list.sort((a, b) => score(b) - score(a) || (b.updated_at_ms ?? 0) - (a.updated_at_ms ?? 0));
+    return list.slice(0, 8);
+  }
+
   private async assembleToolsAndPrompt(a: Flight): Promise<{ activeTools: ToolSpecDef[]; systemPrompt?: string }> {
     const b = this.spec();
     const activeTools: ToolSpecDef[] = [];
-    const memory = b.memory_tools && b.node_id === 'local' && this.w.mode() === 'Local';
+    const memory = !!b.memory_tools && this.isLocalEffectiveNode() && this.w.mode() === 'Local';
     if (a.round < 8) {
       if (b.tools) {
         activeTools.push(...workspaceTools);
@@ -756,24 +1150,24 @@ export class Resident {
       }
     }
 
-    if (a.rulesPrompt === undefined && b.tools && b.project_rules !== false && b.workspace_dir && this.node()) {
+    if (a.rulesPrompt === undefined && b.project_rules !== false && b.workspace_dir && this.node()) {
       a.rulesPrompt = '';
       try {
         if (b.ssh_host_id) {
           const chunks: string[] = [];
-          for (const fname of ['AGENTS.md', 'CLAUDE.md']) {
+          for (const fname of SOUL_RULE_FILES) {
             try {
               const r = await this.request({
                 op: 'sftp.read_file',
                 ssh_host_id: b.ssh_host_id,
                 path: b.workspace_dir.replace(/\/+$/, '') + '/' + fname,
-                max_bytes: 32768,
+                max_bytes: 65536,
               });
               if (r.op === 'local.fs_content' && r.content.trim()) {
                 chunks.push(`# ${fname}\n\n${r.content.trim()}`);
               }
             } catch {
-              /* Optional remote rule file */
+              /* Optional remote soul/rule file */
             }
           }
           a.rulesPrompt = chunks.join('\n\n');
@@ -788,7 +1182,40 @@ export class Resident {
       }
     }
 
-    const parts = [b.system_prompt.trim(), a.rulesPrompt || ''].filter(Boolean);
+    if (a.recalledMemories === undefined) {
+      a.recalledMemories = [];
+      const memCfg = this.w.v7Settings().memory;
+      if (memory && memCfg.enabled && memCfg.auto_inject) {
+        const recalled = await this.recallMemoriesForPrompt(a.text, b.workspace_dir);
+        if (this.active === a) {
+          a.recalledMemories = recalled;
+          if (recalled.length > 0) {
+            this.draft.update((d) => (d ? { ...d, recalledMemories: recalled } : null));
+          }
+        }
+      }
+    }
+
+    const recalledSection =
+      a.recalledMemories && a.recalledMemories.length > 0
+        ? [
+            '# Recalled Long-Term Memories',
+            ...a.recalledMemories.map(
+              (m) => `- ${m.workspace ? `[${m.workspace}] ` : ''}${m.content.trim()}`,
+            ),
+          ].join('\n')
+        : '';
+
+    const memoryProtocol = memory
+      ? '# Memory Protocol\nWhen the user shares their preferred name, personal habits, technical preferences, long-term goals, or important decisions, proactively call memory_save to preserve high-signal facts. Avoid saving transient chit-chat.'
+      : '';
+
+    const parts = [
+      b.system_prompt.trim(),
+      a.rulesPrompt || '',
+      recalledSection,
+      memoryProtocol,
+    ].filter(Boolean);
     return {
       activeTools,
       systemPrompt: parts.length ? parts.join('\n\n') : undefined,
@@ -993,16 +1420,22 @@ export class Resident {
             tokensPerSec,
             savedTokens,
             usage: e.usage,
+            ...(a.recalledMemories?.length ? { recalledMemories: a.recalledMemories } : {}),
+            ...(a.memoryUpdated ? { memoryUpdated: true } : {}),
           },
         }));
         const calls = reply.blocks.filter((b): b is Call => b.type === 'tool_use');
+        const hasMemoryTools =
+          !!this.spec().memory_tools &&
+          this.isLocalEffectiveNode() &&
+          this.w.mode() === 'Local';
         const hasTools =
           this.spec().tools ||
           this.spec().web_tools ||
           this.spec().mcp_tools ||
           this.spec().browser_tools ||
           this.spec().computer_tools ||
-          this.spec().memory_tools;
+          hasMemoryTools;
         if (calls.length && hasTools && this.spec().backend === 'api') {
           void this.continue(a, reply.id, calls).catch((err) => this.failed(a, err));
           return;
@@ -1299,7 +1732,7 @@ export class Resident {
   }
 
   private requireMemoryAccess() {
-    if (!this.spec().memory_tools || this.spec().node_id !== 'local' || this.w.mode() !== 'Local')
+    if (!this.spec().memory_tools || !this.isLocalEffectiveNode() || this.w.mode() !== 'Local')
       throw Error('Memory requires an enabled local Bot');
   }
 
@@ -1348,6 +1781,9 @@ export class Resident {
       });
       if (r.op === 'memory.tool_output') {
         if (r.is_error) throw Error(r.content);
+        if (c.name === 'memory_save' || c.name === 'memory_delete') {
+          a.memoryUpdated = true;
+        }
         return r.content;
       }
       throw Error('Unexpected memory tool response');

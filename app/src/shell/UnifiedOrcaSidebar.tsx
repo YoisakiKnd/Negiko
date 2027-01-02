@@ -9,6 +9,7 @@ import type { Workspace } from '../workspace';
 import { compactAge } from '../sessions';
 import { Action, card, row } from '../components/kit';
 import { Icon } from '../components/icons';
+import { BotAvatar } from '../components/BotAvatar';
 import { SidebarFooter, useTitleBar } from '../components/Chrome';
 import { SessionSidebar, SshHostsPanel } from '../components/SessionSidebar';
 import { SidebarIconBtn } from './SidebarChromeHeader';
@@ -530,13 +531,14 @@ export function UnifiedOrcaSidebar(props: {
               const selected = () => botZoneActive() && !w.activeRoom() && w.selected() === b();
               const pinned = () => w.pinnedBotIds().includes(botId());
               const isExpanded = () => expandedBots().has(botId());
-              const rawColor = () => b().spec().color?.trim() || '';
-              const avatarBg = () =>
-                /^#[0-9a-fA-F]{6}$/.test(rawColor()) ? rawColor() + '24' : colors().subtle;
               const dotTone = (): 'pending' | 'online' | null =>
                 b().approval() ? 'pending' : b().running() ? 'online' : null;
               const subtitle = () =>
-                b().snippet()?.trim() || b().spec().model || b().spec().agent || t('bot.newThread');
+                b().snippet()?.trim() ||
+                b().spec().tagline?.trim() ||
+                b().spec().model ||
+                b().spec().agent ||
+                t('bot.newThread');
               const ageText = () =>
                 b().updated() ? compactAge(b().updated(), now(), b().running(), appLocale()) : '';
               const ctxOpen = signal(false);
@@ -586,47 +588,14 @@ export function UnifiedOrcaSidebar(props: {
                         cursor: 'pointer',
                       }}
                     >
-                      {/* 32x32 Rounded Avatar Tile */}
-                      <View
-                        style={{
-                          position: 'relative',
-                          width: 32,
-                          height: 32,
-                          borderRadius: 9,
-                          borderCurve: 'continuous',
-                          backgroundColor: avatarBg(),
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          flexShrink: 0,
-                        }}
-                      >
-                        <Text
-                          style={{
-                            fontSize: 12.5,
-                            fontWeight: 600,
-                            color: colors().ink,
-                            fontSmoothing: 'antialiased',
-                          }}
-                        >
-                          {b().spec().badge || b().spec().name.slice(0, 1).toUpperCase()}
-                        </Text>
-                        <If when={dotTone()}>
-                          {(tone) => (
-                            <View
-                              style={{
-                                position: 'absolute',
-                                right: -1.5,
-                                bottom: -1.5,
-                                padding: 1.5,
-                                borderRadius: 6,
-                                backgroundColor: colors().sidebar,
-                              }}
-                            >
-                              <StatusDot tone={tone()} size={5.5} />
-                            </View>
-                          )}
-                        </If>
-                      </View>
+                      {/* 32x32 Unified BotAvatar */}
+                      <BotAvatar
+                        spec={b().spec()}
+                        size={32}
+                        radius={9}
+                        dotTone={dotTone()}
+                        dotRingColor={colors().sidebar}
+                      />
 
                       {/* 2-line info: Name + Age, Snippet */}
                       <View style={{ flex: 1, minWidth: 0, gap: 2 }}>

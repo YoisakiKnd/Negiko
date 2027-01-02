@@ -194,3 +194,68 @@ async fn sibling_workspace_is_not_a_capability() {
         );
     }
 }
+
+#[tokio::test]
+async fn workspace_rules_loads_soul_user_memory_identity_agents_claude_in_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let ws = root.join("muse_bot");
+    fs::create_dir(&ws).unwrap();
+    let expected = [
+        ("SOUL.md", "Warm companion soul"),
+        ("USER.md", "Owner prefers Rust"),
+        ("MEMORY.md", "Remember dark titanium theme"),
+        ("IDENTITY.md", "Identity block"),
+        ("AGENTS.md", "Agent rules block"),
+        ("CLAUDE.md", "Claude notes block"),
+    ];
+    for (name, body) in expected {
+        fs::write(ws.join(name), body).unwrap();
+    }
+    let mut cfg = NodeConfig::default();
+    cfg.allowed_roots = vec![root];
+    let node = NodeHandle::new(cfg).unwrap();
+    let reply = node
+        .request(
+            Origin::Local,
+            ControlFrame {
+                id: "rules".into(),
+                target_node_id: None,
+                payload: Op::LocalWorkspaceRules {
+                    workspace: ws.to_string_lossy().into_owned(),
+                },
+            },
+        )
+        .await;
+    let Packet::Control(frame) = reply else {
+        panic!("expected control frame");
+    };
+    let Op::LocalWorkspaceRulesLoaded {
+        files,
+        combined_prompt,
+    } = frame.payload
+    else {
+        panic!("expected LocalWorkspaceRulesLoaded, got {:?}", frame.payload);
+    };
+    assert_eq!(
+        files,
+        vec![
+            "SOUL.md",
+            "USER.md",
+            "MEMORY.md",
+            "IDENTITY.md",
+            "AGENTS.md",
+            "CLAUDE.md",
+        ]
+    );
+    let mut last_idx = 0usize;
+    for (name, body) in expected {
+        let header = format!("# {name}");
+        let pos = combined_prompt
+            .find(&header)
+            .unwrap_or_else(|| panic!("missing {header}"));
+        assert!(pos >= last_idx, "{header} appeared out of order");
+        assert!(combined_prompt.contains(body), "missing body for {name}");
+        last_idx = pos;
+    }
+}

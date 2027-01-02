@@ -66,12 +66,70 @@ pub struct NodeConfig {
     #[serde(skip)]
     pub paths: Option<ConfigPaths>,
 }
+fn clean_machine_name(raw: &str) -> Option<String> {
+    let mut s = raw.trim().to_owned();
+    for suffix in [".local", ".LOCAL", ".lan", ".LAN"] {
+        if let Some(stripped) = s.strip_suffix(suffix) {
+            s = stripped.trim().to_owned();
+        }
+    }
+    if s.is_empty() { None } else { Some(s) }
+}
+
+/// Detect a human-friendly local computer name (works even for macOS GUI `.app` launches
+/// where `HOSTNAME` is absent from the environment).
+pub fn detect_machine_name() -> String {
+    #[cfg(target_os = "macos")]
+    {
+        for (cmd, args) in [
+            ("/usr/sbin/scutil", &["--get", "ComputerName"][..]),
+            ("/usr/sbin/scutil", &["--get", "LocalHostName"][..]),
+            ("/bin/hostname", &["-s"][..]),
+        ] {
+            if let Ok(out) = std::process::Command::new(cmd).args(args).output()
+                && out.status.success()
+                && let Ok(text) = String::from_utf8(out.stdout)
+                && let Some(name) = clean_machine_name(&text)
+            {
+                return name;
+            }
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Ok(text) = fs::read_to_string("/etc/hostname")
+            && let Some(name) = clean_machine_name(&text)
+        {
+            return name;
+        }
+        if let Ok(out) = std::process::Command::new("/bin/hostname").output()
+            && out.status.success()
+            && let Ok(text) = String::from_utf8(out.stdout)
+            && let Some(name) = clean_machine_name(&text)
+        {
+            return name;
+        }
+    }
+    #[cfg(windows)]
+    {
+        if let Ok(val) = std::env::var("COMPUTERNAME")
+            && let Some(name) = clean_machine_name(&val)
+        {
+            return name;
+        }
+    }
+    if let Ok(val) = std::env::var("HOSTNAME").or_else(|_| std::env::var("COMPUTERNAME"))
+        && let Some(name) = clean_machine_name(&val)
+    {
+        return name;
+    }
+    "Negiko".into()
+}
+
 impl Default for NodeConfig {
     fn default() -> Self {
         Self {
-            node_name: std::env::var("HOSTNAME")
-                .or_else(|_| std::env::var("COMPUTERNAME"))
-                .unwrap_or_else(|_| "Negiko".into()),
+            node_name: detect_machine_name(),
             security_mode: SecurityMode::default(),
             allowed_roots: vec![],
             hub: HubConfig::default(),
@@ -180,6 +238,9 @@ pub(crate) fn presets() -> BTreeMap<String, AgentConfig> {
 impl NodeConfig {
     pub fn parse(text: &str) -> Result<Self> {
         let mut cfg: Self = toml::from_str(text).context("invalid node.toml")?;
+        if cfg.node_name.trim().is_empty() || cfg.node_name.trim() == "Negiko" {
+            cfg.node_name = detect_machine_name();
+        }
         // Legacy files override a subset of presets. After the first live edit the
         // saved map is authoritative, including removal of built-in agents.
         #[derive(Deserialize)]

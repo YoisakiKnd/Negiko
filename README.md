@@ -2,7 +2,7 @@
 
 **把同一个项目带到电脑、手机和自托管服务器上。** 在 Bot 里交代任务，在 Studio 里看终端、改代码、审 Diff。电脑关机后，也可以登录自己的 Hub，直接使用服务器上的云端工作区。
 
-当前测试版：**v0.1.0-alpha.3**（build 3） · [下载预发布包](https://github.com/YoisakiKnd/Negiko/releases) · [架构与协议](ARCHITECTURE.md) · [客户端手册](app/README.md)
+当前测试版：**v0.1.0-alpha.4**（build 4） · [下载预发布包](https://github.com/YoisakiKnd/Negiko/releases) · [架构与协议](ARCHITECTURE.md) · [客户端手册](app/README.md)
 
 ## 双模式，共用一个终端
 
@@ -45,7 +45,7 @@ tar -xzf ../negiko-server-linux-x86_64.tar.gz
 ./negiko-hub --bind 0.0.0.0:8787
 ```
 
-在另一终端执行 `curl -fsS http://127.0.0.1:8787/api/v1/health`，应看到 `ok: true`、`version: "0.1.0-alpha.3"` 和 `cloud_workspace: true`。仅在服务器本机或通过同机反代使用时，省略 `--bind` 即可只监听 `127.0.0.1:8787`。请保持进程运行，常驻部署用服务管理器固定工作目录和数据目录。
+在另一终端执行 `curl -fsS http://127.0.0.1:8787/api/v1/health`，应看到 `ok: true`、`version: "0.1.0-alpha.4"` 和 `cloud_workspace: true`。仅在服务器本机或通过同机反代使用时，省略 `--bind` 即可只监听 `127.0.0.1:8787`。请保持进程运行，常驻部署用服务管理器固定工作目录和数据目录。
 
 ### 方案 B：Docker Compose
 
@@ -197,6 +197,6 @@ rustup target add armv7-linux-androideabi
 ANDROID_ABI=arm64-v8a,armeabi-v7a ./scripts/package-mobile.sh android
 ```
 
-Rust 回归检查：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`。发布标签与 About 使用 `v0.1.0-alpha.3`；iOS 的短版本为纯数字 `0.1.0`、构建号 `3`。
+Rust 回归检查：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`。发布标签与 About 使用 `v0.1.0-alpha.4`；iOS 的短版本为纯数字 `0.1.0`、构建号 `4`。
 
 许可证：[GPL-3.0-only](LICENSE) · [第三方声明](NOTICE)

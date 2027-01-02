@@ -1,17 +1,51 @@
 use crate::{App, auth::Session, db::now, error::*};
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{DefaultBodyLimit, Path, State},
     http::StatusCode,
     routing::{delete, get},
 };
 use serde_json::Value;
 use sqlx::types::Json as DbJson;
 
+const MAX_BOT_BODY_BYTES: usize = 10 * 1024 * 1024;
+const MAX_AVATAR_DATA_URL_BYTES: usize = 512 * 1024;
+const ALLOWED_AVATAR_PREFIXES: [&str; 5] = [
+    "data:image/png;base64,",
+    "data:image/jpeg;base64,",
+    "data:image/jpg;base64,",
+    "data:image/webp;base64,",
+    "data:image/gif;base64,",
+];
+
+fn validate_avatar_image(raw: &Value) -> bool {
+    if raw.is_null() {
+        return true;
+    }
+    let Some(s) = raw.as_str() else {
+        return false;
+    };
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if trimmed.len() > MAX_AVATAR_DATA_URL_BYTES {
+        return false;
+    }
+    let lower_prefix = trimmed
+        .get(..32)
+        .unwrap_or(trimmed)
+        .to_ascii_lowercase();
+    ALLOWED_AVATAR_PREFIXES
+        .iter()
+        .any(|prefix| lower_prefix.starts_with(prefix))
+}
+
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/bots", get(list).post(upsert))
         .route("/bots/{id}", delete(remove))
+        .layer(DefaultBodyLimit::max(MAX_BOT_BODY_BYTES))
 }
 
 async fn list(s: Session, State(app): State<App>) -> Result<Json<Vec<Value>>> {
@@ -44,6 +78,11 @@ async fn upsert(
         obj.get("backend").and_then(Value::as_str),
         Some("api" | "acp")
     ) {
+        return Err(INVALID);
+    }
+    if let Some(avatar) = obj.get("avatar_image")
+        && !validate_avatar_image(avatar)
+    {
         return Err(INVALID);
     }
     let id = obj

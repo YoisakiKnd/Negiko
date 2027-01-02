@@ -145,7 +145,7 @@ function WebHubWelcome(props: { w: Workspace }) {
                     color: colors().muted,
                   }}
                 >
-                  v0.1.0-alpha.3
+                  v0.1.0-alpha.4
                 </Text>
               </View>
               <Text style={{ fontSize: typeScale.sm, color: colors().muted, numberOfLines: 1 }}>

@@ -622,6 +622,8 @@ export function StreamMessage(p: {
   regenerate?: () => void;
   onQuote?: (text: string) => void;
   onPreviewArtifact?: (artifactId: string) => void;
+  onOpenSoulMemory?: () => void;
+  backdropColor?: string;
 }) {
   const user = () => p.message?.role === 'user';
   const blocks = () => p.message?.blocks ?? [];
@@ -726,6 +728,26 @@ export function StreamMessage(p: {
   const open = () => expanded() ?? thinking();
 
   const toolDisplayItems = () => groupToolTraces(tools());
+  const recalledCount = () => detail()?.recalledMemories?.length ?? 0;
+  const didUpdateMemory = () =>
+    Boolean(detail()?.memoryUpdated) ||
+    tools().some(
+      (item) =>
+        item.kind === 'memory_save' ||
+        item.kind === 'memory_delete' ||
+        item.name === 'memory_save' ||
+        item.name === 'memory_delete',
+    );
+  const memoryPillText = () => {
+    const parts: string[] = [];
+    if (recalledCount() > 0) parts.push(t('soul.recalledPill', { count: recalledCount() }));
+    if (didUpdateMemory()) parts.push(t('soul.updatedPill'));
+    return parts.join(' · ');
+  };
+  const userBubbleBorder = () =>
+    user() && p.backdropColor && /^#[0-9a-fA-F]{6}$/.test(p.backdropColor)
+      ? p.backdropColor + '33'
+      : 'transparent';
 
   return (
     <View
@@ -737,7 +759,8 @@ export function StreamMessage(p: {
         alignSelf: user() ? 'flex-end' : 'stretch',
         maxWidth: user() ? '78%' : '100%',
         backgroundColor: user() ? colors().userBubble : 'transparent',
-        borderWidth: 0,
+        borderWidth: user() && userBubbleBorder() !== 'transparent' ? 1 : 0,
+        borderColor: userBubbleBorder(),
         paddingHorizontal: user() ? 13 : 0,
         paddingVertical: user() ? 8 : 2,
         borderRadius: 12,
@@ -748,6 +771,36 @@ export function StreamMessage(p: {
         when={user()}
         else={
           <View style={{ gap: 8, minWidth: 0 }}>
+            <If when={memoryPillText()}>
+              <View
+                role="button"
+                testID="msg-memory-pill"
+                onPress={() => p.onOpenSoulMemory?.()}
+                hoverStyle={{ opacity: 0.9, backgroundColor: colors().hover }}
+                style={{
+                  ...row,
+                  alignSelf: 'flex-start',
+                  gap: 5,
+                  paddingHorizontal: 7,
+                  paddingVertical: 2.5,
+                  borderRadius: 6,
+                  backgroundColor: colors().subtle,
+                  cursor: p.onOpenSoulMemory ? 'pointer' : 'default',
+                }}
+              >
+                <Icon name="database" size={11} color={colors().muted} />
+                <Text
+                  style={{
+                    fontSize: 11,
+                    fontWeight: 500,
+                    color: colors().muted,
+                    fontSmoothing: 'antialiased',
+                  }}
+                >
+                  {memoryPillText()}
+                </Text>
+              </View>
+            </If>
             <If when={reason()}>
               <View style={{ gap: 5, minWidth: 0 }}>
                 <View

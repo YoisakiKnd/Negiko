@@ -997,3 +997,66 @@ async fn hub_enroll_is_idempotent_grants_high_risk_and_blocks_non_hub_or_lan() -
     assert!(!devices[0].can_approve_high_risk);
     Ok(())
 }
+
+#[tokio::test]
+async fn hub_enroll_dedups_same_platform_and_name_for_web() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let node = NodeHandle::new(NodeConfig {
+        paths: Some(ConfigPaths::resolve(Some(dir.path().into()))?),
+        ..Default::default()
+    })?;
+    let key1 = SigningKey::from_bytes(&[11u8; 32]);
+    let key2 = SigningKey::from_bytes(&[22u8; 32]);
+    let x1 = StaticSecret::from([33u8; 32]);
+    let x2 = StaticSecret::from([44u8; 32]);
+
+    let Op::MobilePairClaimed {
+        device_id: first_web_id,
+        ..
+    } = call(
+        &node,
+        Hub,
+        Op::MobileHubEnroll {
+            device_name: "Negiko Web".into(),
+            platform: "web".into(),
+            ed25519_pubkey_b64: STANDARD.encode(key1.verifying_key().to_bytes()),
+            x25519_pubkey_b64: STANDARD.encode(PublicKey::from(&x1).as_bytes()),
+        },
+    )
+    .await
+    else {
+        panic!("expected MobilePairClaimed for first browser")
+    };
+
+    // Second browser / domain generates brand-new keypair with same ("web", "Negiko Web")
+    let Op::MobilePairClaimed {
+        device_id: second_web_id,
+        ..
+    } = call(
+        &node,
+        Hub,
+        Op::MobileHubEnroll {
+            device_name: "Negiko Web".into(),
+            platform: "web".into(),
+            ed25519_pubkey_b64: STANDARD.encode(key2.verifying_key().to_bytes()),
+            x25519_pubkey_b64: STANDARD.encode(PublicKey::from(&x2).as_bytes()),
+        },
+    )
+    .await
+    else {
+        panic!("expected MobilePairClaimed for second browser")
+    };
+
+    assert_eq!(second_web_id, first_web_id);
+    let Op::MobileState { devices, .. } = call(&node, Local, Op::MobileStatus).await else {
+        panic!()
+    };
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].platform, "web");
+    assert_eq!(devices[0].device_name, "Negiko Web");
+    assert_eq!(
+        devices[0].ed25519_pubkey_b64,
+        STANDARD.encode(key2.verifying_key().to_bytes())
+    );
+    Ok(())
+}

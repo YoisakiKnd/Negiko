@@ -1,11 +1,14 @@
 import { cleanup, Clipboard, effect, keymap, signal, Scroll, Text, View } from 'nsh';
 import { Input, Popover, ResizablePanel, ResizablePanelGroup } from 'nsh/base';
 import type { Workspace } from '../workspace';
-import { chatMaxWidth, colors } from '../theme';
+import { chatMaxWidth, colors, isLightMode } from '../theme';
 import { t, tDecisionLabel } from '../i18n';
 import { textOf, type Resident } from '../resident';
+import { isValidHexColor } from '../botTemplates';
 import { Action, Field, Sheet, card, label, row, wrap } from '../components/kit';
 import { Icon } from '../components/icons';
+import { BotAvatar } from '../components/BotAvatar';
+import { BotSoulMemoryDrawer } from '../components/BotSoulMemoryDrawer';
 import { SidebarFooter } from '../components/Chrome';
 import { SidebarChromeHeader, SidebarIconBtn } from '../shell/SidebarChromeHeader';
 import { StageHeaderBar } from '../shell/TopChromeBar';
@@ -56,19 +59,12 @@ function DispatchSheet(props: { w: Workspace; through: number; close: () => void
           )}
         </Each>
       </View>
-      <If
-        when={!sshHostId()}
-        else={
-          <View style={{ gap: 6 }}>
-            <Text style={{ fontSize: 12, fontWeight: 600, color: colors().jade }}>
-              {'SSH · ' + w.studio.sshHostLabel(id(), sshHostId())}
-            </Text>
-            <Field id="dispatch-remote-cwd" title={t('ssh.remotePath')} value={cwd} />
-          </View>
-        }
-      >
-        <WorkspacePicker s={w.studio} node={id} cwd={cwd} />
+      <If when={sshHostId()}>
+        <Text style={{ fontSize: 12, fontWeight: 600, color: colors().secondary }}>
+          {'SSH · ' + w.studio.sshHostLabel(id(), sshHostId())}
+        </Text>
       </If>
+      <WorkspacePicker s={w.studio} node={id} cwd={cwd} sshHostId={sshHostId} />
       <Text style={label}>{t('bot.cliAgent')}</Text>
       <View style={wrap}>
         <Each of={node()?.agents}>
@@ -438,8 +434,51 @@ function Stage(props: {
     scrollCtrl.onStreamProgress(streaming, progress);
   });
 
+  const backdrop = () => {
+    const raw = bot.spec().backdrop?.trim() || '';
+    return isValidHexColor(raw) ? raw : '';
+  };
+  const starters = () => (bot.spec().starters ?? []).filter((s) => s.trim().length > 0).slice(0, 4);
+
   return (
-    <View style={{ flex: 1, minHeight: 0, minWidth: 0, backgroundColor: colors().canvas }}>
+    <View style={{ flex: 1, minHeight: 0, minWidth: 0, backgroundColor: colors().canvas, position: 'relative' }}>
+      {/* Subtle atmospheric backdrop wash tailored to this Bot */}
+      <If when={backdrop()}>
+        {(hex) => (
+          <View
+            testID="bot-backdrop-glow"
+            style={{
+              position: 'absolute',
+              top: 0,
+              left: 0,
+              right: 0,
+              height: 220,
+              overflow: 'hidden',
+              pointerEvents: 'none',
+            }}
+          >
+            <View
+              style={{
+                height: 76,
+                backgroundColor: hex() + (isLightMode() ? '13' : '1B'),
+              }}
+            />
+            <View
+              style={{
+                height: 72,
+                backgroundColor: hex() + (isLightMode() ? '0B' : '10'),
+              }}
+            />
+            <View
+              style={{
+                height: 72,
+                backgroundColor: hex() + (isLightMode() ? '05' : '06'),
+              }}
+            />
+          </View>
+        )}
+      </If>
+
       <View style={{ flex: 1, minHeight: 0, flexDirection: 'row' }}>
       <View style={{ flex: 1, minWidth: 0, minHeight: 0, position: 'relative' }}>
       <Scroll
@@ -456,34 +495,203 @@ function Stage(props: {
           onLayout={(e) => scrollCtrl.onContentLayout(e.bounds.size.height)}
           style={{ gap: 16, width: '100%', maxWidth: chatMaxWidth() ?? 780, minWidth: 0, alignSelf: 'center' }}
         >
-          <If when={!bot.thread().messages.length}>
-            <View style={{ alignItems: 'center', gap: 10, paddingTop: 96 }}>
+          <If when={!bot.thread().messages.length && !bot.draft()}>
+            <View
+              testID="bot-zero-hero"
+              style={{
+                alignItems: 'center',
+                gap: 12,
+                paddingTop: 52,
+                paddingBottom: 16,
+                width: '100%',
+                maxWidth: 620,
+                alignSelf: 'center',
+              }}
+            >
+              {/* 64x64 Avatar with ambient backdrop halo */}
               <View
                 style={{
-                  width: 36,
-                  height: 36,
-                  borderRadius: 10,
+                  padding: 6,
+                  borderRadius: 22,
                   borderCurve: 'continuous',
-                  backgroundColor: colors().subtle,
-                  alignItems: 'center',
-                  justifyContent: 'center',
+                  backgroundColor: backdrop()
+                    ? backdrop() + (isLightMode() ? '1A' : '24')
+                    : colors().subtle,
+                  borderWidth: 1,
+                  borderColor: backdrop() ? backdrop() + '38' : colors().line,
                 }}
               >
-                <Icon name="sparkles" size={18} color={colors().secondary} />
+                <BotAvatar spec={bot.spec()} size={64} radius={17} />
               </View>
-              <Text
+
+              <View style={{ alignItems: 'center', gap: 5, maxWidth: 500 }}>
+                <Text
+                  style={{
+                    fontWeight: 700,
+                    color: colors().ink,
+                    fontSize: 20,
+                    textAlign: 'center',
+                    fontSmoothing: 'antialiased',
+                  }}
+                >
+                  {bot.spec().name}
+                </Text>
+                <If when={bot.spec().tagline?.trim()}>
+                  {(tag) => (
+                    <Text
+                      testID="bot-hero-tagline"
+                      style={{
+                        fontSize: 13,
+                        color: colors().secondary,
+                        textAlign: 'center',
+                        lineHeight: 19,
+                      }}
+                    >
+                      {tag()}
+                    </Text>
+                  )}
+                </If>
+              </View>
+
+              {/* Clickable Soul & Memory status pill */}
+              <View
+                role="button"
+                testID="bot-hero-soul-pill"
+                onPress={() => w.botSoulDrawerOpen.set(true)}
+                hoverStyle={{ backgroundColor: colors().activeRow }}
                 style={{
-                  fontWeight: 600,
-                  color: colors().ink,
-                  fontSize: 18,
-                  fontSmoothing: 'antialiased',
+                  ...row,
+                  height: 26,
+                  paddingHorizontal: 10,
+                  gap: 6,
+                  borderRadius: 13,
+                  borderWidth: 1,
+                  borderColor: colors().line,
+                  backgroundColor: colors().card,
+                  cursor: 'pointer',
                 }}
               >
-                {t('bot.heroTitle')}
-              </Text>
-              <Text style={{ fontSize: 12, color: colors().muted }}>
-                {bot.loading() ? t('common.loading') : bot.spec().workspace_dir}
-              </Text>
+                <StatusDot tone={bot.spec().memory_tools ? 'online' : 'idle'} size={5} />
+                <Text style={{ fontSize: 11.5, fontWeight: 500, color: colors().secondary }}>
+                  {bot.spec().memory_tools ? t('soul.heroStatusOn') : t('soul.heroStatusOff')}
+                </Text>
+                <Icon name="chevronRight" size={11} color={colors().muted} />
+              </View>
+
+              {/* Opening greeting card or default hero prompt + workspace path */}
+              <If
+                when={bot.spec().greeting?.trim()}
+                else={
+                  <View style={{ alignItems: 'center', gap: 4 }}>
+                    <Text
+                      style={{
+                        fontSize: 14,
+                        fontWeight: 500,
+                        color: colors().secondary,
+                        textAlign: 'center',
+                      }}
+                    >
+                      {t('bot.heroTitle')}
+                    </Text>
+                    <Text style={{ fontSize: 12, color: colors().muted, textAlign: 'center' }}>
+                      {bot.loading() ? t('common.loading') : bot.spec().workspace_dir}
+                    </Text>
+                  </View>
+                }
+              >
+                {(greet) => (
+                  <View
+                    testID="bot-hero-greeting"
+                    style={{
+                      width: '100%',
+                      maxWidth: 540,
+                      paddingHorizontal: 16,
+                      paddingVertical: 12,
+                      borderRadius: 12,
+                      borderCurve: 'continuous',
+                      backgroundColor: colors().card,
+                      borderWidth: 1,
+                      borderColor: colors().line,
+                    }}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 13,
+                        color: colors().ink,
+                        lineHeight: 20,
+                        textAlign: 'center',
+                      }}
+                    >
+                      {greet()}
+                    </Text>
+                  </View>
+                )}
+              </If>
+
+              {/* Starter Prompt Cards (2-column wrap) */}
+              <If when={starters().length > 0}>
+                <View
+                  testID="bot-hero-starters"
+                  style={{
+                    flexDirection: 'row',
+                    flexWrap: 'wrap',
+                    gap: 8,
+                    width: '100%',
+                    maxWidth: 560,
+                    justifyContent: 'center',
+                    paddingTop: 4,
+                  }}
+                >
+                  <Each of={starters()} key={(s) => s}>
+                    {(promptText, idx) => (
+                      <View
+                        role="button"
+                        testID={'bot-starter-' + idx()}
+                        accessibilityLabel={promptText()}
+                        onPress={() => {
+                          if (bot.running()) return;
+                          bot.prompt.set(promptText());
+                          bot.send();
+                          scrollCtrl.scrollToBottom(true);
+                        }}
+                        hoverStyle={{
+                          backgroundColor: colors().activeRow,
+                          borderColor: backdrop() ? backdrop() + '55' : colors().lineStrong,
+                        }}
+                        style={{
+                          width: '48%',
+                          minWidth: 210,
+                          paddingHorizontal: 12,
+                          paddingVertical: 10,
+                          borderRadius: 10,
+                          borderCurve: 'continuous',
+                          backgroundColor: colors().card,
+                          borderWidth: 1,
+                          borderColor: colors().line,
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 8,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <Icon name="sparkles" size={13} color={backdrop() || colors().secondary} />
+                        <Text
+                          style={{
+                            flex: 1,
+                            fontSize: 12,
+                            color: colors().ink,
+                            lineHeight: 17,
+                            numberOfLines: 2,
+                          }}
+                        >
+                          {promptText()}
+                        </Text>
+                      </View>
+                    )}
+                  </Each>
+                </View>
+              </If>
+
               <If when={bot.spec().backend === 'api' && !bot.spec().model}>
                 <Action
                   variant="subtle"
@@ -542,6 +750,8 @@ function Stage(props: {
                       w.activeArtifactId.set(artId);
                       w.botArtifactsOpen.set(true);
                     }}
+                    onOpenSoulMemory={() => w.botSoulDrawerOpen.set(true)}
+                    backdropColor={backdrop()}
                     dispatch={() => dispatch.set(i())}
                   />
                 </View>
@@ -558,6 +768,8 @@ function Stage(props: {
                   sshHostId: bot.spec().ssh_host_id,
                 }}
                 draft={d()}
+                onOpenSoulMemory={() => w.botSoulDrawerOpen.set(true)}
+                backdropColor={backdrop()}
               />
             )}
           </If>
@@ -574,6 +786,23 @@ function Stage(props: {
         onSelect={(id) => scrollCtrl.scrollToTurn(id)}
       />
       </View>
+      <If when={w.botSoulDrawerOpen()}>
+        <View
+          style={{
+            width: 348,
+            borderLeftWidth: 1,
+            borderColor: colors().line,
+            backgroundColor: colors().sidebar,
+            minHeight: 0,
+          }}
+        >
+          <BotSoulMemoryDrawer
+            w={w}
+            bot={bot}
+            onClose={() => w.botSoulDrawerOpen.set(false)}
+          />
+        </View>
+      </If>
       <If when={w.botArtifactsOpen() && botArtifacts().length > 0}>
         <View
           style={{
@@ -712,6 +941,7 @@ function BotTopCenter(props: {
         </Text>
       </View>
       <Text style={{ fontSize: 12, color: colors().muted }}>/</Text>
+      <BotAvatar spec={bot.spec()} size={20} radius={6} />
       <Text
         style={{
           color: colors().ink,
@@ -851,6 +1081,15 @@ function BotTopRight(props: {
           on={() => w.botArtifactsOpen.set(!w.botArtifactsOpen())}
         />
       </If>
+      <Action
+        size="xs"
+        compact
+        icon="database"
+        id="toggle-bot-soul-btn"
+        active={w.botSoulDrawerOpen()}
+        text={t('soul.drawerTitle')}
+        on={() => w.botSoulDrawerOpen.set(!w.botSoulDrawerOpen())}
+      />
       <Action
         size="xs"
         compact

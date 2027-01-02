@@ -1,4 +1,4 @@
-import { cleanup, Scroll, signal, Text, View } from 'nsh';
+import { cleanup, signal, Text, View } from 'nsh';
 import {
   BackHandler,
   Icon as MobileTabIcon,
@@ -6,139 +6,23 @@ import {
   isAvailable as mobileAvailable,
   type TabBarItem,
 } from 'nsh/mobile';
-import {
-  THEMES,
-  appearance,
-  applyThemePreset,
-  colors,
-  isLightMode,
-  scheme,
-  themePresetId,
-  type Scheme,
-} from '../theme';
-import { appLocale, setAppLocale, t } from '../i18n';
+import { colors } from '../theme';
+import { t } from '../i18n';
 import type { Workspace } from '../workspace';
 import { Icon, type Glyph } from '../components/icons';
-import { Action, Segments, row, wrap } from '../components/kit';
 import { useTitleBar } from '../components/Chrome';
 import { StatusDot } from '../design/Primitives';
 import { EASE_OUT_QUINT, MOTION_FAST, PRESS_SCALE } from '../design/motion';
-import { MobileSheetSurface } from './MobileSheetSurface';
 import { MobileInboxTab, collectPendingApprovals } from './MobileInboxTab';
 import { MobileBotsTab } from './MobileBotsTab';
 import { MobileStudioTab } from './MobileStudioTab';
 import { MobileNodesTab } from './MobileNodesTab';
+import { MobileSettingsSheet } from './MobileSettingsSheet';
 import { hapticSelection } from './haptics';
 
 type MobileTabId = 'inbox' | 'bots' | 'studio' | 'nodes';
 
 const TAB_ORDER: readonly MobileTabId[] = ['inbox', 'bots', 'studio', 'nodes'];
-
-function MobileQuickPrefsSheet(props: { w: Workspace; close: () => void; onOpenNodes: () => void }) {
-  const { w, close, onOpenNodes } = props;
-  const acct = () => w.account();
-  return (
-    <MobileSheetSurface
-      testID="mobile-quick-prefs-sheet"
-      title={t('settings.title')}
-      icon="settings"
-      closeId="mobile-quick-prefs-close"
-      maxHeight="74%"
-      close={close}
-    >
-      <Scroll style={{ flexShrink: 1 }} contentStyle={{ gap: 14, paddingBottom: 6 }}>
-        <View style={{ gap: 8 }}>
-          <Text style={{ fontSize: 11.5, fontWeight: 600, color: colors().muted }}>
-            {t('appearance.modeSection')}
-          </Text>
-          <Segments
-            size="xs"
-            items={['dark', 'light', 'system']}
-            labels={{ dark: t('theme.dark'), light: t('theme.light'), system: t('theme.system') }}
-            value={scheme() === 'soft-dark' ? 'dark' : scheme()}
-            set={(v) => {
-              hapticSelection();
-              appearance(v as Scheme);
-            }}
-          />
-        </View>
-        <View style={{ gap: 8 }}>
-          <Text style={{ fontSize: 11.5, fontWeight: 600, color: colors().muted }}>
-            {t('settings.appearance')}
-          </Text>
-          <View style={{ ...wrap, gap: 6 }}>
-            <Each of={THEMES.slice(0, 6)} key={(th) => th.id}>
-              {(theme) => (
-                <Action
-                  size="xs"
-                  variant="subtle"
-                  active={themePresetId() === theme().id}
-                  text={theme().name}
-                  on={() => {
-                    hapticSelection();
-                    applyThemePreset(theme().id);
-                  }}
-                />
-              )}
-            </Each>
-          </View>
-        </View>
-        <View style={{ gap: 8 }}>
-          <Text style={{ fontSize: 11.5, fontWeight: 600, color: colors().muted }}>
-            {t('settings.language')}
-          </Text>
-          <View style={{ ...row, gap: 6 }}>
-            <Action
-              size="xs"
-              variant="subtle"
-              active={appLocale() === 'zh-CN'}
-              text="简体中文"
-              on={() => {
-                hapticSelection();
-                setAppLocale('zh-CN');
-              }}
-            />
-            <Action
-              size="xs"
-              variant="subtle"
-              active={appLocale() === 'en'}
-              text="English"
-              on={() => {
-                hapticSelection();
-                setAppLocale('en');
-              }}
-            />
-          </View>
-        </View>
-        <View
-          style={{
-            ...row,
-            paddingTop: 10,
-            borderTopWidth: 1,
-            borderColor: colors().line,
-            gap: 8,
-          }}
-        >
-          <StatusDot tone={acct() ? 'online' : 'idle'} size={5.5} />
-          <Text style={{ flex: 1, fontSize: 12.5, color: colors().secondary, numberOfLines: 1 }}>
-            {acct()
-              ? `${acct()!.username} · ${w.origin()}`
-              : t('mobile.hostsCount', { count: w.nodes.length })}
-          </Text>
-          <Action
-            size="xs"
-            variant="subtle"
-            text={t('mobile.tabNodes')}
-            on={() => {
-              close();
-              onOpenNodes();
-            }}
-          />
-        </View>
-      </Scroll>
-    </MobileSheetSurface>
-  );
-}
 
 export function MobileShell(props: { w: Workspace }) {
   const { w } = props;
@@ -267,10 +151,9 @@ export function MobileShell(props: { w: Workspace }) {
         minHeight: 0,
         backgroundColor: shellBg(),
         paddingTop: 'env(safe-area-inset-top)',
-        paddingBottom: 'env(safe-area-inset-bottom)',
       }}
     >
-      {/* Borderless M-A1 Header: Primary Large Title vs Compact Detail Micro-Bar */}
+      {/* Spacious Primary Large-Title Header vs Compact Detail Micro-Bar */}
       <If
         when={!isDetailView()}
         else={
@@ -280,9 +163,9 @@ export function MobileShell(props: { w: Workspace }) {
               flexDirection: 'row',
               alignItems: 'center',
               justifyContent: 'space-between',
-              height: 28,
-              paddingLeft: Math.max(14, (tb().left || 0) + 10),
-              paddingRight: Math.max(10, (tb().right || 0) + 8),
+              height: 32,
+              paddingLeft: Math.max(16, (tb().left || 0) + 12),
+              paddingRight: Math.max(14, (tb().right || 0) + 10),
               backgroundColor: shellBg(),
             }}
           >
@@ -295,7 +178,7 @@ export function MobileShell(props: { w: Workspace }) {
               style={{
                 flexDirection: 'row',
                 alignItems: 'center',
-                gap: 5,
+                gap: 6,
                 paddingVertical: 2,
                 cursor: 'pointer',
               }}
@@ -303,7 +186,7 @@ export function MobileShell(props: { w: Workspace }) {
               <StatusDot tone={w.nodes.length > 0 ? 'online' : 'idle'} size={5} />
               <Text
                 style={{
-                  fontSize: 11.5,
+                  fontSize: 12,
                   color: colors().muted,
                   numberOfLines: 1,
                   fontSmoothing: 'antialiased',
@@ -323,14 +206,14 @@ export function MobileShell(props: { w: Workspace }) {
               }}
               activeStyle={PRESS_SCALE}
               style={{
-                width: 26,
-                height: 26,
+                width: 28,
+                height: 28,
                 alignItems: 'center',
                 justifyContent: 'center',
                 cursor: 'pointer',
               }}
             >
-              <Icon name="settings" size={14} color={colors().muted} />
+              <Icon name="settings" size={15} color={colors().muted} />
             </View>
           </View>
         }
@@ -341,20 +224,20 @@ export function MobileShell(props: { w: Workspace }) {
             flexDirection: 'row',
             alignItems: 'center',
             justifyContent: 'space-between',
-            paddingTop: 8,
-            paddingBottom: 6,
-            paddingLeft: Math.max(18, (tb().left || 0) + 12),
-            paddingRight: Math.max(14, (tb().right || 0) + 10),
+            paddingTop: 14,
+            paddingBottom: 10,
+            paddingLeft: Math.max(20, (tb().left || 0) + 14),
+            paddingRight: Math.max(20, (tb().right || 0) + 12),
             backgroundColor: colors().canvas,
-            gap: 10,
+            gap: 12,
           }}
         >
-          <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+          <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
             <Text
               style={{
-                fontSize: 20,
+                fontSize: 22,
                 fontWeight: 700,
-                letterSpacing: -0.3,
+                letterSpacing: -0.35,
                 color: colors().ink,
                 numberOfLines: 1,
                 fontSmoothing: 'antialiased',
@@ -380,7 +263,7 @@ export function MobileShell(props: { w: Workspace }) {
               <StatusDot tone={w.nodes.length > 0 ? 'online' : 'idle'} size={5.5} />
               <Text
                 style={{
-                  fontSize: 12,
+                  fontSize: 12.5,
                   color: colors().secondary,
                   numberOfLines: 1,
                   fontVariant: ['tabular-nums'],
@@ -402,14 +285,15 @@ export function MobileShell(props: { w: Workspace }) {
             }}
             activeStyle={PRESS_SCALE}
             style={{
-              width: 32,
-              height: 32,
+              width: 36,
+              height: 36,
+              borderRadius: 10,
               alignItems: 'center',
               justifyContent: 'center',
               cursor: 'pointer',
             }}
           >
-            <Icon name="settings" size={16} color={colors().secondary} />
+            <Icon name="settings" size={18} color={colors().secondary} />
           </View>
         </View>
       </If>
@@ -442,33 +326,23 @@ export function MobileShell(props: { w: Workspace }) {
         />
       </If>
 
-      {/* A1 Floating Smoked-Glass Capsule Bottom Dock */}
+      {/* Full-Width Flush Native Bottom Tab Bar */}
       <View
+        testID="mobile-tab-bar"
         style={{
-          paddingHorizontal: 22,
-          paddingTop: 4,
-          paddingBottom: 6,
-          backgroundColor: shellBg(),
-          alignItems: 'center',
+          width: '100%',
+          backgroundColor: isImmersivePty() ? colors().terminalBg : colors().sidebar,
+          borderTopWidth: 1,
+          borderColor: colors().line,
+          paddingBottom: 'env(safe-area-inset-bottom)',
         }}
       >
         <View
-          testID="mobile-tab-bar"
           style={{
             width: '100%',
-            maxWidth: 312,
-            height: 50,
-            borderRadius: 25,
-            borderCurve: 'continuous',
-            padding: 4,
+            height: 56,
             flexDirection: 'row',
             alignItems: 'center',
-            gap: 2,
-            backgroundColor: isLightMode() ? '#FFFFFFDE' : '#181A20D9',
-            backdropFilter: 'blur(24px)',
-            borderWidth: 1,
-            borderColor: colors().lineStrong,
-            boxShadow: colors().shadowMd,
           }}
         >
           <Each of={tabs} key={(item) => item.id}>
@@ -484,13 +358,11 @@ export function MobileShell(props: { w: Workspace }) {
                   activeStyle={PRESS_SCALE}
                   style={{
                     flex: 1,
-                    height: 42,
-                    borderRadius: 21,
-                    borderCurve: 'continuous',
+                    height: 56,
                     alignItems: 'center',
                     justifyContent: 'center',
-                    gap: 2,
-                    backgroundColor: active() ? colors().activeRow : 'transparent',
+                    gap: 4,
+                    backgroundColor: 'transparent',
                     cursor: 'pointer',
                     transitionProperty: 'colors, opacity, transform',
                     transitionDuration: MOTION_FAST,
@@ -500,8 +372,8 @@ export function MobileShell(props: { w: Workspace }) {
                   <View style={{ position: 'relative', alignItems: 'center', justifyContent: 'center' }}>
                     <Icon
                       name={tab().icon}
-                      size={15}
-                      strokeWidth={active() ? 1.85 : 1.5}
+                      size={19}
+                      strokeWidth={active() ? 1.9 : 1.5}
                       color={active() ? colors().ink : colors().muted}
                     />
                     <If when={showBadge()}>
@@ -509,10 +381,10 @@ export function MobileShell(props: { w: Workspace }) {
                         testID="mobile-inbox-badge"
                         style={{
                           position: 'absolute',
-                          top: -1,
-                          right: -4,
-                          width: 5.5,
-                          height: 5.5,
+                          top: -2,
+                          right: -5,
+                          width: 6,
+                          height: 6,
                           borderRadius: 3,
                           backgroundColor: colors().amber,
                         }}
@@ -521,7 +393,7 @@ export function MobileShell(props: { w: Workspace }) {
                   </View>
                   <Text
                     style={{
-                      fontSize: 10,
+                      fontSize: 10.5,
                       fontWeight: active() ? 600 : 500,
                       color: active() ? colors().ink : colors().muted,
                       fontSmoothing: 'antialiased',
@@ -537,7 +409,7 @@ export function MobileShell(props: { w: Workspace }) {
       </View>
 
       <If when={prefsOpen()}>
-        <MobileQuickPrefsSheet
+        <MobileSettingsSheet
           w={w}
           close={() => prefsOpen.set(false)}
           onOpenNodes={() => selectTab('nodes')}

@@ -2,13 +2,14 @@ import { effect, Image, Picker, Scroll, signal, Text, View } from 'nsh';
 import { Input } from 'nsh/base';
 import { colors } from '../theme';
 import { t, tDecisionLabel } from '../i18n';
-import type { Resident } from '../resident';
+import type { BotSpec, Resident } from '../resident';
 import type { Workspace } from '../workspace';
 import { Action, Field, label, row, wrap } from '../components/kit';
-import { Icon } from '../components/icons';
+import { Icon, type Glyph } from '../components/icons';
 import { StreamMessage } from '../components/StreamMessage';
 import { Browser, imageBlock, source } from '../components/Composer';
 import { BotEditor } from '../components/BotEditor';
+import { BotSoulMemoryDrawer } from '../components/BotSoulMemoryDrawer';
 import { BotRoomView, CreateRoomSheet } from '../components/BotRoomView';
 import { CleanApprovalCard } from '../chat/CleanApprovalCard';
 import { createChatScrollController } from '../chat/chatScroll';
@@ -19,13 +20,126 @@ import { MobileSheetSurface } from './MobileSheetSurface';
 import { MobileConnectGuideCard } from './MobileConnectGuideCard';
 import { hapticImpact, hapticSelection } from './haptics';
 
+type BotPersona = {
+  avatarImage: string;
+  avatarIcon: string;
+  backdrop: string;
+  tagline: string;
+  greeting: string;
+  starters: string[];
+};
+
+function readBotPersona(spec: BotSpec): BotPersona {
+  const s = spec as unknown as Record<string, unknown>;
+  const avatarImage =
+    typeof s.avatar_image === 'string' && s.avatar_image.trim() ? s.avatar_image.trim() : '';
+  const avatarIcon =
+    typeof s.avatar_icon === 'string' && s.avatar_icon.trim() ? s.avatar_icon.trim() : '';
+  const rawBackdrop = typeof s.backdrop === 'string' ? s.backdrop.trim() : '';
+  const backdrop = /^#[0-9a-fA-F]{6}$/.test(rawBackdrop) ? rawBackdrop : '';
+  const tagline = typeof s.tagline === 'string' && s.tagline.trim() ? s.tagline.trim() : '';
+  const greeting = typeof s.greeting === 'string' && s.greeting.trim() ? s.greeting.trim() : '';
+  const starters = Array.isArray(s.starters)
+    ? s.starters
+        .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+        .map((item) => item.trim())
+    : [];
+  return { avatarImage, avatarIcon, backdrop, tagline, greeting, starters };
+}
+
+function BotAvatar(props: {
+  spec: BotSpec;
+  size: number;
+  borderRadius: number;
+  statusTone?: 'pending' | 'online' | null;
+}) {
+  const persona = () => readBotPersona(props.spec);
+  const rawColor = () => props.spec.color?.trim() || '';
+  const isHexColor = () => /^#[0-9a-fA-F]{6}$/.test(rawColor());
+  const avatarBg = () => (isHexColor() ? rawColor() + '22' : colors().subtle);
+  const iconColor = () => (isHexColor() ? rawColor() : colors().ink);
+
+  return (
+    <View
+      style={{
+        position: 'relative',
+        width: props.size,
+        height: props.size,
+        borderRadius: props.borderRadius,
+        borderCurve: 'continuous',
+        backgroundColor: avatarBg(),
+        alignItems: 'center',
+        justifyContent: 'center',
+        flexShrink: 0,
+      }}
+    >
+      <If
+        when={persona().avatarImage}
+        else={
+          <If
+            when={persona().avatarIcon}
+            else={
+              <Text
+                style={{
+                  fontSize: Math.round(props.size * 0.36),
+                  fontWeight: 600,
+                  color: colors().ink,
+                }}
+              >
+                {props.spec.badge || props.spec.name.slice(0, 1).toUpperCase()}
+              </Text>
+            }
+          >
+            {(iconName) => (
+              <Icon
+                name={iconName() as Glyph}
+                size={Math.round(props.size * 0.48)}
+                color={iconColor()}
+              />
+            )}
+          </If>
+        }
+      >
+        {(uri) => (
+          <Image
+            src={uri()}
+            style={{
+              width: props.size,
+              height: props.size,
+              borderRadius: props.borderRadius,
+              borderCurve: 'continuous',
+            }}
+          />
+        )}
+      </If>
+
+      <If when={props.statusTone}>
+        {(tone) => (
+          <View
+            style={{
+              position: 'absolute',
+              right: -2,
+              bottom: -2,
+              padding: 2,
+              borderRadius: 6,
+              backgroundColor: colors().canvas,
+            }}
+          >
+            <StatusDot tone={tone()} size={6.5} />
+          </View>
+        )}
+      </If>
+    </View>
+  );
+}
+
 function computeMobileInputHeight(value: string): number {
-  if (!value) return 34;
+  if (!value) return 36;
   let visualLines = 0;
   for (const line of value.split('\n')) {
     visualLines += Math.max(1, Math.ceil(line.length / 36));
   }
-  return Math.min(104, Math.max(34, 14 + visualLines * 20));
+  return Math.min(108, Math.max(36, 16 + visualLines * 20));
 }
 
 function MobileBotChatView(props: { w: Workspace; bot: Resident; onBack: () => void }) {
@@ -34,9 +148,12 @@ function MobileBotChatView(props: { w: Workspace; bot: Resident; onBack: () => v
   const goalOpen = signal(false);
   const modelOpen = signal(false);
   const editing = signal(false);
+  const soulOpen = signal(false);
   const voiceListening = signal(false);
   const goalCond = signal(bot.goalLoop().condition || '');
   const scrollCtrl = createChatScrollController();
+
+  const persona = () => readBotPersona(bot.spec());
 
   effect(() => {
     scrollCtrl.markSession(`${bot.spec().id}:${bot.activeTopicId()}`);
@@ -78,20 +195,27 @@ function MobileBotChatView(props: { w: Workspace; bot: Resident; onBack: () => v
     scrollCtrl.scrollToBottom(true);
   };
 
+  const sendStarter = (text: string) => {
+    hapticImpact('light');
+    bot.prompt.set(text);
+    bot.send();
+    scrollCtrl.scrollToBottom(true);
+  };
+
   const canSend = () =>
     bot.running() || bot.prompt().trim().length > 0 || bot.attachments().length > 0;
 
   return (
     <View testID="mobile-bot-chat" style={{ flex: 1, minHeight: 0, backgroundColor: colors().canvas }}>
-      {/* Slim 42px chat detail header */}
+      {/* Spacious 46px chat detail header */}
       <View
         style={{
           ...row,
-          height: 42,
-          paddingHorizontal: 10,
+          height: 46,
+          paddingHorizontal: 14,
           borderBottomWidth: 1,
           borderColor: colors().line,
-          gap: 6,
+          gap: 8,
         }}
       >
         <Action
@@ -105,10 +229,11 @@ function MobileBotChatView(props: { w: Workspace; bot: Resident; onBack: () => v
             onBack();
           }}
         />
+        <BotAvatar spec={bot.spec()} size={26} borderRadius={8} />
         <Text
           style={{
             flex: 1,
-            fontSize: 14,
+            fontSize: 15,
             fontWeight: 600,
             color: colors().ink,
             numberOfLines: 1,
@@ -133,6 +258,28 @@ function MobileBotChatView(props: { w: Workspace; bot: Resident; onBack: () => v
         </If>
         <View
           role="button"
+          testID="mobile-chat-soul-btn"
+          accessibilityLabel={t('soul.drawerTitle')}
+          onPress={() => {
+            hapticSelection();
+            soulOpen.set(true);
+          }}
+          hoverStyle={{ backgroundColor: colors().hover }}
+          activeStyle={PRESS_SCALE}
+          style={{
+            width: 32,
+            height: 32,
+            borderRadius: 8,
+            alignItems: 'center',
+            justifyContent: 'center',
+            cursor: 'pointer',
+            flexShrink: 0,
+          }}
+        >
+          <Icon name="database" size={15} color={colors().secondary} />
+        </View>
+        <View
+          role="button"
           testID="mobile-chat-edit-bot"
           accessibilityLabel={t('bot.editBot')}
           onPress={() => {
@@ -143,9 +290,9 @@ function MobileBotChatView(props: { w: Workspace; bot: Resident; onBack: () => v
           hoverStyle={{ backgroundColor: colors().hover }}
           activeStyle={PRESS_SCALE}
           style={{
-            width: 28,
-            height: 28,
-            borderRadius: 7,
+            width: 32,
+            height: 32,
+            borderRadius: 8,
             alignItems: 'center',
             justifyContent: 'center',
             opacity: bot.running() ? 0.4 : 1,
@@ -153,40 +300,177 @@ function MobileBotChatView(props: { w: Workspace; bot: Resident; onBack: () => v
             flexShrink: 0,
           }}
         >
-          <Icon name="sliders" size={14.5} color={colors().secondary} />
+          <Icon name="sliders" size={15.5} color={colors().secondary} />
         </View>
       </View>
 
-      {/* Message stream with smart scroll controller & jump-to-bottom pill */}
+      {/* Message stream with optional top ambient backdrop glow & smart scroll controller */}
       <View style={{ flex: 1, minHeight: 0, position: 'relative' }}>
+        <If when={persona().backdrop}>
+          {(hex) => (
+            <View
+              style={{
+                position: 'absolute',
+                top: 0,
+                left: 0,
+                right: 0,
+                height: 156,
+                backgroundColor: hex() + '14',
+              }}
+            />
+          )}
+        </If>
         <Scroll
           ref={(r) => scrollCtrl.bindRef(r)}
           onScroll={(e) => scrollCtrl.onScroll(e)}
           scrollEventThrottle={32}
           fadingEdgeLength={{ start: 12, end: 6 }}
           style={{ flex: 1 }}
-          contentStyle={{ paddingHorizontal: 14, paddingTop: 12, paddingBottom: 18 }}
+          contentStyle={{ paddingHorizontal: 18, paddingTop: 16, paddingBottom: 22 }}
         >
           <View
             onLayout={(e) => scrollCtrl.onContentLayout(e.bounds.size.height)}
-            style={{ gap: 12 }}
+            style={{ gap: 16 }}
           >
             <If when={!bot.thread().messages.length && !bot.draft()}>
-              <View style={{ paddingVertical: 44, alignItems: 'center', gap: 6 }}>
-                <Icon name="bot" size={24} color={colors().muted} />
-                <Text style={{ fontSize: 15, fontWeight: 600, color: colors().ink }}>
-                  {bot.spec().name}
-                </Text>
-                <Text style={label}>{t('bot.heroTitle')}</Text>
+              <View
+                testID="mobile-bot-welcome"
+                style={{
+                  paddingVertical: 44,
+                  paddingHorizontal: 10,
+                  alignItems: 'center',
+                  gap: 12,
+                }}
+              >
+                <BotAvatar spec={bot.spec()} size={60} borderRadius={18} />
+                <View style={{ alignItems: 'center', gap: 5 }}>
+                  <Text
+                    style={{
+                      fontSize: 18,
+                      fontWeight: 700,
+                      letterSpacing: -0.25,
+                      color: colors().ink,
+                      textAlign: 'center',
+                    }}
+                  >
+                    {bot.spec().name}
+                  </Text>
+                  <If when={persona().tagline}>
+                    {(tagline) => (
+                      <Text
+                        style={{
+                          fontSize: 13.5,
+                          color: colors().secondary,
+                          textAlign: 'center',
+                          lineHeight: 20,
+                        }}
+                      >
+                        {tagline()}
+                      </Text>
+                    )}
+                  </If>
+                </View>
+
+                <If
+                  when={persona().greeting}
+                  else={
+                    <If when={!persona().tagline}>
+                      <Text style={{ ...label, textAlign: 'center' }}>{t('bot.heroTitle')}</Text>
+                    </If>
+                  }
+                >
+                  {(greeting) => (
+                    <View
+                      style={{
+                        width: '100%',
+                        maxWidth: 340,
+                        paddingHorizontal: 16,
+                        paddingVertical: 13,
+                        borderRadius: 14,
+                        borderCurve: 'continuous',
+                        backgroundColor: colors().card,
+                        borderWidth: 1,
+                        borderColor: colors().line,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 13.5,
+                          color: colors().ink,
+                          lineHeight: 21,
+                          textAlign: 'center',
+                        }}
+                      >
+                        {greeting()}
+                      </Text>
+                    </View>
+                  )}
+                </If>
+
+                <If when={persona().starters.length > 0}>
+                  <View style={{ width: '100%', maxWidth: 340, gap: 9, paddingTop: 6 }}>
+                    <Each of={persona().starters}>
+                      {(starter, idx) => (
+                        <View
+                          role="button"
+                          testID={'mobile-bot-starter-' + String(idx())}
+                          onPress={() => sendStarter(starter())}
+                          hoverStyle={{ backgroundColor: colors().hover }}
+                          activeStyle={PRESS_SCALE}
+                          style={{
+                            ...row,
+                            paddingHorizontal: 15,
+                            paddingVertical: 12,
+                            borderRadius: 13,
+                            borderCurve: 'continuous',
+                            backgroundColor: colors().card,
+                            borderWidth: 1,
+                            borderColor: colors().line,
+                            gap: 10,
+                            cursor: 'pointer',
+                            transitionProperty: 'colors, opacity, transform',
+                            transitionDuration: MOTION_FAST,
+                            transitionTimingFunction: EASE_OUT_QUINT,
+                          }}
+                        >
+                          <Text
+                            style={{
+                              flex: 1,
+                              fontSize: 13.5,
+                              color: colors().ink,
+                              lineHeight: 19,
+                            }}
+                          >
+                            {starter()}
+                          </Text>
+                          <Icon name="arrowUp" size={14} color={colors().muted} />
+                        </View>
+                      )}
+                    </Each>
+                  </View>
+                </If>
               </View>
             </If>
 
             <Each of={bot.thread().messages} key={(m) => m.id}>
-              {(m) => <StreamMessage w={w} message={m()} detail={bot.details()[m().id]} />}
+              {(m) => (
+                <StreamMessage
+                  w={w}
+                  message={m()}
+                  detail={bot.details()[m().id]}
+                  onOpenSoulMemory={() => soulOpen.set(true)}
+                />
+              )}
             </Each>
 
             <If when={bot.draft()}>
-              {(draft) => <StreamMessage w={w} draft={draft()} />}
+              {(draft) => (
+                <StreamMessage
+                  w={w}
+                  draft={draft()}
+                  onOpenSoulMemory={() => soulOpen.set(true)}
+                />
+              )}
             </If>
 
             <If when={bot.approval()}>
@@ -219,12 +503,12 @@ function MobileBotChatView(props: { w: Workspace; bot: Resident; onBack: () => v
         <Scroll
           horizontal
           style={{
-            maxHeight: 40,
+            maxHeight: 44,
             borderTopWidth: 1,
             borderColor: colors().line,
             backgroundColor: colors().subtle,
           }}
-          contentStyle={{ ...row, paddingHorizontal: 12, paddingVertical: 5, gap: 6 }}
+          contentStyle={{ ...row, paddingHorizontal: 14, paddingVertical: 6, gap: 8 }}
         >
           <Each of={w.choices} key={(c) => c.provider.provider_id + '-' + c.model}>
             {(c) => (
@@ -249,9 +533,9 @@ function MobileBotChatView(props: { w: Workspace; bot: Resident; onBack: () => v
       <If when={goalOpen()}>
         <View
           style={{
-            paddingHorizontal: 14,
-            paddingVertical: 10,
-            gap: 8,
+            paddingHorizontal: 16,
+            paddingVertical: 12,
+            gap: 10,
             borderTopWidth: 1,
             borderColor: colors().line,
             backgroundColor: colors().subtle,
@@ -292,28 +576,27 @@ function MobileBotChatView(props: { w: Workspace; bot: Resident; onBack: () => v
         </View>
       </If>
 
-      {/* Pill-free minimal bottom composer */}
+      {/* Spacious bottom composer dock */}
       <View
         style={{
-          paddingHorizontal: 12,
-          paddingTop: 6,
-          paddingBottom: 6,
+          paddingHorizontal: 14,
+          paddingVertical: 10,
           backgroundColor: colors().canvas,
-          gap: 5,
+          gap: 8,
         }}
       >
         <If when={bot.attachments().length > 0}>
-          <Scroll horizontal style={{ maxHeight: 38 }} contentStyle={{ ...row, gap: 6 }}>
+          <Scroll horizontal style={{ maxHeight: 40 }} contentStyle={{ ...row, gap: 8 }}>
             <Each of={bot.attachments()}>
               {(f, i) => (
                 <View
                   testID={'mobile-attachment-' + String(i())}
                   style={{
                     ...row,
-                    gap: 5,
-                    paddingHorizontal: 8,
-                    paddingVertical: 3,
-                    borderRadius: 8,
+                    gap: 6,
+                    paddingHorizontal: 9,
+                    paddingVertical: 4,
+                    borderRadius: 9,
                     backgroundColor: colors().card,
                     borderWidth: 1,
                     borderColor: colors().line,
@@ -325,7 +608,7 @@ function MobileBotChatView(props: { w: Workspace; bot: Resident; onBack: () => v
                       style={{ width: 20, height: 20, borderRadius: 4 }}
                     />
                   </If>
-                  <Text style={{ fontSize: 11.5, color: colors().ink, fontWeight: 500 }}>
+                  <Text style={{ fontSize: 12, color: colors().ink, fontWeight: 500 }}>
                     {f().name}
                   </Text>
                   <Action
@@ -342,8 +625,8 @@ function MobileBotChatView(props: { w: Workspace; bot: Resident; onBack: () => v
           </Scroll>
         </If>
 
-        {/* Borderless quiet model / goal micro-text row */}
-        <View style={{ ...row, paddingHorizontal: 6, gap: 14 }}>
+        {/* Quiet model / goal micro-text row */}
+        <View style={{ ...row, paddingHorizontal: 6, gap: 16 }}>
           <View
             role="button"
             testID="mobile-model-pill"
@@ -353,12 +636,12 @@ function MobileBotChatView(props: { w: Workspace; bot: Resident; onBack: () => v
               modelOpen.set(!modelOpen());
             }}
             activeStyle={PRESS_SCALE}
-            style={{ ...row, gap: 3, cursor: 'pointer' }}
+            style={{ ...row, gap: 4, cursor: 'pointer' }}
           >
-            <Text style={{ fontSize: 11, color: colors().muted, numberOfLines: 1 }}>
+            <Text style={{ fontSize: 11.5, color: colors().muted, numberOfLines: 1 }}>
               {bot.spec().model || bot.spec().agent || 'Model'}
             </Text>
-            <Icon name="chevronDown" size={10} color={colors().muted} />
+            <Icon name="chevronDown" size={10.5} color={colors().muted} />
           </View>
           <View
             role="button"
@@ -369,11 +652,11 @@ function MobileBotChatView(props: { w: Workspace; bot: Resident; onBack: () => v
               goalOpen.set(!goalOpen());
             }}
             activeStyle={PRESS_SCALE}
-            style={{ ...row, gap: 3, cursor: 'pointer' }}
+            style={{ ...row, gap: 4, cursor: 'pointer' }}
           >
             <Text
               style={{
-                fontSize: 11,
+                fontSize: 11.5,
                 color: bot.goalLoop().active ? colors().agentGlow : colors().muted,
                 fontWeight: bot.goalLoop().active ? 600 : 400,
               }}
@@ -387,13 +670,13 @@ function MobileBotChatView(props: { w: Workspace; bot: Resident; onBack: () => v
             </Text>
             <Icon
               name="chevronDown"
-              size={10}
+              size={10.5}
               color={bot.goalLoop().active ? colors().agentGlow : colors().muted}
             />
           </View>
         </View>
 
-        {/* Single-capsule touch input */}
+        {/* Touch input dock */}
         <View
           style={{
             backgroundColor: colors().card,
@@ -401,13 +684,13 @@ function MobileBotChatView(props: { w: Workspace; bot: Resident; onBack: () => v
             borderCurve: 'continuous',
             borderWidth: 1,
             borderColor: colors().lineStrong,
-            paddingLeft: 8,
-            paddingRight: 6,
-            paddingVertical: 5,
+            paddingLeft: 10,
+            paddingRight: 7,
+            paddingVertical: 6,
           }}
         >
-          <View style={{ ...row, gap: 4, alignItems: 'flex-end' }}>
-            <View style={{ ...row, gap: 1, paddingBottom: 2 }}>
+          <View style={{ ...row, gap: 5, alignItems: 'flex-end' }}>
+            <View style={{ ...row, gap: 2, paddingBottom: 2 }}>
               <Action
                 size="xs"
                 compact
@@ -447,11 +730,11 @@ function MobileBotChatView(props: { w: Workspace; bot: Resident; onBack: () => v
               style={{
                 flex: 1,
                 height: computeMobileInputHeight(bot.prompt()),
-                paddingHorizontal: 4,
-                paddingVertical: 6,
+                paddingHorizontal: 5,
+                paddingVertical: 7,
                 color: colors().ink,
                 placeholderColor: colors().muted,
-                fontSize: 14,
+                fontSize: 14.5,
               }}
             />
             <View
@@ -461,9 +744,9 @@ function MobileBotChatView(props: { w: Workspace; bot: Resident; onBack: () => v
               onPress={submit}
               activeStyle={PRESS_SCALE}
               style={{
-                width: 30,
-                height: 30,
-                borderRadius: 15,
+                width: 32,
+                height: 32,
+                borderRadius: 16,
                 alignItems: 'center',
                 justifyContent: 'center',
                 backgroundColor: bot.running()
@@ -482,7 +765,7 @@ function MobileBotChatView(props: { w: Workspace; bot: Resident; onBack: () => v
             >
               <Icon
                 name={bot.running() ? 'stop' : 'arrowUp'}
-                size={13.5}
+                size={14}
                 strokeWidth={1.85}
                 color={
                   bot.running()
@@ -499,6 +782,19 @@ function MobileBotChatView(props: { w: Workspace; bot: Resident; onBack: () => v
 
       <If when={editing()}>
         <BotEditor w={w} bot={bot} close={() => editing.set(false)} />
+      </If>
+      <If when={soulOpen()}>
+        <MobileSheetSurface
+          testID="mobile-soul-sheet"
+          title={t('soul.drawerTitle')}
+          icon="database"
+          maxHeight="84%"
+          close={() => soulOpen.set(false)}
+        >
+          <View style={{ height: 420 }}>
+            <BotSoulMemoryDrawer w={w} bot={bot} embedded />
+          </View>
+        </MobileSheetSurface>
       </If>
       <If when={mentionOpen()}>
         <MobileSheetSurface
@@ -538,19 +834,17 @@ export function MobileBotsTab(props: { w: Workspace }) {
             when={w.mobileBotOpen() ? w.selected() : null}
             else={
               <View style={{ flex: 1, minHeight: 0 }}>
-                {/* Borderless compact action strip */}
+                {/* Clean right-aligned action row */}
                 <View
                   style={{
                     ...row,
-                    paddingHorizontal: 18,
+                    justifyContent: 'flex-end',
+                    paddingHorizontal: 20,
                     paddingTop: 2,
-                    paddingBottom: 6,
-                    gap: 6,
+                    paddingBottom: 10,
+                    gap: 8,
                   }}
                 >
-                  <Text style={{ flex: 1, fontSize: 12, fontWeight: 500, color: colors().muted }}>
-                    {t('bot.rosterTitle')}
-                  </Text>
                   <Action
                     size="xs"
                     variant="subtle"
@@ -571,16 +865,16 @@ export function MobileBotsTab(props: { w: Workspace }) {
 
                 <Scroll
                   style={{ flex: 1 }}
-                  contentStyle={{ paddingHorizontal: 18, paddingBottom: 18 }}
+                  contentStyle={{ paddingHorizontal: 20, paddingTop: 2, paddingBottom: 32 }}
                 >
                   <If when={w.botRooms().length > 0}>
-                    <View style={{ paddingTop: 6, paddingBottom: 8 }}>
+                    <View style={{ paddingBottom: 14 }}>
                       <Text
                         style={{
-                          fontSize: 11.5,
+                          fontSize: 12,
                           fontWeight: 600,
                           color: colors().muted,
-                          paddingBottom: 4,
+                          paddingBottom: 6,
                         }}
                       >
                         {t('bot.roomsSection')}
@@ -597,30 +891,31 @@ export function MobileBotsTab(props: { w: Workspace }) {
                             activeStyle={{ opacity: 0.72 }}
                             style={{
                               ...row,
-                              paddingVertical: 11,
+                              paddingVertical: 15,
                               borderBottomWidth: 1,
                               borderColor: colors().line,
-                              gap: 11,
+                              gap: 13,
                               cursor: 'pointer',
                             }}
                           >
                             <View
                               style={{
-                                width: 36,
-                                height: 36,
-                                borderRadius: 11,
+                                width: 42,
+                                height: 42,
+                                borderRadius: 13,
                                 borderCurve: 'continuous',
                                 backgroundColor: colors().subtle,
                                 alignItems: 'center',
                                 justifyContent: 'center',
+                                flexShrink: 0,
                               }}
                             >
-                              <Icon name="users" size={16} color={colors().secondary} />
+                              <Icon name="users" size={18} color={colors().secondary} />
                             </View>
-                            <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                            <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
                               <Text
                                 style={{
-                                  fontSize: 14,
+                                  fontSize: 15,
                                   fontWeight: 600,
                                   color: colors().ink,
                                   numberOfLines: 1,
@@ -628,11 +923,11 @@ export function MobileBotsTab(props: { w: Workspace }) {
                               >
                                 {rm().title ?? rm().name ?? 'Room'}
                               </Text>
-                              <Text style={{ fontSize: 12, color: colors().muted, numberOfLines: 1 }}>
+                              <Text style={{ fontSize: 12.5, color: colors().muted, numberOfLines: 1 }}>
                                 {rm().goal}
                               </Text>
                             </View>
-                            <Icon name="chevronRight" size={14} color={colors().muted} />
+                            <Icon name="chevronRight" size={15} color={colors().muted} />
                           </View>
                         )}
                       </Each>
@@ -644,7 +939,7 @@ export function MobileBotsTab(props: { w: Workspace }) {
                       <If
                         when={!w.account() && !w.pairedMobileCred() && w.nodes.length === 0}
                         else={
-                          <Text style={{ ...label, paddingVertical: 28, textAlign: 'center' }}>
+                          <Text style={{ ...label, paddingVertical: 36, textAlign: 'center' }}>
                             {t('bot.heroTitle')}
                           </Text>
                         }
@@ -654,11 +949,7 @@ export function MobileBotsTab(props: { w: Workspace }) {
                     </If>
                     <Each of={w.bots()} key={(b) => b.spec().id}>
                       {(b) => {
-                        const rawColor = () => b().spec().color?.trim() || '';
-                        const avatarBg = () =>
-                          /^#[0-9a-fA-F]{6}$/.test(rawColor())
-                            ? rawColor() + '22'
-                            : colors().subtle;
+                        const persona = () => readBotPersona(b().spec());
                         const statusTone = (): 'pending' | 'online' | null =>
                           b().approval() ? 'pending' : b().running() ? 'online' : null;
                         return (
@@ -669,49 +960,23 @@ export function MobileBotsTab(props: { w: Workspace }) {
                             activeStyle={{ opacity: 0.72 }}
                             style={{
                               ...row,
-                              paddingVertical: 11,
+                              paddingVertical: 15,
                               borderBottomWidth: 1,
                               borderColor: colors().line,
-                              gap: 11,
+                              gap: 13,
                               cursor: 'pointer',
                             }}
                           >
-                            <View
-                              style={{
-                                position: 'relative',
-                                width: 36,
-                                height: 36,
-                                borderRadius: 11,
-                                borderCurve: 'continuous',
-                                backgroundColor: avatarBg(),
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                              }}
-                            >
-                              <Text style={{ fontSize: 13.5, fontWeight: 600, color: colors().ink }}>
-                                {b().spec().badge || b().spec().name.slice(0, 1).toUpperCase()}
-                              </Text>
-                              <If when={statusTone()}>
-                                {(tone) => (
-                                  <View
-                                    style={{
-                                      position: 'absolute',
-                                      right: -1,
-                                      bottom: -1,
-                                      padding: 1.5,
-                                      borderRadius: 6,
-                                      backgroundColor: colors().canvas,
-                                    }}
-                                  >
-                                    <StatusDot tone={tone()} size={6} />
-                                  </View>
-                                )}
-                              </If>
-                            </View>
-                            <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                            <BotAvatar
+                              spec={b().spec()}
+                              size={42}
+                              borderRadius={13}
+                              statusTone={statusTone()}
+                            />
+                            <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
                               <Text
                                 style={{
-                                  fontSize: 14,
+                                  fontSize: 15,
                                   fontWeight: 600,
                                   color: colors().ink,
                                   numberOfLines: 1,
@@ -719,11 +984,11 @@ export function MobileBotsTab(props: { w: Workspace }) {
                               >
                                 {b().spec().name}
                               </Text>
-                              <Text style={{ fontSize: 12, color: colors().muted, numberOfLines: 1 }}>
-                                {b().snippet() || b().spec().model || b().spec().agent}
+                              <Text style={{ fontSize: 12.5, color: colors().muted, numberOfLines: 1 }}>
+                                {b().snippet() || persona().tagline || b().spec().model || b().spec().agent}
                               </Text>
                             </View>
-                            <Icon name="chevronRight" size={14} color={colors().muted} />
+                            <Icon name="chevronRight" size={15} color={colors().muted} />
                           </View>
                         );
                       }}

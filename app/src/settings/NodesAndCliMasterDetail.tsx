@@ -307,7 +307,9 @@ export function NodesAndCliMasterDetail(props: {
         `${t('studio.localTag')} · ${tPolicy(w.info()!.node.security_mode)}`,
       );
     }
+    const pairedId = w.hasLocalHost() ? w.info()?.paired_id : null;
     for (const n of w.cloud.nodes()) {
+      if (pairedId && n.node_id === pairedId) continue;
       pushNode(
         n.node_id,
         n.display_name,

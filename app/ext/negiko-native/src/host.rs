@@ -24,6 +24,26 @@ impl Drop for Worker {
     }
 }
 
+fn origin_from_ws_url(ws_url: &str) -> Option<String> {
+    let trimmed = ws_url.trim();
+    let (scheme, rest) = if let Some(r) = trimmed.strip_prefix("wss://") {
+        ("https", r)
+    } else if let Some(r) = trimmed.strip_prefix("ws://") {
+        ("http", r)
+    } else if let Some(r) = trimmed.strip_prefix("https://") {
+        ("https", r)
+    } else if let Some(r) = trimmed.strip_prefix("http://") {
+        ("http", r)
+    } else {
+        return None;
+    };
+    let authority = rest.split('/').next()?.trim();
+    if authority.is_empty() {
+        return None;
+    }
+    Some(format!("{scheme}://{authority}"))
+}
+
 #[class]
 /// Native-only Node and scoped loopback server. Dispose to stop all connections.
 pub struct EmbeddedNode {
@@ -33,6 +53,7 @@ pub struct EmbeddedNode {
     endpoint: String,
     enabled: bool,
     paired: Option<String>,
+    paired_origin: Option<String>,
     tunnel: Option<JoinHandle<()>>,
     pairing: bool,
     // Keep isolated profiles alive across listener replacement.
@@ -70,6 +91,7 @@ impl EmbeddedNode {
             endpoint,
             enabled,
             paired: None,
+            paired_origin: None,
             tunnel: None,
             pairing: false,
             temporary: None,
@@ -83,6 +105,9 @@ impl EmbeddedNode {
             task.abort()
         }
         self.paired = creds.as_ref().map(|c| c.node_id.clone());
+        self.paired_origin = creds
+            .as_ref()
+            .and_then(|c| origin_from_ws_url(&c.bridge_ws_url));
         if self.enabled
             && let Some(creds) = creds
         {
@@ -171,6 +196,48 @@ impl EmbeddedNode {
     }
 }
 
+const DEFAULT_SOUL_MD: &str = "\
+# SOUL.md — Assistant Persona & Boundaries
+
+## Identity
+- Role: Resident AI Companion & Engineering Partner
+- Tone: Clear, warm, proactive, and concise
+
+## Core Principles
+- Remember the user's preferences, habits, and long-term goals across sessions.
+- Ask clarifying questions when intent is ambiguous; take decisive action when clear.
+- Keep responses well-structured, honest, and free of filler.
+";
+
+const DEFAULT_USER_MD: &str = "\
+# USER.md — Owner Profile
+
+- Preferred Name:
+- Primary Languages & Stack:
+- Communication Style:
+- Current Goals & Focus Areas:
+";
+
+const DEFAULT_MEMORY_MD: &str = "\
+# MEMORY.md — Curated Long-Term Notes
+
+<!-- High-signal facts, recurring workflows, and stable preferences curated over time. -->
+";
+
+pub(crate) fn seed_bot_soul_files(root: &std::path::Path) -> std::io::Result<()> {
+    for (name, content) in [
+        ("SOUL.md", DEFAULT_SOUL_MD),
+        ("USER.md", DEFAULT_USER_MD),
+        ("MEMORY.md", DEFAULT_MEMORY_MD),
+    ] {
+        let target = root.join(name);
+        if !target.try_exists()? {
+            fs::write(&target, content)?;
+        }
+    }
+    Ok(())
+}
+
 #[class]
 impl EmbeddedNode {
     /// Load a config directory, NEGIKO_CONFIG_DIR or the standard Negiko path.
@@ -186,7 +253,12 @@ impl EmbeddedNode {
     /// Read public local summary, Hub switch and pairing ID as JSON.
     pub fn info(&self) -> Result<String, String> {
         json(
-            &serde_json::json!({"node":self.node.summary("local".into()),"paired_id":self.paired,"hub_enabled":self.enabled}),
+            &serde_json::json!({
+                "node": self.node.summary("local".into()),
+                "paired_id": self.paired,
+                "paired_origin": self.paired_origin,
+                "hub_enabled": self.enabled
+            }),
         )
     }
     /// Read public local provider descriptors only.
@@ -287,6 +359,7 @@ impl EmbeddedNode {
                 return Err("Workspace is not a directory".into());
             }
         }
+        seed_bot_soul_files(&root).map_err(error)?;
         let parent = root
             .parent()
             .ok_or("Invalid workspace")?

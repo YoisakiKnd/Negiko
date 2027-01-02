@@ -2,50 +2,34 @@ import { Text, View, signal, type Signal } from 'nsh';
 import { Input } from 'nsh/base';
 import { Action, Field, Flag, Segments, Sheet, StyledSlider, row, wrap, label, card } from './kit';
 import { colors } from '../theme';
-import { t } from '../i18n';
+import { appLocale, t } from '../i18n';
 import type { Workspace } from '../workspace';
 import { newBot, type BotSpec, type Resident } from '../resident';
-import { joinPath } from '../studio';
-import type { FileEntry } from '../types';
+import {
+  BOT_AVATAR_COLORS,
+  BOT_AVATAR_ICONS,
+  BOT_BACKDROP_PRESETS,
+  EXPERT_TEMPLATES,
+  defaultMemoryMd,
+  defaultSoulMd,
+  defaultUserMd,
+  isValidHexColor,
+  type ExpertBotTemplate,
+} from '../botTemplates';
+import { BotAvatar, pickAvatarDataUrl } from './BotAvatar';
+import { MillerColumnExplorer } from './MillerColumnExplorer';
+import { Icon } from './icons';
+import { monoFont } from '../design/tokens';
 
-export const EXPERT_TEMPLATES = [
-  {
-    id: 'architect',
-    nameZh: '架构师',
-    nameEn: 'Architect',
-    badge: 'AR',
-    color: '#2563EB',
-    prompt:
-      'You are a Principal Systems Architect. Design clean module boundaries, strict wire contracts, and zero-conflict scalable architectures before coding.',
-  },
-  {
-    id: 'designer',
-    nameZh: '前端审美官',
-    nameEn: 'UI Aestheticist',
-    badge: 'UI',
-    color: '#7C3AED',
-    prompt:
-      'You are a High-Craft UI Designer & Frontend Engineer. Focus on spacing rhythm, clear visual hierarchy, dark-mode contrast, and responsive precision.',
-  },
-  {
-    id: 'security',
-    nameZh: '安全审计',
-    nameEn: 'Security Auditor',
-    badge: 'SC',
-    color: '#BE466E',
-    prompt:
-      'You are a Security Auditor. Inspect SSRF boundaries, credential redaction, command injection risks, and permission gates ruthlessly.',
-  },
-  {
-    id: 'qa',
-    nameZh: '测试专家',
-    nameEn: 'QA Engineer',
-    badge: 'QA',
-    color: '#0D9488',
-    prompt:
-      'You are a Verification & E2E QA Engineer. Write deterministic assertions, edge-case coverage, and verify every workflow end to end.',
-  },
-];
+export { EXPERT_TEMPLATES };
+
+function parseStartersInput(raw: string): string[] {
+  return raw
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .slice(0, 4);
+}
 
 export function Tune(props: { spec: Signal<BotSpec>; w?: Workspace }) {
   const { spec } = props;
@@ -220,45 +204,93 @@ export function BotEditor(props: { w: Workspace; bot?: Resident; close: () => vo
     model: choice?.model ?? '',
     provider_id: choice?.provider.provider_id ?? '',
   };
-  const spec = signal(start),
+  const spec = signal<BotSpec>(start),
     name = signal(start.name),
     badge = signal(start.badge),
+    tagline = signal(start.tagline ?? ''),
+    greeting = signal(start.greeting ?? ''),
+    startersText = signal((start.starters ?? []).join('\n')),
+    backdropHex = signal(start.backdrop ?? ''),
     folder = signal(start.workspace_dir),
     auto = signal(!bot && start.node_id === 'local'),
-    dirs = signal<FileEntry[]>([]),
+    selectedTemplate = signal<ExpertBotTemplate | null>(null),
     confirm = signal(false);
+
   const machine = () => nodes().find((n) => n.node_id === spec().node_id);
   const sshHosts = () => w.studio.allSshHosts(spec().node_id);
   const patch = (p: Partial<BotSpec>) => spec.update((s) => ({ ...s, ...p }));
-  const browse = (path: string) =>
-    w.run(async () => {
-      const sshId = spec().ssh_host_id;
-      const r = sshId
-        ? await w.studio.request(spec().node_id, {
-            op: 'sftp.list_dir',
-            ssh_host_id: sshId,
-            path,
-          })
-        : await w.studio.request(spec().node_id, { op: 'local.fs_tree', path });
-      if (r.op === 'sftp.entries') {
-        folder.set(r.path || path);
-        auto.set(false);
-        dirs.set(r.entries.filter((e) => e.is_dir));
-      } else if (r.op === 'local.fs_entries') {
-        folder.set(path);
-        auto.set(false);
-        dirs.set(r.entries.filter((e) => e.is_dir));
-      }
+
+  const applyTemplate = (tpl: ExpertBotTemplate) => {
+    const isZh = appLocale() === 'zh-CN';
+    const nextName = isZh ? tpl.nameZh : tpl.nameEn;
+    const nextTagline = isZh ? tpl.taglineZh : tpl.taglineEn;
+    const nextGreeting = isZh ? tpl.greetingZh : tpl.greetingEn;
+    const nextStarters = isZh ? tpl.startersZh : tpl.startersEn;
+    selectedTemplate.set(tpl);
+    name.set(nextName);
+    badge.set(tpl.badge);
+    tagline.set(nextTagline);
+    greeting.set(nextGreeting);
+    startersText.set(nextStarters.join('\n'));
+    backdropHex.set(tpl.backdrop);
+    patch({
+      color: tpl.color,
+      backdrop: tpl.backdrop,
+      avatar_icon: tpl.avatar_icon,
+      system_prompt: tpl.prompt,
+      tagline: nextTagline,
+      greeting: nextGreeting,
+      starters: nextStarters,
+      tools: true,
+      memory_tools: true,
+      web_tools: true,
     });
+  };
+
+  const uploadAvatar = () =>
+    void w.run(async () => {
+      const dataUrl = await pickAvatarDataUrl(w);
+      if (dataUrl) patch({ avatar_image: dataUrl });
+    });
+
   const save = () =>
     w.run(async () => {
-      await w.saveBot(
-        { ...spec(), name: name().trim(), badge: badge().slice(0, 2), workspace_dir: folder().trim() },
-        bot,
-        auto(),
-      );
+      const cleanHex = backdropHex().trim();
+      const nextSpec: BotSpec = {
+        ...spec(),
+        name: name().trim(),
+        badge: badge().slice(0, 2),
+        tagline: tagline().trim(),
+        greeting: greeting().trim(),
+        starters: parseStartersInput(startersText()),
+        backdrop: isValidHexColor(cleanHex) ? cleanHex : '',
+        workspace_dir: folder().trim(),
+      };
+      const loc = appLocale();
+      const tpl = selectedTemplate();
+      const seedSoul = auto()
+        ? {
+            soul: tpl
+              ? loc === 'zh-CN'
+                ? tpl.soulMarkdownZh
+                : tpl.soulMarkdownEn
+              : defaultSoulMd(nextSpec, loc),
+            user: defaultUserMd(loc),
+            memory: defaultMemoryMd(nextSpec, loc),
+          }
+        : undefined;
+      await w.saveBot(nextSpec, bot, auto(), seedSoul);
       close();
     });
+
+  const previewSpec = () => ({
+    name: name() || 'Bot',
+    badge: badge(),
+    color: spec().color,
+    avatar_image: spec().avatar_image,
+    avatar_icon: spec().avatar_icon,
+  });
+
   return (
     <Sheet title={bot ? t('editor.editBot') : t('editor.newBot')} close={close} notice={w.notice()}>
       <If when={!bot}>
@@ -270,49 +302,238 @@ export function BotEditor(props: { w: Workspace; bot?: Resident; close: () => vo
                 <Action
                   size="xs"
                   variant="subtle"
-                  icon="sparkles"
+                  icon={tpl().avatar_icon}
                   id={'expert-tpl-' + tpl().id}
-                  text={tpl().nameZh}
-                  on={() => {
-                    name.set(tpl().nameZh);
-                    badge.set(tpl().badge);
-                    patch({ color: tpl().color, system_prompt: tpl().prompt, tools: true });
-                  }}
+                  active={selectedTemplate()?.id === tpl().id}
+                  text={appLocale() === 'zh-CN' ? tpl().nameZh : tpl().nameEn}
+                  on={() => applyTemplate(tpl())}
                 />
               )}
             </Each>
           </View>
         </View>
       </If>
-      <View style={row}>
+
+      {/* Avatar Live Preview + Name / Badge */}
+      <View style={{ ...row, gap: 12, alignItems: 'flex-end' }}>
+        <BotAvatar spec={previewSpec()} size={48} radius={13} />
         <View style={{ flex: 1 }}>
           <Field title={t('editor.name')} id="bot-name" value={name} submit={save} />
         </View>
-        <View style={{ width: 94 }}>
+        <View style={{ width: 88 }}>
           <Field title={t('editor.badge')} id="bot-badge" value={badge} placeholder="AB" />
         </View>
       </View>
-      <View style={row}>
-        <Text style={label}>{t('editor.avatar')}</Text>
-        <Each of={['#2563EB', '#0D9488', '#7C3AED', '#BE466E', '#C26328', '#475569']}>
-          {(c) => (
-            <View
-              role="button"
-              accessibilityLabel={t('editor.colorLabel', { c: c() })}
-              onPress={() => patch({ color: c() })}
+
+      {/* Visual Identity: Custom Avatar Image, Vector Icon, Accent & Atmospheric Backdrop */}
+      <View style={{ ...card, gap: 10 }}>
+        <View style={{ ...row, gap: 8, flexWrap: 'wrap' }}>
+          <Text style={label}>{t('editor.avatarImage')}</Text>
+          <Action
+            size="xs"
+            variant="subtle"
+            icon="image"
+            id="bot-avatar-upload-btn"
+            text={t('editor.uploadAvatar')}
+            on={uploadAvatar}
+          />
+          <If when={spec().avatar_image}>
+            <Action
+              size="xs"
+              variant="ghost"
+              icon="close"
+              id="bot-avatar-clear-btn"
+              text={t('editor.clearAvatar')}
+              on={() => patch({ avatar_image: '' })}
+            />
+          </If>
+        </View>
+
+        <View style={{ gap: 5 }}>
+          <Text style={label}>{t('editor.avatarIcon')}</Text>
+          <View style={{ ...wrap, gap: 5 }}>
+            <Action
+              size="xs"
+              variant="subtle"
+              id="bot-icon-none"
+              active={!spec().avatar_icon}
+              text={t('editor.iconBadgeMode')}
+              on={() => patch({ avatar_icon: '' })}
+            />
+            <Each of={BOT_AVATAR_ICONS} key={(g) => g}>
+              {(g) => (
+                <View
+                  role="button"
+                  testID={'bot-icon-' + g()}
+                  accessibilityLabel={g()}
+                  onPress={() => patch({ avatar_icon: g() })}
+                  hoverStyle={{ backgroundColor: colors().hover }}
+                  style={{
+                    width: 28,
+                    height: 28,
+                    borderRadius: 7,
+                    borderWidth: spec().avatar_icon === g() ? 1.5 : 1,
+                    borderColor: spec().avatar_icon === g() ? colors().ink : colors().line,
+                    backgroundColor:
+                      spec().avatar_icon === g() ? colors().activeRow : colors().subtle,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <Icon name={g()} size={14} color={colors().ink} />
+                </View>
+              )}
+            </Each>
+          </View>
+        </View>
+
+        <View style={{ ...row, gap: 8, flexWrap: 'wrap' }}>
+          <Text style={label}>{t('editor.avatar')}</Text>
+          <Each of={BOT_AVATAR_COLORS}>
+            {(c) => (
+              <View
+                role="button"
+                accessibilityLabel={t('editor.colorLabel', { c: c() })}
+                onPress={() => patch({ color: c() })}
+                style={{
+                  height: 24,
+                  width: 24,
+                  borderRadius: 12,
+                  backgroundColor: c(),
+                  borderWidth: spec().color === c() ? 2 : 0,
+                  borderColor: colors().ink,
+                  cursor: 'pointer',
+                }}
+              />
+            )}
+          </Each>
+        </View>
+
+        <View style={{ gap: 6 }}>
+          <View style={{ ...row, gap: 8 }}>
+            <Text style={label}>{t('editor.backdrop')}</Text>
+            <Input
+              testID="bot-backdrop-hex"
+              placeholder="#8B5CF6"
+              value={backdropHex()}
+              onChange={(e) => {
+                backdropHex.set(e.value);
+                const raw = e.value.trim();
+                if (!raw || isValidHexColor(raw)) {
+                  patch({ backdrop: raw });
+                }
+              }}
               style={{
-                height: 27,
-                width: 27,
-                borderRadius: 14,
-                backgroundColor: c(),
-                borderWidth: spec().color === c() ? 2 : 0,
-                borderColor: colors().ink,
+                width: 92,
+                height: 24,
+                paddingHorizontal: 7,
+                borderRadius: 6,
+                borderWidth: 1,
+                borderColor: colors().line,
+                backgroundColor: colors().canvas,
+                color: colors().ink,
+                placeholderColor: colors().muted,
+                fontFamily: monoFont(),
+                fontSize: 11,
               }}
             />
-          )}
-        </Each>
+          </View>
+          <View style={{ ...wrap, gap: 6 }}>
+            <Each of={BOT_BACKDROP_PRESETS} key={(p) => p.hex || 'none'}>
+              {(preset, idx) => {
+                const active = () => (backdropHex().trim() || '') === preset().hex;
+                return (
+                  <View
+                    role="button"
+                    testID={'bot-backdrop-' + idx()}
+                    accessibilityLabel={appLocale() === 'zh-CN' ? preset().nameZh : preset().nameEn}
+                    onPress={() => {
+                      backdropHex.set(preset().hex);
+                      patch({ backdrop: preset().hex });
+                    }}
+                    hoverStyle={{ borderColor: colors().ink }}
+                    style={{
+                      ...row,
+                      height: 24,
+                      paddingHorizontal: 8,
+                      gap: 5,
+                      borderRadius: 7,
+                      borderWidth: active() ? 1.5 : 1,
+                      borderColor: active() ? colors().ink : colors().line,
+                      backgroundColor: preset().hex ? preset().hex + '22' : colors().subtle,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <View
+                      style={{
+                        width: 10,
+                        height: 10,
+                        borderRadius: 5,
+                        backgroundColor: preset().hex || colors().muted,
+                      }}
+                    />
+                    <Text style={{ fontSize: 11, color: colors().ink }}>
+                      {appLocale() === 'zh-CN' ? preset().nameZh : preset().nameEn}
+                    </Text>
+                  </View>
+                );
+              }}
+            </Each>
+          </View>
+        </View>
       </View>
-      <View style={card}>
+
+      {/* Companion Persona: Tagline, Greeting, Starters */}
+      <View style={{ ...card, gap: 8 }}>
+        <Field
+          title={t('editor.tagline')}
+          id="bot-tagline"
+          value={tagline}
+          placeholder={t('editor.taglinePlaceholder')}
+        />
+        <View style={{ gap: 4 }}>
+          <Text style={label}>{t('editor.greeting')}</Text>
+          <Input
+            testID="bot-greeting"
+            multiline
+            placeholder={t('editor.greetingPlaceholder')}
+            value={greeting()}
+            onChange={(e) => greeting.set(e.value)}
+            style={{
+              height: 52,
+              padding: 8,
+              borderRadius: 8,
+              backgroundColor: colors().canvas,
+              color: colors().ink,
+              placeholderColor: colors().muted,
+              fontSize: 12.5,
+            }}
+          />
+        </View>
+        <View style={{ gap: 4 }}>
+          <Text style={label}>{t('editor.starters')}</Text>
+          <Input
+            testID="bot-starters"
+            multiline
+            placeholder={t('editor.startersPlaceholder')}
+            value={startersText()}
+            onChange={(e) => startersText.set(e.value)}
+            style={{
+              height: 62,
+              padding: 8,
+              borderRadius: 8,
+              backgroundColor: colors().canvas,
+              color: colors().ink,
+              placeholderColor: colors().muted,
+              fontSize: 12,
+            }}
+          />
+        </View>
+      </View>
+
+      {/* Machine & Miller Column Workspace Selector */}
+      <View style={{ ...card, gap: 8 }}>
         <Text style={label}>{t('editor.targetMachine')}</Text>
         <View style={wrap}>
           <Each of={nodes()}>
@@ -324,8 +545,7 @@ export function BotEditor(props: { w: Workspace; bot?: Resident; close: () => vo
                 on={() => {
                   patch({ node_id: n().node_id, agent: n().agents[0] ?? '' });
                   folder.set(n().allowed_roots[0] ?? '');
-                  auto.set(n().node_id === 'local');
-                  dirs.set([]);
+                  auto.set(!bot && n().node_id === 'local');
                 }}
               />
             )}
@@ -347,7 +567,6 @@ export function BotEditor(props: { w: Workspace; bot?: Resident; close: () => vo
                 patch({ ssh_host_id: null });
                 folder.set(machine()?.allowed_roots[0] ?? '');
                 auto.set(!bot && spec().node_id === 'local');
-                dirs.set([]);
               }}
             />
             <Each of={sshHosts()} key={(item) => item.host.id}>
@@ -362,7 +581,6 @@ export function BotEditor(props: { w: Workspace; bot?: Resident; close: () => vo
                     patch({ ssh_host_id: item().host.id });
                     auto.set(false);
                     folder.set(item().host.default_dir || '~/work');
-                    dirs.set([]);
                   }}
                 />
               )}
@@ -370,65 +588,48 @@ export function BotEditor(props: { w: Workspace; bot?: Resident; close: () => vo
           </View>
         </If>
         <If when={spec().node_id === 'local' && !spec().ssh_host_id}>
-          <Flag
-            id="Auto-create dedicated folder"
-            text={t('editor.autoFolder')}
-            checked={auto()}
-            set={(v) => auto.set(v)}
-          />
-          <Action
-            icon="folderOpen"
-            id="Browse local folder…"
-            text={t('editor.browseLocal')}
-            on={() =>
-              w.run(async () => {
-                const path = await w.host!.chooseDirectory();
-                if (path) {
-                  auto.set(false);
-                  folder.set(path);
-                }
-              })
-            }
-          />
+          <View style={{ ...row, gap: 10, flexWrap: 'wrap' }}>
+            <Flag
+              id="Auto-create dedicated folder"
+              text={t('editor.autoFolder')}
+              checked={auto()}
+              set={(v) => auto.set(v)}
+            />
+            <Action
+              size="xs"
+              variant="subtle"
+              icon="folderOpen"
+              id="Browse local folder…"
+              text={t('editor.browseLocal')}
+              on={() =>
+                w.run(async () => {
+                  const path = await w.host!.chooseDirectory();
+                  if (path) {
+                    auto.set(false);
+                    folder.set(path);
+                  }
+                })
+              }
+            />
+          </View>
         </If>
         <If when={!auto() || !!spec().ssh_host_id}>
-          <Field title={t('editor.dedicatedWorkspace')} value={folder} id="bot-workspace" />
-          <If when={!spec().ssh_host_id}>
-            <View style={wrap}>
-              <Each of={machine()?.allowed_roots}>
-                {(r) => <Action icon="folder" text={r()} on={() => browse(r())} />}
-              </Each>
-            </View>
-          </If>
-          <View style={wrap}>
-            <Each of={dirs()}>
-              {(d) => (
-                <Action icon="folder" text={d().name} on={() => browse(joinPath(folder(), d().name))} />
-              )}
-            </Each>
-          </View>
-          <Action
-            id="Create subfolder"
-            text={t('editor.createSubfolder')}
-            icon="plus"
-            on={() =>
-              w.run(async () => {
-                const sshId = spec().ssh_host_id;
-                await w.studio.request(
-                  spec().node_id,
-                  sshId
-                    ? { op: 'sftp.mkdir', ssh_host_id: sshId, path: folder() }
-                    : { op: 'local.mkdir', path: folder() },
-                );
-                dirs.set([]);
-              })
-            }
+          <Text style={label}>{t('editor.dedicatedWorkspace')}</Text>
+          <MillerColumnExplorer
+            w={w}
+            nodeId={() => spec().node_id}
+            sshHostId={() => spec().ssh_host_id ?? null}
+            cwd={folder}
+            height={230}
+            pathInputId="bot-workspace"
+            newFolderConfirmId="Create subfolder"
           />
           <If when={spec().node_id === 'local' && !spec().ssh_host_id}>
             <Text style={label}>{t('editor.grantHint')}</Text>
           </If>
         </If>
       </View>
+
       <Segments
         items={['3-API Endpoint', 'ACP CLI Agent']}
         labels={{

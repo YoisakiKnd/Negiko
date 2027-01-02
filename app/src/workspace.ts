@@ -1,4 +1,11 @@
-import { Resident, newBot, type BotSpec, type RecordBot } from './resident';
+import {
+  Resident,
+  mergeBotRecords,
+  newBot,
+  recordBotMessageCount,
+  type BotSpec,
+  type RecordBot,
+} from './resident';
 import { inside } from './sessions';
 import { Studio } from './studio';
 import { TerminalPool } from './terminalPool';
@@ -215,6 +222,8 @@ export type Detail = {
   tokensPerSec?: number;
   savedTokens?: number;
   usage?: import('./types').Usage | null;
+  recalledMemories?: import('./types').MemoryItem[];
+  memoryUpdated?: boolean;
 };
 export type Draft = Detail & { reason: string; text: string; since?: number; model: string; firstTokenAt?: number };
 type Command =
@@ -254,6 +263,7 @@ export class Workspace {
   readonly sidebarVisible = signal(true);
   readonly studioInspector = signal(false);
   readonly studioInspectorTouched = signal(false);
+  readonly botSoulDrawerOpen = signal(false);
   readonly inspectorTab = signal<InspectorTab>('Files');
   readonly monitorAlertsEnabled = signal(true);
   readonly monitorAlertThreshold = signal(90);
@@ -974,6 +984,11 @@ export class Workspace {
   readonly host?: Native.EmbeddedNode;
   private api?: Hub;
   private closed = false;
+  private syncingBots = false;
+  private botSyncPending = false;
+  private botSyncPromise: Promise<void> | null = null;
+  private lastBotSyncAt = 0;
+  private botSyncTimer?: ReturnType<typeof setInterval>;
   constructor(dial?: Dial, native = Native.Protocol.isNativeHost()) {
     const make = (mode: Mode) =>
       new Transport(
@@ -1096,18 +1111,44 @@ export class Workspace {
       // local providers, CLI agents, or project trees.
       void this.refreshProviders().catch(() => {});
       void this.refreshUsage();
+      if (this.hasOriginMismatch() && this.isThisMachineConnectedToCloud()) {
+        void this.connectThisMachineToCloud().catch(() => {});
+      } else {
+        void this.syncBotsWithHub().catch(() => {});
+        void this.studio.syncLocalSessionsToHub().catch(() => {});
+      }
+      this.startBotSyncTimer();
       return;
     }
     await this.switchMode('Cloud');
     void this.refreshUsage();
   }
+  private startBotSyncTimer() {
+    this.stopBotSyncTimer();
+    this.botSyncTimer = setInterval(() => {
+      if (this.closed || !this.api || this.mode() !== 'Local' || !this.hasLocalHost()) return;
+      if (!this.uiActive() || this.bots().some((b) => b.running())) return;
+      if (Date.now() - this.lastBotSyncAt < 24_000) return;
+      void this.syncBotsWithHub().catch(() => {});
+    }, 25_000);
+  }
+  private stopBotSyncTimer() {
+    if (this.botSyncTimer) {
+      clearInterval(this.botSyncTimer);
+      this.botSyncTimer = undefined;
+    }
+  }
   route(nodeId: string) {
-    return nodeId === 'local'
+    const isLocalMachine =
+      nodeId === 'local' ||
+      (Boolean(this.host) && Boolean(this.info()?.paired_id) && nodeId === this.info()!.paired_id);
+    return isLocalMachine
       ? { link: this.local, target: null }
       : { link: this.cloud, target: nodeId };
   }
   close() {
     this.closed = true;
+    this.stopBotSyncTimer();
     this.studio.close();
     this.resetRoster();
     this.local.close();
@@ -1230,6 +1271,15 @@ export class Workspace {
       : this.cloud.nodes();
     return [...this.local.nodes(), ...remote].filter((n) => n.online);
   }
+  hasOriginMismatch(): boolean {
+    const pairedOrigin = this.info()?.paired_origin;
+    if (!this.host || !this.info()?.paired_id || !pairedOrigin) return false;
+    try {
+      return hubOrigin(pairedOrigin) !== hubOrigin(this.origin());
+    } catch {
+      return pairedOrigin !== this.origin();
+    }
+  }
   isThisMachineConnectedToCloud(): boolean {
     return Boolean(
       this.host &&
@@ -1240,6 +1290,14 @@ export class Workspace {
   }
   async connectThisMachineToCloud() {
     if (!this.host || !this.api || this.closed) return;
+    if (this.hasOriginMismatch()) {
+      const oldId = this.info()?.paired_id;
+      if (oldId) {
+        await this.api.api('nodes/' + encodeURIComponent(oldId), 'DELETE').catch(() => {});
+      }
+      this.host.unpair();
+      this.refreshLocal();
+    }
     if (!this.info()?.paired_id) {
       const ticket = await this.hub.api<{ code: string }>('nodes/pair/create', 'POST');
       if (this.closed) return;
@@ -1251,6 +1309,128 @@ export class Workspace {
     }
     await this.cloud.send({ op: 'node.list' }).catch(() => {});
     void this.refreshUsage();
+    await this.syncBotsWithHub().catch(() => {});
+    void this.studio.syncLocalSessionsToHub().catch(() => {});
+  }
+  syncBotsWithHub(): Promise<void> {
+    if (!this.hasLocalHost() || !this.api || this.mode() !== 'Local' || this.closed) {
+      return Promise.resolve();
+    }
+    if (this.syncingBots) {
+      this.botSyncPending = true;
+      return this.botSyncPromise ?? Promise.resolve();
+    }
+    const run = async () => {
+      this.syncingBots = true;
+      try {
+        do {
+          this.botSyncPending = false;
+          await this.runSingleBotSync();
+        } while (this.botSyncPending && !this.closed && this.api && this.mode() === 'Local');
+      } finally {
+        this.syncingBots = false;
+        this.botSyncPromise = null;
+      }
+    };
+    this.botSyncPromise = run();
+    return this.botSyncPromise;
+  }
+  private async runSingleBotSync() {
+    if (!this.hasLocalHost() || !this.api || this.mode() !== 'Local' || this.closed) return;
+    const api = this.api;
+    const pairedId = this.info()?.paired_id ?? null;
+    const remoteRecords = await api.api<RecordBot[]>('bots');
+    if (api !== this.api || this.closed || !Array.isArray(remoteRecords)) return;
+    this.lastBotSyncAt = Date.now();
+
+    const normalizeForLocal = (rec: RecordBot, existingLocal?: Resident): RecordBot => {
+      if (existingLocal?.spec().node_id === 'local') {
+        return { ...rec, node_id: 'local' };
+      }
+      if (pairedId && rec.node_id === pairedId) {
+        return { ...rec, node_id: 'local' };
+      }
+      return rec;
+    };
+
+    const localBots = this.bots();
+    const isFreshDefaultEmpty =
+      localBots.length === 1 &&
+      localBots[0].spec().name === 'Negiko' &&
+      localBots[0].totalMessageCount() === 0 &&
+      !localBots[0].running();
+    const remoteHasHistory = remoteRecords.some((r) => recordBotMessageCount(r) > 0);
+
+    if (isFreshDefaultEmpty && remoteHasHistory) {
+      const placeholder = localBots[0];
+      placeholder.dispose();
+      const hydrated = remoteRecords.map((r) => new Resident(this, normalizeForLocal(r)));
+      this.bots.set(hydrated);
+      if (hydrated[0]) await this.select(hydrated[0]);
+      await Storage.setItem(rosterKey, JSON.stringify(hydrated.map((b) => b.record(true))));
+      return;
+    }
+
+    const byLocalId = new Map(localBots.map((b) => [b.spec().id, b]));
+    const byRemoteId = new Map(remoteRecords.map((r) => [r.id, r]));
+    let localChanged = false;
+    const uploads: RecordBot[] = [];
+
+    for (const bot of localBots) {
+      const remote = byRemoteId.get(bot.spec().id);
+      if (!remote) {
+        uploads.push(bot.recordForHub(pairedId));
+        continue;
+      }
+      const normRemote = normalizeForLocal(remote, bot);
+      const localRec = bot.record(true);
+      const { merged, localChanged: changedLocally, needsUpload } = mergeBotRecords(
+        localRec,
+        normRemote,
+      );
+      const needsPairedNodeMigration = Boolean(
+        pairedId && bot.spec().node_id === 'local' && remote.node_id !== pairedId,
+      );
+
+      if (!bot.running() && changedLocally) {
+        bot.applySyncedRecord(merged);
+        localChanged = true;
+      }
+      if (needsUpload || needsPairedNodeMigration) {
+        uploads.push(bot.recordForHub(pairedId));
+      }
+    }
+
+    const appended: Resident[] = [];
+    for (const rec of remoteRecords) {
+      if (!byLocalId.has(rec.id)) {
+        appended.push(new Resident(this, normalizeForLocal(rec)));
+      }
+    }
+    if (appended.length) {
+      this.bots.update((list) => [...list, ...appended]);
+      if (!this.selected() && this.bots()[0]) await this.select(this.bots()[0]);
+      localChanged = true;
+    }
+
+    if (localChanged) {
+      await Storage.setItem(rosterKey, JSON.stringify(this.bots().map((b) => b.record(true))));
+    }
+    for (const payload of uploads) {
+      await api.api('bots', 'POST', payload).catch((err) => {
+        this.notifyHubBotSyncError(err);
+      });
+    }
+  }
+  private notifyHubBotSyncError(err: unknown) {
+    const text = err instanceof Error ? err.message : String(err);
+    if (/\b413\b|too large|payload|invalid/i.test(text)) {
+      this.pushToast({
+        title: 'Cloud sync rejected Bot update',
+        detail: text.slice(0, 140),
+        tone: 'warning',
+      });
+    }
   }
   async setThisMachineCloudAccess(enabled: boolean) {
     if (!this.host) return;
@@ -1298,6 +1478,8 @@ export class Workspace {
     this.account.set(await this.hub.api<User>('auth/me'));
     await this.refreshProviders();
     await this.refreshUsage();
+    await this.syncBotsWithHub().catch(() => {});
+    void this.studio.syncLocalSessionsToHub().catch(() => {});
   }
   async policy(mode: Policy) {
     try {
@@ -1325,13 +1507,16 @@ export class Workspace {
       if (
         this.hasLocalHost() &&
         opts?.autoConnectLocal !== false &&
-        (!this.info()?.paired_id || this.info()?.node.security_mode === 'local_only')
+        (!this.info()?.paired_id ||
+          this.info()?.node.security_mode === 'local_only' ||
+          this.hasOriginMismatch())
       ) {
         await this.connectThisMachineToCloud().catch(() => {});
       }
     }
   }
   private async forgetSession() {
+    this.stopBotSyncTimer();
     this.resetRoster();
     this.studio.reset('Cloud');
     this.cloud.close();
@@ -1398,20 +1583,48 @@ export class Workspace {
   async select(b: Resident) {
     this.selected.set(b);
     await b.restore();
+    if (
+      this.hasLocalHost() &&
+      this.api &&
+      this.mode() === 'Local' &&
+      !b.running() &&
+      Date.now() - this.lastBotSyncAt > 4_000
+    ) {
+      void this.syncBotsWithHub().catch(() => {});
+    }
   }
   persist(bot: Resident) {
     if (!this.bots().includes(bot)) return Promise.resolve();
-    const api = this.mode() === 'Cloud' ? this.hub : null;
-    const data = api ? bot.record(false) : this.bots().map((b) => b.record(true));
+    const isCloudMode = this.mode() === 'Cloud';
+    const api = isCloudMode ? this.hub : null;
+    const data = isCloudMode ? bot.recordForHub(this.info()?.paired_id) : this.bots().map((b) => b.record(true));
+    const hubMirror = !isCloudMode && this.api ? this.api : null;
+    const hubPayload = hubMirror ? bot.recordForHub(this.info()?.paired_id) : null;
     const next = this.writes.then(async () => {
       if (api) await api.api('bots', 'POST', data);
-      else await Storage.setItem(rosterKey, JSON.stringify(data));
+      else {
+        await Storage.setItem(rosterKey, JSON.stringify(data));
+        if (hubMirror && hubPayload) {
+          await hubMirror.api('bots', 'POST', hubPayload).catch((err) => {
+            this.notifyHubBotSyncError(err);
+          });
+        }
+      }
     });
     this.writes = next.catch((e) => this.fail(e));
     return next;
   }
-  async saveBot(spec: BotSpec, existing?: Resident, auto = false) {
-    const node = this.link.nodes().find((n) => n.online && n.node_id === spec.node_id);
+  async saveBot(
+    spec: BotSpec,
+    existing?: Resident,
+    auto = false,
+    seedSoul?: { soul?: string; user?: string; memory?: string },
+  ) {
+    const effectiveNodeId =
+      this.host && this.info()?.paired_id && spec.node_id === this.info()!.paired_id
+        ? 'local'
+        : spec.node_id;
+    const node = this.link.nodes().find((n) => n.online && n.node_id === effectiveNodeId);
     const sshHostId = spec.ssh_host_id?.trim() || null;
     spec = { ...spec, ssh_host_id: sshHostId };
     if (
@@ -1507,6 +1720,7 @@ export class Workspace {
       )
         bot.resetSession();
       bot.spec.set(spec);
+      bot.updated.set(Date.now());
     } else this.bots.set([bot, ...this.bots()]);
     try {
       await this.persist(bot);
@@ -1515,12 +1729,38 @@ export class Workspace {
       else this.bots.update((l) => l.filter((b) => b !== bot));
       throw e;
     }
+    if (auto && seedSoul && spec.workspace_dir && !spec.ssh_host_id) {
+      const base = spec.workspace_dir.replace(/[\\/]+$/, '');
+      const sep = base.includes('\\') ? '\\' : '/';
+      const entries: [string, string | undefined][] = [
+        ['SOUL.md', seedSoul.soul],
+        ['USER.md', seedSoul.user],
+        ['MEMORY.md', seedSoul.memory],
+      ];
+      for (const [fname, content] of entries) {
+        if (!content?.trim()) continue;
+        try {
+          await this.studio.request(spec.node_id, {
+            op: 'local.fs_save',
+            path: base + sep + fname,
+            content,
+            expected_sha256: null,
+          });
+        } catch {
+          /* Best-effort seeding for dedicated workspaces */
+        }
+      }
+    }
     await this.select(bot);
   }
   async deleteBot(b: Resident) {
     if (b.running()) throw Error('Stop this Bot first');
     await this.writes;
-    if (this.mode() === 'Cloud') await this.hub.api('bots/' + encodeURIComponent(b.spec().id), 'DELETE');
+    if (this.mode() === 'Cloud') {
+      await this.hub.api('bots/' + encodeURIComponent(b.spec().id), 'DELETE');
+    } else if (this.api) {
+      await this.api.api('bots/' + encodeURIComponent(b.spec().id), 'DELETE').catch(() => {});
+    }
     b.dispose();
     this.bots.update((l) => l.filter((x) => x !== b));
     if (this.mode() === 'Local')
@@ -1543,9 +1783,6 @@ export class Workspace {
           if (!this.mobileTargetNodeId()) {
             const firstOnline = onlineDesktop ?? p.nodes.find((n) => n.online);
             if (firstOnline) this.mobileTargetNodeId.set(firstOnline.node_id);
-          }
-          if (onlineDesktop) {
-            void this.ensureHubMobileEnrolled(onlineDesktop.node_id).catch(() => {});
           }
         }
         void this.refreshTokenSavings();

@@ -83,6 +83,38 @@ struct Claim {
     os_info: String,
 }
 
+fn forwarded_is_https(headers: &HeaderMap) -> bool {
+    if let Some(raw) = headers.get("x-forwarded-proto").and_then(|v| v.to_str().ok())
+        && let Some(first) = raw.split(',').next()
+        && first.trim().eq_ignore_ascii_case("https")
+    {
+        return true;
+    }
+    if let Some(raw) = headers.get("forwarded").and_then(|v| v.to_str().ok())
+        && let Some(first_hop) = raw.split(',').next()
+    {
+        for part in first_hop.split(';') {
+            let trimmed = part.trim();
+            if let Some((k, v)) = trimmed.split_once('=')
+                && k.trim().eq_ignore_ascii_case("proto")
+                && v.trim().trim_matches('"').eq_ignore_ascii_case("https")
+            {
+                return true;
+            }
+        }
+    }
+    if let Some(raw) = headers.get("cf-visitor").and_then(|v| v.to_str().ok())
+        && let Ok(parsed) = serde_json::from_str::<Value>(raw)
+        && parsed
+            .get("scheme")
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.eq_ignore_ascii_case("https"))
+    {
+        return true;
+    }
+    false
+}
+
 async fn claim(
     State(app): State<App>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
@@ -100,10 +132,7 @@ async fn claim(
         if host.as_str().contains('@') {
             return Err(INVALID);
         }
-        let scheme = if headers
-            .get("x-forwarded-proto")
-            .is_some_and(|v| v == "https")
-        {
+        let scheme = if forwarded_is_https(&headers) {
             "wss"
         } else {
             "ws"
@@ -114,6 +143,33 @@ async fn claim(
         return Err(INVALID);
     }
     let uid = app.pairing.lock().await.consume(addr.ip(), &c.code)?;
+    // Clean up stale offline zombie entries for the same owner + OS + name (or legacy default "Negiko")
+    let candidates: Vec<(String,)> = sqlx::query_as(
+        "SELECT node_id FROM paired_nodes
+         WHERE owner_user_id=? AND os_info=? AND (display_name=? OR display_name='Negiko')",
+    )
+    .bind(&uid)
+    .bind(&c.os_info)
+    .bind(&c.display_name)
+    .fetch_all(&app.db)
+    .await?;
+    if !candidates.is_empty() {
+        let offline_ids: Vec<String> = {
+            let relay = app.relay.lock().await;
+            candidates
+                .into_iter()
+                .map(|(id,)| id)
+                .filter(|id| !relay.is_online(id))
+                .collect()
+        };
+        for old_id in offline_ids {
+            let _ = sqlx::query("DELETE FROM paired_nodes WHERE node_id=? AND owner_user_id=?")
+                .bind(&old_id)
+                .bind(&uid)
+                .execute(&app.db)
+                .await;
+        }
+    }
     let node_id = format!("node_{}", Uuid::new_v4());
     let token = crypto::token("ngk_node_");
     sqlx::query(
@@ -173,5 +229,35 @@ mod tests {
         let code = pairing.issue("b".into()).unwrap();
         assert_eq!(pairing.consume(ip, &code).unwrap(), "b");
         assert!(pairing.consume(ip, &code).is_err());
+    }
+
+    #[test]
+    fn forwarded_https_detection_supports_multihop_rfc7239_and_cloudflare() {
+        let mut h = HeaderMap::new();
+        assert!(!forwarded_is_https(&h));
+
+        h.insert("x-forwarded-proto", "https, http".parse().unwrap());
+        assert!(forwarded_is_https(&h));
+
+        let mut h2 = HeaderMap::new();
+        h2.insert("x-forwarded-proto", "http, https".parse().unwrap());
+        assert!(!forwarded_is_https(&h2));
+
+        let mut h3 = HeaderMap::new();
+        h3.insert(
+            "forwarded",
+            "for=203.0.113.10;proto=https;host=hub.example.com"
+                .parse()
+                .unwrap(),
+        );
+        assert!(forwarded_is_https(&h3));
+
+        let mut h4 = HeaderMap::new();
+        h4.insert("cf-visitor", r#"{"scheme":"https"}"#.parse().unwrap());
+        assert!(forwarded_is_https(&h4));
+
+        let mut h5 = HeaderMap::new();
+        h5.insert("cf-visitor", r#"{"scheme":"http"}"#.parse().unwrap());
+        assert!(!forwarded_is_https(&h5));
     }
 }

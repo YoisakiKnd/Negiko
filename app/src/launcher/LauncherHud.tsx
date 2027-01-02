@@ -23,6 +23,11 @@ import {
 import { MachineColumn } from './MachineColumn';
 import { DirectoryColumn } from './DirectoryColumn';
 import { HarnessColumn } from './HarnessColumn';
+import {
+  computeColumnChain,
+  normalizeDirPath,
+  sortFileEntries,
+} from '../components/MillerColumnExplorer';
 
 export function LauncherHud(props: { s: Studio; target: LaunchTarget; close: () => void }) {
   const { s, target, close } = props;
@@ -54,6 +59,7 @@ export function LauncherHud(props: { s: Studio; target: LaunchTarget; close: () 
   const currentDir = signal(initialPath);
   const selectedPath = signal(initialPath);
   const folders = signal<FileEntry[]>([]);
+  const columnEntries = signal<Record<string, FileEntry[]>>({});
   const loadingDir = signal(false);
   const dirError = signal('');
   const addingFolder = signal(false);
@@ -98,6 +104,30 @@ export function LauncherHud(props: { s: Studio; target: LaunchTarget; close: () 
     }).catch(() => {});
   };
 
+  const fetchColumnEntries = async (mach: MachineOption, path: string): Promise<{ resolved: string; entries: FileEntry[] } | null> => {
+    const norm = normalizeDirPath(path);
+    if (!mach.online || !norm) return null;
+    try {
+      const reply = mach.sshHost
+        ? await s.request(mach.nodeId, { op: 'sftp.list_dir', ssh_host_id: mach.sshHost.id, path: norm })
+        : await s.request(mach.nodeId, { op: 'local.fs_tree', path: norm });
+      if (reply.op === 'sftp.entries') {
+        const resolved = normalizeDirPath(reply.path || norm);
+        const sorted = sortFileEntries(reply.entries);
+        columnEntries.update((m) => ({ ...m, [`${mach.key}|${resolved}`]: sorted }));
+        return { resolved, entries: sorted };
+      }
+      if (reply.op === 'local.fs_entries') {
+        const sorted = sortFileEntries(reply.entries);
+        columnEntries.update((m) => ({ ...m, [`${mach.key}|${norm}`]: sorted }));
+        return { resolved: norm, entries: sorted };
+      }
+    } catch {
+      /* ignore optional preview/ancestor fetch failures */
+    }
+    return null;
+  };
+
   let browseSeq = 0;
   const browseDir = async (mach: MachineOption, path: string, selectOverride?: string) => {
     if (!mach.online || !path) { folders.set([]); return; }
@@ -109,15 +139,32 @@ export function LauncherHud(props: { s: Studio; target: LaunchTarget; close: () 
         : await s.request(mach.nodeId, { op: 'local.fs_tree', path });
       if (seq !== browseSeq) return;
       if (reply.op === 'sftp.entries') {
-        const resolved = reply.path || path;
+        const resolved = normalizeDirPath(reply.path || path);
+        const sorted = sortFileEntries(reply.entries);
         currentDir.set(resolved);
         if (!selectOverride) selectedPath.set(resolved);
-        folders.set(reply.entries.filter((e) => e.is_dir));
+        folders.set(sorted.filter((e) => e.is_dir));
+        columnEntries.update((m) => ({ ...m, [`${mach.key}|${resolved}`]: sorted }));
       } else if (reply.op === 'local.fs_entries') {
-        const dirs = reply.entries.filter((e) => e.is_dir);
+        const norm = normalizeDirPath(path);
+        const sorted = sortFileEntries(reply.entries);
+        const dirs = sorted.filter((e) => e.is_dir);
         folders.set(dirs);
+        columnEntries.update((m) => ({ ...m, [`${mach.key}|${norm}`]: sorted }));
         probeGit(mach, selectOverride ?? path);
         for (const d of dirs.slice(0, 6)) probeGit(mach, joinPath(path, d.name));
+        // Cascade-load ancestor columns and preview column silently
+        const roots = mach.node.allowed_roots.map(normalizeDirPath).filter(Boolean);
+        const chain = computeColumnChain(roots, norm).columns;
+        const snapshot = columnEntries();
+        for (const col of chain) {
+          if (col !== norm && !snapshot[`${mach.key}|${col}`]) {
+            void fetchColumnEntries(mach, col);
+          }
+        }
+        if (selectOverride && normalizeDirPath(selectOverride) !== norm) {
+          void fetchColumnEntries(mach, selectOverride);
+        }
       }
     } catch (e) {
       if (seq === browseSeq) { folders.set([]); dirError.set(e instanceof Error ? e.message : String(e)); }
@@ -348,9 +395,9 @@ export function LauncherHud(props: { s: Studio; target: LaunchTarget; close: () 
       variant="modal"
       testID="launch-columns-modal"
       width="96%"
-      maxWidth={1040}
+      maxWidth={1100}
       height="88%"
-      maxHeight={600}
+      maxHeight={620}
       onClose={close}
     >
       <View style={{ flex: 1, minHeight: 0 }} onLayout={(e) => compact.set(e.bounds.size.width < 760)}>
@@ -378,6 +425,7 @@ export function LauncherHud(props: { s: Studio; target: LaunchTarget; close: () 
             currentDir={currentDir}
             selectedPath={selectedPath}
             folders={folders}
+            columnEntries={columnEntries}
             loadingDir={loadingDir}
             dirError={dirError}
             addingFolder={addingFolder}
@@ -387,6 +435,7 @@ export function LauncherHud(props: { s: Studio; target: LaunchTarget; close: () 
             canNavigateTo={canNavigateTo}
             gitKey={gitKey}
             onBrowse={(mach, path, sel) => void browseDir(mach, path, sel)}
+            onPreviewColumn={(mach, path) => void fetchColumnEntries(mach, path)}
             onCreateFolder={() => void createNewFolder()}
             onPickLocalFolder={() => void pickLocalFolder()}
           />

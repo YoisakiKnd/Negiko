@@ -1109,3 +1109,154 @@ async fn bots_are_private_and_tool_continuations_persist_once() {
     );
     h.server.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn pairing_claim_cleans_offline_zombies_and_node_hello_updates_display_name() {
+    let h = TestHub::new().await;
+    async fn claim_with_name(h: &TestHub, name: &str) -> Value {
+        let pair = json_response(h.post(&h.a, "nodes/pair/create")).await;
+        let code = pair["code"].as_str().unwrap().to_owned();
+        json_response(
+            h.http
+                .post(h.url("nodes/pair/claim"))
+                .json(&json!({"code": code, "display_name": name, "os_info": "macOS"})),
+        )
+        .await
+    }
+
+    // 1. Legacy offline "Negiko" entry + first offline "MacBook Air" entry
+    let _legacy = claim_with_name(&h, "Negiko").await;
+    let first = claim_with_name(&h, "MacBook Air").await;
+    let nodes_after_first = json_response(h.get(&h.a, "nodes")).await;
+    let non_cloud_first: Vec<_> = nodes_after_first
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| !n["is_cloud_workspace"].as_bool().unwrap_or(false))
+        .collect();
+    assert_eq!(non_cloud_first.len(), 1);
+    assert_eq!(non_cloud_first[0]["node_id"], first["node_id"]);
+
+    // 2. Re-pairing the same offline MacBook Air cleans the previous offline row
+    let second = claim_with_name(&h, "MacBook Air").await;
+    assert_ne!(second["node_id"], first["node_id"]);
+    let nodes_after_second = json_response(h.get(&h.a, "nodes")).await;
+    let non_cloud_second: Vec<_> = nodes_after_second
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| !n["is_cloud_workspace"].as_bool().unwrap_or(false))
+        .collect();
+    assert_eq!(non_cloud_second.len(), 1);
+    assert_eq!(non_cloud_second[0]["node_id"], second["node_id"]);
+
+    // 3. Connecting via bridge NodeHello updates display_name in paired_nodes
+    let nid = second["node_id"].as_str().unwrap();
+    let tok = second["device_token"].as_str().unwrap();
+    let mut bridge = connect_async(format!("ws://{}/api/v1/bridge?token={tok}", h.addr))
+        .await
+        .unwrap()
+        .0;
+    send(
+        &mut bridge,
+        None,
+        json!({
+            "op": "node.hello",
+            "node_id": nid,
+            "display_name": "TenonSuzu MacBook Air",
+            "os_info": "macOS",
+            "version": 1,
+            "security_mode": "prompt_high_risk",
+            "agents": [],
+            "recipes": [],
+            "allowed_roots": []
+        }),
+    )
+    .await;
+    let welcome = recv(&mut bridge, "node.welcome").await;
+    assert_eq!(welcome["node_id"], nid);
+    let stored_name: String =
+        sqlx::query_scalar("SELECT display_name FROM paired_nodes WHERE node_id=?")
+            .bind(nid)
+            .fetch_one(&h.db)
+            .await
+            .unwrap();
+    assert_eq!(stored_name, "TenonSuzu MacBook Air");
+    h.server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn bots_accept_large_history_validate_raster_avatars_and_pairing_honors_cloudflare_https() {
+    let h = TestHub::new().await;
+
+    // 1. SVG data URL and oversized avatar (>512 KiB) must be rejected with 400
+    status(
+        h.post(&h.a, "bots").json(&json!({
+            "id": "svg-bot",
+            "name": "Evil",
+            "node_id": "n1",
+            "workspace_dir": "/work",
+            "backend": "api",
+            "avatar_image": "data:image/svg+xml;base64,PHN2Zy8+"
+        })),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+
+    let big_avatar = format!("data:image/png;base64,{}", "A".repeat(600 * 1024));
+    status(
+        h.post(&h.a, "bots").json(&json!({
+            "id": "huge-avatar",
+            "name": "Big",
+            "node_id": "n1",
+            "workspace_dir": "/work",
+            "backend": "api",
+            "avatar_image": big_avatar
+        })),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+
+    // 2. Large (>2.5 MiB) Bot payload with valid PNG avatar must succeed under 10 MiB limit
+    let big_history_text = "x".repeat(2_600_000);
+    let large_bot = json!({
+        "id": "large-history-bot",
+        "name": "Muse",
+        "node_id": "n1",
+        "workspace_dir": "/work/muse",
+        "backend": "api",
+        "avatar_image": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+        "history": {
+            "id": "t1",
+            "title": "Long session",
+            "messages": [
+                {"id": "m1", "role": "user", "created_at_ms": 1, "blocks": [{"type": "text", "text": big_history_text}]}
+            ]
+        }
+    });
+    let saved = json_response(h.post(&h.a, "bots").json(&large_bot)).await;
+    assert_eq!(saved["id"], "large-history-bot");
+
+    // 3. Multi-hop x-forwarded-proto and Cloudflare cf-visitor generate wss:// bridge URL
+    for (hdr_name, hdr_val) in [
+        ("x-forwarded-proto", "https, http"),
+        ("cf-visitor", r#"{"scheme":"https"}"#),
+    ] {
+        let pair = json_response(h.post(&h.a, "nodes/pair/create")).await;
+        let code = pair["code"].as_str().unwrap().to_owned();
+        let claimed = json_response(
+            h.http
+                .post(h.url("nodes/pair/claim"))
+                .header(hdr_name, hdr_val)
+                .json(&json!({"code": code, "display_name": "CF Mac", "os_info": "macOS"})),
+        )
+        .await;
+        let ws_url = claimed["bridge_ws_url"].as_str().unwrap();
+        assert!(
+            ws_url.starts_with("wss://") && ws_url.ends_with("/api/v1/bridge"),
+            "expected wss:// for {hdr_name}={hdr_val}, got {ws_url}"
+        );
+    }
+
+    h.server.shutdown().await.unwrap();
+}

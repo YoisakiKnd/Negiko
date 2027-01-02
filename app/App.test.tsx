@@ -2547,7 +2547,7 @@ for (const locale of ['zh-CN', 'en']) {
     const info = JSON.parse(app.clipboard()!);
     expect(info.locale).toBe(locale);
     expect(info.policy).toBe('full_trust');
-    expect(info.version).toBe('v0.1.0-alpha.3');
+    expect(info.version).toBe('v0.1.0-alpha.4');
   });
 }
 
@@ -2624,9 +2624,9 @@ test('Desktop: Mobile QR pairing center, LAN gateway, device trust/revoke & Abou
   // Verify the release version in About and diagnostics JSON.
   await app.press('About');
   await app.waitFor('settings-page-about');
-  expect(app.texts()).toContain('v0.1.0-alpha.3');
+  expect(app.texts()).toContain('v0.1.0-alpha.4');
   await app.press('copy-diagnostics-btn');
-  expect(JSON.parse(app.clipboard()!).version).toBe('v0.1.0-alpha.3');
+  expect(JSON.parse(app.clipboard()!).version).toBe('v0.1.0-alpha.4');
 });
 
 test('v0.2.0 fresh mobile install can sign into a Hub and work without a desktop', async () => {
@@ -3021,18 +3021,93 @@ test('v0.1.0-alpha.3 Mobile cross-network zero-scan loop: inline login -> auto m
   await app.waitUntil(() => app.layout('mobile-inline-login-card') === null);
   expect(app.layout('settings-modal')).toBeNull();
 
-  // 3. Auto-selects online remote Mac and silently enrolls ed25519 key via mobile.hub_enroll
+  // 3. Auto-selects online remote Mac WITHOUT eagerly spamming mobile.hub_enroll on login
   await app.waitFor('mobile-host-n1');
-  await app.waitUntil(() => {
-    const raw = app.storage()['negiko.mobile.hub.creds'];
-    return Boolean(raw && raw.includes('hub-ios-'));
-  });
+  expect(app.storage()['negiko.mobile.hub.creds']).toBeUndefined();
 
-  // 4. Switch to Inbox tab -> approve high-risk request directly with ZERO PIN/QR pairing
+  // 4. Switch to Inbox tab -> clicking Approve lazily enrolls via mobile.hub_enroll and approves with ZERO PIN/QR
   await app.press('mobile-tab-inbox');
   await app.waitFor('mobile-approval-card-req-mobile-deploy-1');
   await app.press('mobile-approve-once-req-mobile-deploy-1');
   await app.waitUntil(() => app.layout('mobile-approval-card-req-mobile-deploy-1') === null);
+  expect(app.storage()['negiko.mobile.hub.creds']).toContain('hub-ios-');
+});
+
+test('v0.1.0-alpha.4 Mac <-> Hub <-> Web syncs Bot chat history and hides duplicate Mac / Negiko Web entries', async () => {
+  const syncedBots: Record<string, any>[] = [];
+  const hubNetwork = {
+    ['POST ' + base + 'auth/login']: { body: { user, token: 'session' } },
+    ['POST ' + base + 'nodes/pair/create']: { body: { code: '012345', expires_at_ms: Date.now() + 300000 } },
+    [base + 'admin/users']: { body: [user] },
+    [base + 'providers']: { body: [] },
+    [base + 'bots']: () => ({ body: syncedBots }),
+    ['POST ' + base + 'bots']: (req: StubRequest) => {
+      const rec = JSON.parse(req.body!);
+      const idx = syncedBots.findIndex((b) => b.id === rec.id);
+      if (idx >= 0) syncedBots[idx] = rec;
+      else syncedBots.push(rec);
+      return { body: rec };
+    },
+    [base + 'studio/sessions']: { body: [] },
+    ['POST ' + base + 'studio/sessions']: (req: StubRequest) => ({ body: JSON.parse(req.body!) }),
+    [base + 'account/usage']: {
+      body: { daily_used_tokens: 150, daily_token_quota: 1000, remaining_percent: 85, online_nodes: 1 },
+    },
+  };
+
+  // 1. Desktop Mac creates local multi-turn chat history, then signs in & connects to Hub
+  {
+    await using mac = await open('./tests/Scenario.tsx', {
+      width: 1280,
+      height: 920,
+      platform: 'macos',
+      host: { params: { localScenario: true, withMockDesktopHost: true } },
+      storage: { 'negiko.locale': 'zh-CN' },
+      network: hubNetwork,
+    });
+    await mac.waitFor('composer');
+    await mac.type('composer', 'Sync check from Mac');
+    await mac.press('Send');
+    await mac.waitUntil(() => mac.texts().join(' ').includes('Alpha saw 1 messages'));
+
+    await mac.press('Settings');
+    await mac.press('Account');
+    await mac.type('username', 'operator');
+    await mac.type('password', 'secret');
+    await mac.press('Sign in');
+    await mac.waitFor('account-this-mac-card');
+
+    // Verify full local chat history was uploaded to Hub /api/v1/bots with node_id mapped to paired_id
+    await mac.waitUntil(() =>
+      syncedBots.some(
+        (b) =>
+          b.name === 'Negiko' &&
+          b.node_id === 'mac-paired-1' &&
+          JSON.stringify(b.history?.messages ?? []).includes('Sync check from Mac'),
+      ),
+    );
+    // Main Account card never shows transient "Negiko Web" browser entries
+    expect(mac.texts().join(' ')).not.toContain('Negiko Web');
+  }
+
+  // 2. Pure Web client signs into the exact same Hub account and immediately sees Mac's chat history
+  {
+    await using web = await open('./tests/Scenario.tsx', {
+      width: 1280,
+      height: 920,
+      platform: 'macos',
+      host: { params: { forceWebAuthGate: true } },
+      storage: { 'negiko.locale': 'zh-CN' },
+      network: hubNetwork,
+    });
+    await web.waitFor('web-hub-welcome');
+    await web.type('web-hub-username-input', 'operator');
+    await web.type('web-hub-password-input', 'secret');
+    await web.press('web-hub-login-btn');
+    await web.waitUntil(() => web.layout('web-hub-welcome') === null);
+    await web.waitUntil(() => web.texts().join(' ').includes('Sync check from Mac'));
+    expect(web.texts().join(' ')).toContain('Alpha saw 1 messages');
+  }
 });
 
 test('v0.3-C: Studio Live Dev Preview (<WebView> fallback) + Click-to-Prompt Element Resolution into ACP Composer', async () => {
@@ -3732,4 +3807,190 @@ test('Milestone 2: Unified Providers (3 groups + Codex CLI multi-account switch)
   await app.waitFor('mcp-detail-context7');
   await app.press('ProbeMcpServer');
   await app.waitFor('• ping: Ping MCP probe');
+});
+
+test('Milestone A: MillerColumnExplorer cascades subfolders, previews files & creates folders inline', async () => {
+  await using app = await open('./tests/Scenario.tsx', {
+    width: 1280,
+    height: 920,
+    platform: 'macos',
+    host: { params: { localScenario: true } },
+    storage: { 'negiko.locale': 'zh-CN' },
+  });
+
+  await app.waitFor('在线');
+  await app.press('+ New Bot');
+  await app.waitFor('Auto-create dedicated folder');
+  // Switch off auto-folder to open the Miller Column workspace explorer
+  await app.press('Auto-create dedicated folder');
+  await app.waitFor('miller-explorer');
+  await app.waitFor('miller-col-locations');
+  await app.waitFor('miller-col-0');
+
+  // Column 0 (/work) shows both subfolder `projects` and read-only file preview `lib.rs`
+  await app.waitFor('miller-dir-0-projects');
+  await app.waitFor('miller-file-0-lib.rs');
+
+  // Clicking `projects` cascades Column 1 showing `app-a`
+  await app.press('miller-dir-0-projects');
+  await app.waitFor('miller-col-1');
+  await app.waitFor('miller-dir-1-app-a');
+
+  // Clicking `app-a` updates selected path and cascades Column 2
+  await app.press('miller-dir-1-app-a');
+  await app.waitFor('miller-col-2');
+  expect(app.texts().join(' ')).toContain('/work/projects/app-a');
+
+  // Create a new subfolder inline inside the rightmost Miller column
+  await app.press('miller-new-folder-btn');
+  await app.waitFor('miller-new-folder-input');
+  await app.type('miller-new-folder-input', 'notes-sub');
+  await app.press('Create subfolder');
+  await app.waitUntil(() => app.texts().join(' ').includes('/work/projects/app-a/notes-sub'));
+});
+
+test('Milestone A: Muse companion renders backdrop hero & starters, edits SOUL/USER/Memory & auto-recalls FTS5 memory', async () => {
+  await using app = await open('./tests/Scenario.tsx', {
+    width: 1280,
+    height: 920,
+    platform: 'macos',
+    host: { params: { localScenario: true } },
+    storage: { 'negiko.locale': 'zh-CN' },
+  });
+
+  await app.waitFor('在线');
+  await app.press('+ New Bot');
+  await app.waitFor('expert-tpl-muse');
+  await app.press('expert-tpl-muse');
+  await app.press('Auto-create dedicated folder');
+  await app.waitFor('bot-workspace');
+  await app.clear('bot-workspace');
+  await app.type('bot-workspace', '/work/muse');
+  await app.press('Create Bot');
+
+  // Zero-state Hero renders ambient backdrop, tagline, soul status pill & starter cards
+  await app.waitFor('bot-zero-hero');
+  await app.waitFor('bot-backdrop-glow');
+  await app.waitFor('bot-hero-tagline');
+  await app.waitFor('bot-hero-greeting');
+  await app.waitFor('bot-starter-0');
+
+  // Open Soul & Memory Drawer via top bar button -> edit & save SOUL.md and USER.md
+  await app.press('toggle-bot-soul-btn');
+  await app.waitFor('bot-soul-memory-drawer');
+  await app.waitFor('soul-file-editor');
+  await app.clear('soul-file-editor');
+  await app.type('soul-file-editor', '# SOUL\nCUSTOM_MUSE_SOUL');
+  await app.press('soul-file-save-btn');
+  await app.waitFor('已保存 SOUL.md');
+
+  await app.press('soul-tab-user');
+  await app.waitFor('soul-file-editor');
+  await app.clear('soul-file-editor');
+  await app.type('soul-file-editor', '# USER\nUSER_LIKES_RUST');
+  await app.press('soul-file-save-btn');
+  await app.waitFor('已保存 USER.md');
+
+  // Add a dynamic FTS5 long-term memory inside the drawer
+  await app.press('soul-tab-dynamic');
+  await app.waitFor('soul-memory-add-input');
+  await app.type('soul-memory-add-input', 'Owner prefers a calm weekly sprint cadence');
+  await app.press('soul-memory-add-btn');
+  await app.waitFor('Owner prefers a calm weekly sprint cadence');
+
+  // Close drawer and click the first starter prompt card -> verify SOUL + USER + recalled memory injected!
+  await app.press('soul-drawer-close');
+  await app.press('bot-starter-0');
+  await app.waitFor('Muse verified: soul=ok user=ok mem=ok proto=ok');
+  await app.waitFor('msg-memory-pill');
+});
+
+test('Swarm hardening: union-merge sync preserves divergent Mac & Web messages and mobile chat opens Soul & Memory sheet', async () => {
+  const { mergeBotRecords, newBot } = await import('./src/resident');
+  const base = { ...newBot('Muse', 'local'), id: 'b-merge', workspace_dir: '/work/muse' };
+  const localRec = {
+    ...base,
+    updated: 200,
+    topics: [
+      {
+        id: 't1',
+        title: 'Main',
+        updated: 200,
+        history: {
+          id: 't1',
+          title: 'Main',
+          messages: [
+            { id: 'm1', role: 'user' as const, created_at_ms: 100, blocks: [{ type: 'text' as const, text: 'from mac 1' }], model_tag: null },
+            { id: 'm2', role: 'user' as const, created_at_ms: 200, blocks: [{ type: 'text' as const, text: 'from mac 2' }], model_tag: null },
+          ],
+        },
+      },
+      {
+        id: 't-mac',
+        title: 'Mac Only',
+        updated: 150,
+        history: { id: 't-mac', title: 'Mac Only', messages: [{ id: 'm-mac', role: 'user' as const, created_at_ms: 150, blocks: [{ type: 'text' as const, text: 'mac topic' }], model_tag: null }] },
+      },
+    ],
+    active_topic_id: 't1',
+  };
+  const remoteRec = {
+    ...base,
+    node_id: 'node_old_dead',
+    tagline: 'Updated on Web',
+    updated: 300,
+    topics: [
+      {
+        id: 't1',
+        title: 'Main',
+        updated: 300,
+        history: {
+          id: 't1',
+          title: 'Main',
+          messages: [
+            { id: 'm1', role: 'user' as const, created_at_ms: 100, blocks: [{ type: 'text' as const, text: 'from mac 1' }], model_tag: null },
+            { id: 'm3', role: 'user' as const, created_at_ms: 300, blocks: [{ type: 'text' as const, text: 'from web 3' }], model_tag: null },
+          ],
+        },
+      },
+      {
+        id: 't-web',
+        title: 'Web Only',
+        updated: 250,
+        history: { id: 't-web', title: 'Web Only', messages: [{ id: 'm-web', role: 'user' as const, created_at_ms: 250, blocks: [{ type: 'text' as const, text: 'web topic' }], model_tag: null }] },
+      },
+    ],
+    active_topic_id: 't1',
+  };
+
+  const res = mergeBotRecords(localRec, remoteRec);
+  expect(res.localChanged).toBe(true);
+  expect(res.needsUpload).toBe(true);
+  // Preserves local node_id instead of overwriting with stale remote node_id
+  expect(res.merged.node_id).toBe('local');
+  expect(res.merged.tagline).toBe('Updated on Web');
+  // All 3 topics preserved as union
+  expect(res.merged.topics?.map((tp) => tp.id).sort()).toEqual(['t-mac', 't-web', 't1']);
+  // Divergent messages m1, m2, m3 all preserved in chronological order
+  const t1 = res.merged.topics?.find((tp) => tp.id === 't1');
+  expect(t1?.history?.messages.map((m) => m.id)).toEqual(['m1', 'm2', 'm3']);
+
+  // Verify mobile Bot chat header exposes Soul & Memory button opening the drawer sheet
+  await using app = await open('./tests/Scenario.tsx', {
+    width: 390,
+    height: 844,
+    platform: 'ios',
+    host: { params: { localScenario: true } },
+    storage: { 'negiko.locale': 'zh-CN' },
+  });
+  await app.waitFor('mobile-shell');
+  await app.press('mobile-tab-bots');
+  await app.waitFor('mobile-page-bots');
+  await app.press('Negiko');
+  await app.waitFor('mobile-bot-chat');
+  await app.waitFor('mobile-chat-soul-btn');
+  await app.press('mobile-chat-soul-btn');
+  await app.waitFor('mobile-soul-sheet');
+  await app.waitFor('bot-soul-memory-drawer');
+  await app.waitFor('soul-tab-soul');
 });

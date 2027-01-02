@@ -64,13 +64,13 @@ function MobileNewSessionSheet(props: {
       close={close}
     >
       <If when={error()}>
-        <Text style={{ fontSize: 12, color: colors().danger }}>{error()}</Text>
+        <Text style={{ fontSize: 12.5, color: colors().danger }}>{error()}</Text>
       </If>
 
       <Scroll
         style={{ flexShrink: 1 }}
         keyboardShouldPersistTaps="handled"
-        contentStyle={{ gap: 12, paddingBottom: 6 }}
+        contentStyle={{ gap: 16, paddingBottom: 10 }}
       >
         <If when={node()?.agents.length}>
           <Segments
@@ -83,9 +83,9 @@ function MobileNewSessionSheet(props: {
         </If>
 
         <If when={w.nodes.length > 0}>
-          <View style={{ gap: 6 }}>
+          <View style={{ gap: 8 }}>
             <Text style={label}>{t('bot.onlineMachines')}</Text>
-            <View style={wrap}>
+            <View style={{ ...wrap, gap: 8 }}>
               <Each of={w.nodes} key={(n) => n.node_id}>
                 {(n) => (
                   <Action
@@ -109,9 +109,9 @@ function MobileNewSessionSheet(props: {
         </If>
 
         <If when={kind() === 'acp'}>
-          <View style={{ gap: 6 }}>
+          <View style={{ gap: 8 }}>
             <Text style={label}>{t('bot.cliAgent')}</Text>
-            <View style={wrap}>
+            <View style={{ ...wrap, gap: 8 }}>
               <Each of={node()?.agents ?? ['codex']}>
                 {(a) => (
                   <Action
@@ -186,20 +186,20 @@ export function MobileStudioTab(props: { w: Workspace }) {
         when={activePane()}
         else={
           <View style={{ flex: 1, minHeight: 0 }}>
-            {/* Borderless compact action strip */}
+            {/* Clean spacious action row */}
             <View
               style={{
                 ...row,
-                paddingHorizontal: 18,
+                paddingHorizontal: 20,
                 paddingTop: 2,
-                paddingBottom: 6,
-                gap: 6,
+                paddingBottom: 10,
+                gap: 8,
               }}
             >
               <Text
                 style={{
                   flex: 1,
-                  fontSize: 12,
+                  fontSize: 12.5,
                   fontWeight: 500,
                   color: colors().muted,
                   fontVariant: ['tabular-nums'],
@@ -230,15 +230,27 @@ export function MobileStudioTab(props: { w: Workspace }) {
 
             <Scroll
               style={{ flex: 1 }}
-              contentStyle={{ paddingHorizontal: 18, paddingBottom: 20 }}
+              contentStyle={{ paddingHorizontal: 20, paddingTop: 8, paddingBottom: 32, gap: 12 }}
             >
               <If when={!w.studio.panes().length}>
                 <If
                   when={!w.account() && !w.pairedMobileCred() && w.nodes.length === 0}
                   else={
-                    <View style={{ paddingVertical: 44, alignItems: 'center', gap: 10 }}>
-                      <Icon name="terminal" size={22} color={colors().muted} />
-                      <Text style={{ fontSize: 14, fontWeight: 600, color: colors().ink }}>
+                    <View
+                      style={{
+                        paddingVertical: 40,
+                        paddingHorizontal: 24,
+                        borderRadius: 16,
+                        borderCurve: 'continuous',
+                        backgroundColor: colors().card,
+                        borderWidth: 1,
+                        borderColor: colors().line,
+                        alignItems: 'center',
+                        gap: 12,
+                      }}
+                    >
+                      <Icon name="terminal" size={24} color={colors().muted} />
+                      <Text style={{ fontSize: 15, fontWeight: 600, color: colors().ink }}>
                         {t('mobile.noStudioSessions')}
                       </Text>
                       <Action
@@ -272,19 +284,36 @@ export function MobileStudioTab(props: { w: Workspace }) {
                       activeStyle={{ opacity: 0.72 }}
                       style={{
                         ...row,
-                        paddingVertical: 11,
-                        borderBottomWidth: 1,
+                        paddingHorizontal: 16,
+                        paddingVertical: 14,
+                        borderRadius: 14,
+                        borderCurve: 'continuous',
+                        backgroundColor: colors().card,
+                        borderWidth: 1,
                         borderColor: colors().line,
-                        gap: 10,
+                        gap: 12,
                         cursor: 'pointer',
                       }}
                     >
-                      <SessionIcon kind={p().kind} name={p().name} size={16} />
-                      <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                        <View style={{ ...row, gap: 6 }}>
+                      <View
+                        style={{
+                          width: 36,
+                          height: 36,
+                          borderRadius: 10,
+                          borderCurve: 'continuous',
+                          backgroundColor: colors().subtle,
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          flexShrink: 0,
+                        }}
+                      >
+                        <SessionIcon kind={p().kind} name={p().name} size={17} />
+                      </View>
+                      <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
+                        <View style={{ ...row, gap: 7 }}>
                           <Text
                             style={{
-                              fontSize: 14,
+                              fontSize: 14.5,
                               fontWeight: 600,
                               color: colors().ink,
                               numberOfLines: 1,
@@ -292,10 +321,10 @@ export function MobileStudioTab(props: { w: Workspace }) {
                           >
                             {p().title()}
                           </Text>
-                          <StatusDot tone={statusTone()} size={5} />
+                          <StatusDot tone={statusTone()} size={5.5} />
                           <Text
                             style={{
-                              fontSize: 11,
+                              fontSize: 11.5,
                               color:
                                 p().status === 'Needs Input' ? colors().amber : colors().muted,
                             }}
@@ -303,11 +332,11 @@ export function MobileStudioTab(props: { w: Workspace }) {
                             {tPaneStatus(p().closed() || p().status)}
                           </Text>
                         </View>
-                        <Text style={{ fontSize: 12, color: colors().muted, numberOfLines: 1 }}>
+                        <Text style={{ fontSize: 12.5, color: colors().muted, numberOfLines: 1 }}>
                           {`${p().name} · ${p().cwd}`}
                         </Text>
                       </View>
-                      <Icon name="chevronRight" size={14} color={colors().muted} />
+                      <Icon name="chevronRight" size={15} color={colors().muted} />
                     </View>
                   );
                 }}
@@ -320,16 +349,16 @@ export function MobileStudioTab(props: { w: Workspace }) {
           const isPty = () => pane().kind === 'pty';
           return (
             <View testID="mobile-studio-active" style={{ flex: 1, minHeight: 0 }}>
-              {/* Slim 40px immersive active session bar */}
+              {/* Slim 44px immersive active session bar */}
               <View
                 style={{
                   ...row,
-                  height: 40,
-                  paddingHorizontal: 8,
+                  height: 44,
+                  paddingHorizontal: 10,
                   backgroundColor: isPty() ? colors().terminalBg : colors().canvas,
                   borderBottomWidth: 1,
                   borderColor: colors().line,
-                  gap: 6,
+                  gap: 8,
                 }}
               >
                 <Action
@@ -346,12 +375,12 @@ export function MobileStudioTab(props: { w: Workspace }) {
                 <If
                   when={w.studio.panes().length > 1}
                   else={
-                    <View style={{ ...row, flex: 1, minWidth: 0, gap: 6 }}>
-                      <SessionIcon kind={pane().kind} name={pane().name} size={14} />
+                    <View style={{ ...row, flex: 1, minWidth: 0, gap: 7 }}>
+                      <SessionIcon kind={pane().kind} name={pane().name} size={15} />
                       <Text
                         style={{
                           flex: 1,
-                          fontSize: 13,
+                          fontSize: 13.5,
                           fontWeight: 600,
                           color: colors().ink,
                           numberOfLines: 1,
@@ -365,7 +394,7 @@ export function MobileStudioTab(props: { w: Workspace }) {
                   <Scroll
                     horizontal
                     style={{ flex: 1, minWidth: 0 }}
-                    contentStyle={{ ...row, gap: 4, paddingVertical: 4 }}
+                    contentStyle={{ ...row, gap: 5, paddingVertical: 4 }}
                   >
                     <Each of={w.studio.panes()} key={(item) => item.id}>
                       {(item) => {
@@ -377,9 +406,9 @@ export function MobileStudioTab(props: { w: Workspace }) {
                             activeStyle={PRESS_SCALE}
                             style={{
                               ...row,
-                              height: 26,
-                              paddingHorizontal: 8,
-                              borderRadius: 7,
+                              height: 28,
+                              paddingHorizontal: 9,
+                              borderRadius: 8,
                               borderCurve: 'continuous',
                               gap: 5,
                               backgroundColor: selected() ? colors().activeRow : 'transparent',
@@ -389,10 +418,10 @@ export function MobileStudioTab(props: { w: Workspace }) {
                               transitionTimingFunction: EASE_OUT_QUINT,
                             }}
                           >
-                            <SessionIcon kind={item().kind} name={item().name} size={12.5} />
+                            <SessionIcon kind={item().kind} name={item().name} size={13} />
                             <Text
                               style={{
-                                fontSize: 12,
+                                fontSize: 12.5,
                                 fontWeight: selected() ? 600 : 400,
                                 color: selected() ? colors().ink : colors().muted,
                                 numberOfLines: 1,

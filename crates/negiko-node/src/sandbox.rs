@@ -239,10 +239,17 @@ impl NodeHandle {
                 Ok(Op::Ack)
             }
             Op::LocalWorkspaceRules { .. } => {
-                const MAX_RULES_BYTES: usize = 32 * 1024;
+                const MAX_RULES_BYTES: usize = 64 * 1024;
                 let mut files = Vec::new();
                 let mut combined = String::new();
-                for name in ["AGENTS.md", "CLAUDE.md"] {
+                for name in [
+                    "SOUL.md",
+                    "USER.md",
+                    "MEMORY.md",
+                    "IDENTITY.md",
+                    "AGENTS.md",
+                    "CLAUDE.md",
+                ] {
                     let rel = Path::new(name);
                     let Ok(Some((text, _))) = read(&dir, rel) else {
                         continue;
