@@ -1,4 +1,4 @@
-import { Overlay, Scroll, signal, Text, View } from 'nsh';
+import { cleanup, keymap, Overlay, platform, Scroll, signal, Text, View } from 'nsh';
 import { Input } from 'nsh/base';
 import { colors } from '../theme';
 import { t, type MessageKey } from '../i18n';
@@ -9,15 +9,19 @@ import {
 } from '../workspace';
 import { Icon, type Glyph } from './icons';
 import { Action, row } from './kit';
+import { useTitleBar } from './Chrome';
+import { EASE_FLUID, MOTION_FAST, MOTION_NORMAL, PRESS_SCALE, useEntered } from '../design/motion';
 import { ChatAndStudioTab, GeneralTab } from '../settings/GeneralAndChatTab';
 import { TerminalSettingsTab } from '../settings/TerminalSettingsTab';
 import { AppearanceTab, KeybindingsTab } from '../settings/AppearanceAndKeysTab';
+import { BotsSettingsTab } from '../settings/BotsSettingsTab';
 import { ProvidersMasterDetail } from '../settings/ProvidersMasterDetail';
+import { SkillsAndMcpTab } from '../settings/SkillsAndMcpTab';
+import { AiQuotaSettingsSection } from '../settings/AiQuotaSettingsSection';
 import { NodesAndCliMasterDetail } from '../settings/NodesAndCliMasterDetail';
 import { BrowserUseTab, ComputerUseTab, TokenSaverTab } from '../settings/EnginesTabs';
 import {
   MemoryTab,
-  PromptsAndSkillsTab,
   SearchAndCronTab,
 } from '../settings/IntelligenceTabs';
 import { ChannelsTab, VoiceTab } from '../settings/ChannelsAndVoiceTabs';
@@ -77,13 +81,38 @@ const PAGES: PageMeta[] = [
   },
   // Group 2 · Models & Node Extensions
   {
+    id: 'Bots',
+    group: 'models',
+    icon: 'bot',
+    labelKey: 'settings.tab.bots',
+    subKey: 'settings.sub.bots',
+    keywords: 'bots assistants resident system prompt tools model workspace 助手 提示词 工具 模型 工作区 模板',
+    fullBleed: true,
+  },
+  {
     id: 'Providers',
     group: 'models',
     icon: 'sparkles',
     labelKey: 'settings.tab.providers',
     subKey: 'settings.sub.providers',
-    keywords: 'providers openai anthropic gemini grok deepseek openrouter ollama api key base url fallback probe ttft 模型 供应商 接口 密钥 回退 能力测试',
+    keywords: 'providers openai anthropic gemini grok deepseek openrouter ollama api key base url fallback probe ttft cli codex claude account 模型 供应商 接口 密钥 回退 能力测试 账号',
     fullBleed: true,
+  },
+  {
+    id: 'Skills & MCP',
+    group: 'models',
+    icon: 'layers',
+    labelKey: 'settings.tab.skillsMcp',
+    subKey: 'settings.sub.skillsMcp',
+    keywords: 'skills mcp prompts skill.md claude codex project personal context7 github filesystem template server 技能 提示词 扩展 服务 模板',
+  },
+  {
+    id: 'AI Quota',
+    group: 'models',
+    icon: 'activity',
+    labelKey: 'settings.tab.aiQuota',
+    subKey: 'settings.sub.aiQuota',
+    keywords: 'quota budget codex claude antigravity gemini balance remaining 5h 7d pill 额度 预算 余额 剩余 胶囊',
   },
   {
     id: 'Nodes & CLI',
@@ -120,14 +149,6 @@ const PAGES: PageMeta[] = [
     keywords: 'computeruse desktop accessibility ax screen recording privacy doctor approved apps allowlist audit log 桌面 控制 辅助功能 录屏 权限 白名单 审计',
   },
   // Group 4 · Intelligence
-  {
-    id: 'Prompts & Skills',
-    group: 'intelligence',
-    icon: 'layers',
-    labelKey: 'settings.tab.skills',
-    subKey: 'settings.sub.skills',
-    keywords: 'prompts skills skill.md claude codex project personal template 提示词 技能 模板',
-  },
   {
     id: 'Memory',
     group: 'intelligence',
@@ -213,10 +234,13 @@ const GROUPS: { id: PageMeta['group']; titleKey: MessageKey }[] = [
 
 export function SettingsModal(props: { w: Workspace }) {
   const { w } = props;
+  const tb = useTitleBar();
+  const entered = useEntered();
   const initialTab = normalizeSettingsCategory(w.settings() ?? 'General');
   const tab = signal<SettingsCategory>(initialTab);
   const search = signal('');
   const compact = signal(false);
+  const stageSettled = signal(true);
 
   queueMicrotask(() => {
     void w.refreshTokenSavings();
@@ -228,7 +252,13 @@ export function SettingsModal(props: { w: Workspace }) {
     w.settings.set(null);
   };
 
+  cleanup(keymap.bind('escape', close));
+
   const selectPage = (id: SettingsCategory) => {
+    if (id !== tab()) {
+      stageSettled.set(false);
+      queueMicrotask(() => stageSettled.set(true));
+    }
     tab.set(id);
     w.notice.set('');
   };
@@ -246,6 +276,9 @@ export function SettingsModal(props: { w: Workspace }) {
   };
 
   const activeMeta = () => PAGES.find((p) => p.id === tab()) ?? PAGES[0];
+  const backLabel = () => t('common.back');
+  const sidebarPadLeft = () =>
+    Math.max(platform.os === 'macos' ? 80 : 12, Math.ceil((tb().left || 0) + 8));
 
   return (
     <Overlay
@@ -255,37 +288,32 @@ export function SettingsModal(props: { w: Workspace }) {
         bottom: 0,
         left: 0,
         right: 0,
-        backgroundColor: '#00000088',
-        backdropFilter: 'blur(8px)',
-        alignItems: 'center',
-        justifyContent: 'center',
-        padding: 16,
+        backgroundColor: colors().canvas,
+        opacity: entered() ? 1 : 0,
+        transitionProperty: 'opacity',
+        transitionDuration: MOTION_NORMAL,
+        transitionTimingFunction: EASE_FLUID,
       }}
     >
       <View
         testID="settings-modal"
         onLayout={(e) => compact.set(e.bounds.size.width < 680)}
         style={{
-          width: '96%',
-          maxWidth: 1020,
-          height: '92%',
-          maxHeight: 820,
-          borderRadius: 14,
-          borderCurve: 'continuous',
+          flex: 1,
+          width: '100%',
+          height: '100%',
+          minHeight: 0,
           backgroundColor: colors().canvas,
-          borderWidth: 1,
-          borderColor: colors().lineStrong,
-          boxShadow: colors().shadowLg,
-          overflow: 'hidden',
           flexDirection: compact() ? 'column' : 'row',
         }}
       >
-        {/* Left Navigation Rail (width: 228) */}
+        {/* Left Navigation Rail (width: 244, full-height Alma/Linear style) */}
         <If
           when={!compact()}
           else={
             <Scroll
               horizontal
+              scrollbar={false}
               style={{
                 flexShrink: 0,
                 height: 46,
@@ -317,7 +345,7 @@ export function SettingsModal(props: { w: Workspace }) {
                       <Icon
                         name={page().icon}
                         size={13}
-                        color={active() ? colors().jade : colors().secondary}
+                        color={active() ? colors().ink : colors().secondary}
                       />
                       <Text
                         style={{
@@ -338,74 +366,111 @@ export function SettingsModal(props: { w: Workspace }) {
           <View
             testID="settings-sidebar"
             style={{
-              width: 228,
+              width: 244,
               backgroundColor: colors().sidebar,
               borderRightWidth: 1,
               borderColor: colors().line,
-              padding: 8,
-              gap: 6,
+              gap: 8,
             }}
           >
-            <View style={{ ...row, paddingHorizontal: 6, paddingTop: 2 }}>
-              <Text
-                style={{
-                  fontSize: 14,
-                  fontWeight: 700,
-                  color: colors().ink,
-                  flex: 1,
-                  fontSmoothing: 'antialiased',
-                }}
-              >
-                {t('settings.title')}
-              </Text>
-            </View>
-
-            {/* Top Search Input across settings */}
+            {/* Row 1: 38px traffic-light clearance + Back button */}
             <View
-              focusWithinStyle={{ borderColor: colors().focusRing }}
+              desktop={{ windowDrag: true }}
               style={{
-                ...row,
-                height: 32,
-                paddingHorizontal: 9,
-                gap: 6,
-                borderRadius: 8,
-                borderCurve: 'continuous',
-                backgroundColor: colors().subtle,
-                borderWidth: 1,
-                borderColor: colors().line,
+                height: 38,
+                paddingLeft: sidebarPadLeft(),
+                paddingRight: 10,
+                flexDirection: 'row',
+                alignItems: 'center',
+                flexShrink: 0,
               }}
             >
-              <Icon name="search" size={13} color={colors().muted} />
-              <Input
-                testID="settings-search-input"
-                placeholder={t('settings.searchPlaceholder')}
-                value={search()}
-                onChange={(e) => search.set(e.value)}
-                onSubmit={() => {
-                  const first = filteredPages()[0];
-                  if (first) selectPage(first.id);
-                }}
+              <View desktop={{ windowDrag: true }} style={{ flex: 1, height: '100%' }} />
+              <View
+                role="button"
+                testID="settings-back-btn"
+                accessibilityLabel={backLabel()}
+                onPress={close}
+                hoverStyle={{ backgroundColor: colors().hover }}
+                activeStyle={PRESS_SCALE}
                 style={{
-                  flex: 1,
-                  height: 28,
-                  fontSize: 12,
-                  color: colors().ink,
-                  placeholderColor: colors().muted,
+                  ...row,
+                  height: 26,
+                  paddingHorizontal: 8,
+                  gap: 4,
+                  borderRadius: 6,
+                  borderCurve: 'continuous',
+                  cursor: 'pointer',
+                  transitionProperty: 'colors, opacity, transform',
+                  transitionDuration: MOTION_FAST,
+                  transitionTimingFunction: EASE_FLUID,
                 }}
-              />
-              <If when={search()}>
-                <View
-                  role="button"
-                  onPress={() => search.set('')}
-                  style={{ cursor: 'pointer', padding: 2 }}
+              >
+                <Icon name="chevronLeft" size={13} color={colors().secondary} />
+                <Text
+                  style={{
+                    fontSize: 12,
+                    fontWeight: 500,
+                    color: colors().secondary,
+                    fontSmoothing: 'antialiased',
+                  }}
                 >
-                  <Icon name="close" size={11} color={colors().muted} />
-                </View>
-              </If>
+                  {backLabel()}
+                </Text>
+              </View>
             </View>
 
-            {/* Settings groups */}
-            <Scroll style={{ flex: 1, minHeight: 0 }} contentStyle={{ gap: 4, paddingBottom: 4 }}>
+            {/* Recessed borderless search input */}
+            <View style={{ paddingHorizontal: 12 }}>
+              <View
+                focusWithinStyle={{ backgroundColor: colors().activeRow }}
+                style={{
+                  ...row,
+                  height: 30,
+                  paddingHorizontal: 9,
+                  gap: 6,
+                  borderRadius: 7,
+                  borderCurve: 'continuous',
+                  backgroundColor: colors().subtle,
+                  borderWidth: 0,
+                }}
+              >
+                <Icon name="search" size={13} color={colors().muted} />
+                <Input
+                  testID="settings-search-input"
+                  placeholder={t('settings.searchPlaceholder')}
+                  value={search()}
+                  onChange={(e) => search.set(e.value)}
+                  onSubmit={() => {
+                    const first = filteredPages()[0];
+                    if (first) selectPage(first.id);
+                  }}
+                  style={{
+                    flex: 1,
+                    height: 26,
+                    fontSize: 12,
+                    color: colors().ink,
+                    placeholderColor: colors().muted,
+                  }}
+                />
+                <If when={search()}>
+                  <View
+                    role="button"
+                    onPress={() => search.set('')}
+                    style={{ cursor: 'pointer', padding: 2 }}
+                  >
+                    <Icon name="close" size={11} color={colors().muted} />
+                  </View>
+                </If>
+              </View>
+            </View>
+
+            {/* Clean scrollbar-free navigation groups */}
+            <Scroll
+              scrollbar={false}
+              style={{ flex: 1, minHeight: 0 }}
+              contentStyle={{ paddingHorizontal: 10, paddingBottom: 12, gap: 6 }}
+            >
               <If
                 when={filteredPages().length > 0}
                 else={
@@ -424,11 +489,11 @@ export function SettingsModal(props: { w: Workspace }) {
                           <Text
                             style={{
                               fontSize: 10.5,
-                              fontWeight: 700,
+                              fontWeight: 600,
                               color: colors().muted,
                               letterSpacing: 0.3,
                               paddingHorizontal: 8,
-                              paddingVertical: 1,
+                              paddingVertical: 2,
                             }}
                           >
                             {t(grp().titleKey)}
@@ -447,6 +512,7 @@ export function SettingsModal(props: { w: Workspace }) {
                                       ? colors().activeRow
                                       : colors().hover,
                                   }}
+                                  activeStyle={PRESS_SCALE}
                                   style={{
                                     ...row,
                                     height: 26,
@@ -458,14 +524,15 @@ export function SettingsModal(props: { w: Workspace }) {
                                       ? colors().activeRow
                                       : 'transparent',
                                     cursor: 'pointer',
-                                    transitionProperty: 'colors',
-                                    transitionDuration: 120,
+                                    transitionProperty: 'colors, opacity, transform',
+                                    transitionDuration: MOTION_FAST,
+                                    transitionTimingFunction: EASE_FLUID,
                                   }}
                                 >
                                   <Icon
                                     name={page().icon}
                                     size={13.5}
-                                    color={active() ? colors().jade : colors().secondary}
+                                    color={active() ? colors().ink : colors().muted}
                                   />
                                   <Text
                                     style={{
@@ -493,50 +560,74 @@ export function SettingsModal(props: { w: Workspace }) {
           </View>
         </If>
 
-        {/* Right Content Stage */}
+        {/* Right Full-Window Content Stage */}
         <View style={{ flex: 1, minWidth: 0, minHeight: 0, backgroundColor: colors().canvas }}>
+          {/* Borderless 42px Single-Row Breadcrumb Header (Settings / Page) */}
           <View
+            desktop={{ windowDrag: true }}
             style={{
               ...row,
-              minHeight: 48,
-              paddingHorizontal: 20,
-              paddingVertical: 10,
-              borderBottomWidth: 1,
-              borderColor: colors().line,
-              gap: 10,
+              height: 42,
+              paddingLeft: activeMeta().fullBleed ? 20 : compact() ? 16 : 36,
+              paddingRight: Math.max(14, Math.ceil((tb().right || 0) + 12)),
+              gap: 8,
+              flexShrink: 0,
             }}
           >
-            <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+            <View style={{ ...row, flex: 1, minWidth: 0, gap: 7 }}>
               <Text
                 style={{
-                  fontSize: 15,
-                  fontWeight: 700,
+                  fontSize: 13.5,
+                  fontWeight: 500,
+                  color: colors().muted,
+                  fontSmoothing: 'antialiased',
+                }}
+              >
+                {t('settings.title')}
+              </Text>
+              <Text style={{ fontSize: 13, color: colors().muted }}>/</Text>
+              <Text
+                style={{
+                  fontSize: 13.5,
+                  fontWeight: 600,
                   color: colors().ink,
+                  numberOfLines: 1,
                   fontSmoothing: 'antialiased',
                 }}
               >
                 {t(activeMeta().labelKey)}
               </Text>
-              <Text style={{ fontSize: 11.5, color: colors().muted, numberOfLines: 1 }}>
-                {t(activeMeta().subKey)}
-              </Text>
             </View>
-            <Action
-              size="xs"
-              compact
-              icon="close"
-              id="Close"
-              text={t('common.close')}
-              on={close}
-            />
+            <View
+              role="button"
+              testID="Close"
+              accessibilityLabel={t('common.close')}
+              onPress={close}
+              hoverStyle={{ backgroundColor: colors().hover }}
+              activeStyle={PRESS_SCALE}
+              style={{
+                width: 28,
+                height: 28,
+                borderRadius: 7,
+                borderCurve: 'continuous',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+                transitionProperty: 'colors, transform',
+                transitionDuration: MOTION_FAST,
+                transitionTimingFunction: EASE_FLUID,
+              }}
+            >
+              <Icon name="close" size={14} color={colors().secondary} />
+            </View>
           </View>
 
           <If when={w.notice()}>
             <View
               style={{
                 ...row,
-                marginHorizontal: 20,
-                marginTop: 10,
+                marginHorizontal: compact() ? 16 : 36,
+                marginTop: 12,
                 paddingHorizontal: 12,
                 paddingVertical: 8,
                 borderRadius: 9,
@@ -559,70 +650,96 @@ export function SettingsModal(props: { w: Workspace }) {
           <If
             when={activeMeta().fullBleed}
             else={
-              <Scroll style={{ flex: 1, minHeight: 0 }} contentStyle={{ padding: 18, gap: 14 }}>
-                <If when={tab() === 'General'}>
-                  <GeneralTab w={w} />
-                </If>
-                <If when={tab() === 'Terminal'}>
-                  <TerminalSettingsTab w={w} />
-                </If>
-                <If when={tab() === 'Chat & Studio'}>
-                  <ChatAndStudioTab w={w} />
-                </If>
-                <If when={tab() === 'Appearance'}>
-                  <AppearanceTab w={w} />
-                </If>
-                <If when={tab() === 'Keybindings'}>
-                  <KeybindingsTab w={w} />
-                </If>
-                <If when={tab() === 'Token Saver'}>
-                  <TokenSaverTab w={w} />
-                </If>
-                <If when={tab() === 'BrowserUse'}>
-                  <BrowserUseTab w={w} />
-                </If>
-                <If when={tab() === 'ComputerUse'}>
-                  <ComputerUseTab w={w} />
-                </If>
-                <If when={tab() === 'Prompts & Skills'}>
-                  <PromptsAndSkillsTab w={w} />
-                </If>
-                <If when={tab() === 'Memory'}>
-                  <MemoryTab w={w} />
-                </If>
-                <If when={tab() === 'Search & Cron'}>
-                  <SearchAndCronTab w={w} />
-                </If>
-                <If when={tab() === 'Channels'}>
-                  <ChannelsTab w={w} />
-                </If>
-                <If when={tab() === 'Voice'}>
-                  <VoiceTab w={w} />
-                </If>
-                <If when={tab() === 'Secrets'}>
-                  <SecretsTab w={w} />
-                </If>
-                <If when={tab() === 'Network'}>
-                  <NetworkTab w={w} />
-                </If>
-                <If when={tab() === 'Account'}>
-                  <AccountTab w={w} />
-                </If>
-                <If when={tab() === 'Data & Backup'}>
-                  <DataTab w={w} />
-                </If>
-                <If when={tab() === 'About'}>
-                  <AboutTab w={w} />
-                </If>
+              <Scroll
+                style={{ flex: 1, minHeight: 0 }}
+                contentStyle={{
+                  paddingHorizontal: compact() ? 16 : 36,
+                  paddingTop: 16,
+                  paddingBottom: 40,
+                }}
+              >
+                <View
+                  style={{
+                    width: '100%',
+                    maxWidth: tab() === 'Skills & MCP' ? 880 : 760,
+                    gap: 18,
+                    opacity: stageSettled() ? 1 : 0.68,
+                    transform: [{ translateY: stageSettled() ? 0 : 4 }],
+                    transitionProperty: 'opacity, transform',
+                    transitionDuration: 220,
+                    transitionTimingFunction: EASE_FLUID,
+                  }}
+                >
+                  <If when={tab() === 'General'}>
+                    <GeneralTab w={w} />
+                  </If>
+                  <If when={tab() === 'Terminal'}>
+                    <TerminalSettingsTab w={w} />
+                  </If>
+                  <If when={tab() === 'Chat & Studio'}>
+                    <ChatAndStudioTab w={w} />
+                  </If>
+                  <If when={tab() === 'Appearance'}>
+                    <AppearanceTab w={w} />
+                  </If>
+                  <If when={tab() === 'Keybindings'}>
+                    <KeybindingsTab w={w} />
+                  </If>
+                  <If when={tab() === 'Skills & MCP'}>
+                    <SkillsAndMcpTab w={w} />
+                  </If>
+                  <If when={tab() === 'AI Quota'}>
+                    <AiQuotaSettingsSection w={w} />
+                  </If>
+                  <If when={tab() === 'Token Saver'}>
+                    <TokenSaverTab w={w} />
+                  </If>
+                  <If when={tab() === 'BrowserUse'}>
+                    <BrowserUseTab w={w} />
+                  </If>
+                  <If when={tab() === 'ComputerUse'}>
+                    <ComputerUseTab w={w} />
+                  </If>
+                  <If when={tab() === 'Memory'}>
+                    <MemoryTab w={w} />
+                  </If>
+                  <If when={tab() === 'Search & Cron'}>
+                    <SearchAndCronTab w={w} />
+                  </If>
+                  <If when={tab() === 'Channels'}>
+                    <ChannelsTab w={w} />
+                  </If>
+                  <If when={tab() === 'Voice'}>
+                    <VoiceTab w={w} />
+                  </If>
+                  <If when={tab() === 'Secrets'}>
+                    <SecretsTab w={w} />
+                  </If>
+                  <If when={tab() === 'Network'}>
+                    <NetworkTab w={w} />
+                  </If>
+                  <If when={tab() === 'Account'}>
+                    <AccountTab w={w} onNavigate={selectPage} />
+                  </If>
+                  <If when={tab() === 'Data & Backup'}>
+                    <DataTab w={w} />
+                  </If>
+                  <If when={tab() === 'About'}>
+                    <AboutTab w={w} />
+                  </If>
+                </View>
               </Scroll>
             }
           >
-            <View style={{ flex: 1, minHeight: 0, padding: 16 }}>
+            <View style={{ flex: 1, minHeight: 0 }}>
+              <If when={tab() === 'Bots'}>
+                <BotsSettingsTab w={w} onNavigate={selectPage} />
+              </If>
               <If when={tab() === 'Providers'}>
-                <ProvidersMasterDetail w={w} />
+                <ProvidersMasterDetail w={w} onNavigate={selectPage} />
               </If>
               <If when={tab() === 'Nodes & CLI'}>
-                <NodesAndCliMasterDetail w={w} />
+                <NodesAndCliMasterDetail w={w} onNavigate={selectPage} />
               </If>
             </View>
           </If>

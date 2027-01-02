@@ -1,4 +1,4 @@
-import { Overlay, Scroll, signal, Text, View } from 'nsh';
+import { Scroll, signal, Text, View } from 'nsh';
 import { colors } from '../theme';
 import { t, tPaneStatus } from '../i18n';
 import type { Pane } from '../studio';
@@ -7,6 +7,9 @@ import { Action, Field, Segments, label, row, wrap } from '../components/kit';
 import { Icon, SessionIcon } from '../components/icons';
 import { TerminalPane } from '../components/TerminalPane';
 import { AcpAgentPane } from '../components/AcpAgentPane';
+import { StatusDot } from '../design/Primitives';
+import { EASE_OUT_QUINT, MOTION_FAST, PRESS_SCALE } from '../design/motion';
+import { MobileSheetSurface } from './MobileSheetSurface';
 import { MobileTerminalBar } from './MobileTerminalBar';
 import { MobilePeekSheet } from './MobilePeekSheet';
 import { hapticImpact, hapticSelection } from './haptics';
@@ -18,7 +21,9 @@ function MobileNewSessionSheet(props: {
 }) {
   const { w, close, onLaunched } = props;
   const kind = signal<'acp' | 'pty'>('pty');
-  const nodeId = signal(w.activeMobileHost()?.node_id ?? w.activeNodeId() ?? w.nodes[0]?.node_id ?? '');
+  const nodeId = signal(
+    w.activeMobileHost()?.node_id ?? w.activeNodeId() ?? w.nodes[0]?.node_id ?? '',
+  );
   const node = () => w.nodes.find((n) => n.node_id === nodeId()) ?? w.nodes[0];
   const agent = signal(node()?.agents[0] ?? 'codex');
   const cwd = signal(node()?.allowed_roots[0] ?? '/work');
@@ -49,46 +54,23 @@ function MobileNewSessionSheet(props: {
   };
 
   return (
-    <Overlay
-      onCancel={close}
-      style={{
-        top: 0,
-        bottom: 0,
-        left: 0,
-        right: 0,
-        backgroundColor: '#00000099',
-        backdropFilter: 'blur(6px)',
-        justifyContent: 'flex-end',
-      }}
+    <MobileSheetSurface
+      testID="mobile-new-session-sheet"
+      title={t('mobile.newSessionTitle')}
+      icon="terminal"
+      closeId="mobile-new-session-close"
+      maxHeight="85%"
+      close={close}
     >
-      <View
-        testID="mobile-new-session-sheet"
-        style={{
-          width: '100%',
-          maxHeight: '85%',
-          backgroundColor: colors().canvas,
-          borderTopLeftRadius: 16,
-          borderTopRightRadius: 16,
-          borderTopWidth: 1,
-          borderColor: colors().lineStrong,
-          paddingHorizontal: 16,
-          paddingTop: 14,
-          paddingBottom: 20,
-          gap: 12,
-        }}
+      <If when={error()}>
+        <Text style={{ fontSize: 12, color: colors().danger }}>{error()}</Text>
+      </If>
+
+      <Scroll
+        style={{ flexShrink: 1 }}
+        keyboardShouldPersistTaps="handled"
+        contentStyle={{ gap: 12, paddingBottom: 6 }}
       >
-        <View style={{ ...row, paddingBottom: 8, borderBottomWidth: 1, borderColor: colors().line }}>
-          <Icon name="terminal" size={16} color={colors().jade} />
-          <Text style={{ flex: 1, fontSize: 15, fontWeight: 700, color: colors().ink }}>
-            {t('mobile.newSessionTitle')}
-          </Text>
-          <Action size="xs" icon="close" id="mobile-new-session-close" text={t('common.close')} on={close} />
-        </View>
-
-        <If when={error()}>
-          <Text style={{ fontSize: 12, color: colors().danger }}>{error()}</Text>
-        </If>
-
         <If when={node()?.agents.length}>
           <Segments
             items={['pty', 'acp']}
@@ -104,24 +86,22 @@ function MobileNewSessionSheet(props: {
             <Text style={label}>{t('bot.onlineMachines')}</Text>
             <View style={wrap}>
               <Each of={w.nodes} key={(n) => n.node_id}>
-                {(n) => {
-                  return (
-                    <Action
-                      size="xs"
-                      variant="subtle"
-                      id={'mobile-node-chip-' + n().node_id.replace(/:/g, '-')}
-                      active={nodeId() === n().node_id}
-                      text={n().display_name}
-                      on={() => {
-                        nodeId.set(n().node_id);
-                        w.mobileTargetNodeId.set(n().node_id);
-                        if (n().agents[0]) agent.set(n().agents[0]);
-                        else kind.set('pty');
-                        if (n().allowed_roots[0]) cwd.set(n().allowed_roots[0]);
-                      }}
-                    />
-                  );
-                }}
+                {(n) => (
+                  <Action
+                    size="xs"
+                    variant="subtle"
+                    id={'mobile-node-chip-' + n().node_id.replace(/:/g, '-')}
+                    active={nodeId() === n().node_id}
+                    text={n().display_name}
+                    on={() => {
+                      nodeId.set(n().node_id);
+                      w.mobileTargetNodeId.set(n().node_id);
+                      if (n().agents[0]) agent.set(n().agents[0]);
+                      else kind.set('pty');
+                      if (n().allowed_roots[0]) cwd.set(n().allowed_roots[0]);
+                    }}
+                  />
+                )}
               </Each>
             </View>
           </View>
@@ -170,8 +150,8 @@ function MobileNewSessionSheet(props: {
           text={w.studio.launching() ? t('common.loading') : t('mobile.launchSession')}
           on={launch}
         />
-      </View>
-    </Overlay>
+      </Scroll>
+    </MobileSheetSurface>
   );
 }
 
@@ -193,24 +173,38 @@ export function MobileStudioTab(props: { w: Workspace }) {
   };
 
   return (
-    <View testID="mobile-page-studio" style={{ flex: 1, minHeight: 0, backgroundColor: colors().canvas }}>
+    <View
+      testID="mobile-page-studio"
+      style={{
+        flex: 1,
+        minHeight: 0,
+        backgroundColor: activePane()?.kind === 'pty' ? colors().terminalBg : colors().canvas,
+      }}
+    >
       <If
         when={activePane()}
         else={
           <View style={{ flex: 1, minHeight: 0 }}>
+            {/* Borderless compact action strip */}
             <View
               style={{
                 ...row,
-                height: 48,
-                paddingHorizontal: 14,
-                borderBottomWidth: 1,
-                borderColor: colors().line,
+                paddingHorizontal: 18,
+                paddingTop: 2,
+                paddingBottom: 6,
                 gap: 6,
               }}
             >
-              <Icon name="studio" size={16} color={colors().jade} />
-              <Text style={{ flex: 1, fontSize: 16, fontWeight: 700, color: colors().ink }}>
-                {t('mobile.tabStudio')}
+              <Text
+                style={{
+                  flex: 1,
+                  fontSize: 12,
+                  fontWeight: 500,
+                  color: colors().muted,
+                  fontVariant: ['tabular-nums'],
+                }}
+              >
+                {`${w.studio.panes().length} ${t('mobile.tabStudio')}`}
               </Text>
               <Action
                 size="xs"
@@ -233,15 +227,19 @@ export function MobileStudioTab(props: { w: Workspace }) {
               />
             </View>
 
-            <Scroll style={{ flex: 1 }} contentStyle={{ paddingHorizontal: 16, paddingBottom: 20 }}>
+            <Scroll
+              style={{ flex: 1 }}
+              contentStyle={{ paddingHorizontal: 18, paddingBottom: 20 }}
+            >
               <If when={!w.studio.panes().length}>
-                <View style={{ paddingVertical: 40, alignItems: 'center', gap: 10 }}>
-                  <Icon name="terminal" size={26} color={colors().jade} />
-                  <Text style={{ fontSize: 14.5, fontWeight: 600, color: colors().ink }}>
+                <View style={{ paddingVertical: 44, alignItems: 'center', gap: 10 }}>
+                  <Icon name="terminal" size={22} color={colors().muted} />
+                  <Text style={{ fontSize: 14, fontWeight: 600, color: colors().ink }}>
                     {t('mobile.noStudioSessions')}
                   </Text>
                   <Action
                     primary
+                    size="sm"
                     icon="plus"
                     id="mobile-empty-new-session-btn"
                     text={t('mobile.newSessionTitle')}
@@ -251,118 +249,186 @@ export function MobileStudioTab(props: { w: Workspace }) {
               </If>
 
               <Each of={w.studio.panes()} key={(p) => p.id}>
-                {(p) => (
-                  <View
-                    role="button"
-                    testID={'mobile-studio-pane-' + p().id.replace(/:/g, '-')}
-                    onPress={() => openPane(p())}
-                    style={{
-                      ...row,
-                      paddingVertical: 12,
-                      borderBottomWidth: 1,
-                      borderColor: colors().line,
-                      gap: 10,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    <SessionIcon kind={p().kind} name={p().name} size={18} />
-                    <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                      <View style={{ ...row, gap: 6 }}>
-                        <Text style={{ fontSize: 14, fontWeight: 600, color: colors().ink, numberOfLines: 1 }}>
-                          {p().title()}
-                        </Text>
-                        <Text
-                          style={{
-                            fontSize: 10.5,
-                            fontWeight: 600,
-                            color:
-                              p().status === 'Needs Input'
-                                ? colors().amber
-                                : p().status === 'Running'
-                                  ? colors().jade
-                                  : colors().muted,
-                          }}
-                        >
-                          {tPaneStatus(p().closed() || p().status)}
+                {(p) => {
+                  const statusTone = () =>
+                    p().status === 'Needs Input'
+                      ? 'pending'
+                      : p().status === 'Running'
+                        ? 'online'
+                        : 'idle';
+                  return (
+                    <View
+                      role="button"
+                      testID={'mobile-studio-pane-' + p().id.replace(/:/g, '-')}
+                      onPress={() => openPane(p())}
+                      activeStyle={{ opacity: 0.72 }}
+                      style={{
+                        ...row,
+                        paddingVertical: 11,
+                        borderBottomWidth: 1,
+                        borderColor: colors().line,
+                        gap: 10,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <SessionIcon kind={p().kind} name={p().name} size={16} />
+                      <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                        <View style={{ ...row, gap: 6 }}>
+                          <Text
+                            style={{
+                              fontSize: 14,
+                              fontWeight: 600,
+                              color: colors().ink,
+                              numberOfLines: 1,
+                            }}
+                          >
+                            {p().title()}
+                          </Text>
+                          <StatusDot tone={statusTone()} size={5} />
+                          <Text
+                            style={{
+                              fontSize: 11,
+                              color:
+                                p().status === 'Needs Input' ? colors().amber : colors().muted,
+                            }}
+                          >
+                            {tPaneStatus(p().closed() || p().status)}
+                          </Text>
+                        </View>
+                        <Text style={{ fontSize: 12, color: colors().muted, numberOfLines: 1 }}>
+                          {`${p().name} · ${p().cwd}`}
                         </Text>
                       </View>
-                      <Text style={{ ...label, numberOfLines: 1 }}>
-                        {`${p().name} · ${p().cwd}`}
-                      </Text>
+                      <Icon name="chevronRight" size={14} color={colors().muted} />
                     </View>
-                    <Icon name="chevronRight" size={14} color={colors().muted} />
-                  </View>
-                )}
+                  );
+                }}
               </Each>
             </Scroll>
           </View>
         }
       >
-        {(pane) => (
-          <View testID="mobile-studio-active" style={{ flex: 1, minHeight: 0 }}>
-            <View
-              style={{
-                ...row,
-                height: 46,
-                paddingHorizontal: 10,
-                borderBottomWidth: 1,
-                borderColor: colors().line,
-                gap: 6,
-              }}
-            >
-              <Action
-                size="xs"
-                variant="ghost"
-                icon="arrowLeft"
-                id="mobile-studio-back"
-                text={t('mobile.back')}
-                on={() => {
-                  hapticSelection();
-                  w.mobileStudioPaneId.set(null);
-                }}
-              />
-              <SessionIcon kind={pane().kind} name={pane().name} size={15} />
-              <Text
+        {(pane) => {
+          const isPty = () => pane().kind === 'pty';
+          return (
+            <View testID="mobile-studio-active" style={{ flex: 1, minHeight: 0 }}>
+              {/* Slim 40px immersive active session bar */}
+              <View
                 style={{
-                  flex: 1,
-                  fontSize: 13.5,
-                  fontWeight: 700,
-                  color: colors().ink,
-                  numberOfLines: 1,
+                  ...row,
+                  height: 40,
+                  paddingHorizontal: 8,
+                  backgroundColor: isPty() ? colors().terminalBg : colors().canvas,
+                  borderBottomWidth: 1,
+                  borderColor: colors().line,
+                  gap: 6,
                 }}
               >
-                {pane().title()}
-              </Text>
-              <Action
-                size="xs"
-                variant="subtle"
-                icon="eye"
-                id="mobile-remote-peek-btn"
-                text={t('mobile.remotePeek')}
-                on={() => {
-                  hapticSelection();
-                  peekOpen.set(true);
-                }}
-              />
-            </View>
-
-            <If
-              when={pane().kind === 'pty'}
-              else={
-                <View style={{ flex: 1, minHeight: 0 }}>
-                  <AcpAgentPane studio={w.studio} pane={pane()} />
-                </View>
-              }
-            >
-              <View style={{ flex: 1, minHeight: 0 }}>
-                <View style={{ flex: 1, minHeight: 0 }}>
-                  <TerminalPane studio={w.studio} pane={pane()} />
-                </View>
-                <MobileTerminalBar studio={w.studio} pane={pane()} />
+                <Action
+                  size="xs"
+                  variant="ghost"
+                  icon="arrowLeft"
+                  id="mobile-studio-back"
+                  text={t('mobile.back')}
+                  on={() => {
+                    hapticSelection();
+                    w.mobileStudioPaneId.set(null);
+                  }}
+                />
+                <If
+                  when={w.studio.panes().length > 1}
+                  else={
+                    <View style={{ ...row, flex: 1, minWidth: 0, gap: 6 }}>
+                      <SessionIcon kind={pane().kind} name={pane().name} size={14} />
+                      <Text
+                        style={{
+                          flex: 1,
+                          fontSize: 13,
+                          fontWeight: 600,
+                          color: colors().ink,
+                          numberOfLines: 1,
+                        }}
+                      >
+                        {pane().title()}
+                      </Text>
+                    </View>
+                  }
+                >
+                  <Scroll
+                    horizontal
+                    style={{ flex: 1, minWidth: 0 }}
+                    contentStyle={{ ...row, gap: 4, paddingVertical: 4 }}
+                  >
+                    <Each of={w.studio.panes()} key={(item) => item.id}>
+                      {(item) => {
+                        const selected = () => item().id === pane().id;
+                        return (
+                          <View
+                            role="button"
+                            onPress={() => openPane(item())}
+                            activeStyle={PRESS_SCALE}
+                            style={{
+                              ...row,
+                              height: 26,
+                              paddingHorizontal: 8,
+                              borderRadius: 7,
+                              borderCurve: 'continuous',
+                              gap: 5,
+                              backgroundColor: selected() ? colors().activeRow : 'transparent',
+                              cursor: 'pointer',
+                              transitionProperty: 'colors, opacity, transform',
+                              transitionDuration: MOTION_FAST,
+                              transitionTimingFunction: EASE_OUT_QUINT,
+                            }}
+                          >
+                            <SessionIcon kind={item().kind} name={item().name} size={12.5} />
+                            <Text
+                              style={{
+                                fontSize: 12,
+                                fontWeight: selected() ? 600 : 400,
+                                color: selected() ? colors().ink : colors().muted,
+                                numberOfLines: 1,
+                              }}
+                            >
+                              {item().title()}
+                            </Text>
+                          </View>
+                        );
+                      }}
+                    </Each>
+                  </Scroll>
+                </If>
+                <Action
+                  size="xs"
+                  variant="ghost"
+                  icon="eye"
+                  id="mobile-remote-peek-btn"
+                  text={t('mobile.remotePeek')}
+                  on={() => {
+                    hapticSelection();
+                    peekOpen.set(true);
+                  }}
+                />
               </View>
-            </If>
-          </View>
-        )}
+
+              <If
+                when={isPty()}
+                else={
+                  <View style={{ flex: 1, minHeight: 0 }}>
+                    <AcpAgentPane studio={w.studio} pane={pane()} />
+                  </View>
+                }
+              >
+                <View style={{ flex: 1, minHeight: 0, backgroundColor: colors().terminalBg }}>
+                  <View style={{ flex: 1, minHeight: 0 }}>
+                    <TerminalPane studio={w.studio} pane={pane()} />
+                  </View>
+                  <MobileTerminalBar studio={w.studio} pane={pane()} />
+                </View>
+              </If>
+            </View>
+          );
+        }}
       </If>
 
       <If when={newOpen()}>

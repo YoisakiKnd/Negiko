@@ -4,7 +4,10 @@ import { colors } from '../theme';
 import { appLocale, t, tPolicy } from '../i18n';
 import { Action, Segments, card, label, row } from './kit';
 import { Icon, SessionIcon } from './icons';
-import { SidebarHeader, SidebarFooter } from './Chrome';
+import { SidebarFooter } from './Chrome';
+import { SPRING_TACTILE } from '../design/motion';
+import { SidebarChromeHeader, SidebarIconBtn } from '../shell/SidebarChromeHeader';
+import { summarizeApprovalOneLine } from '../chat/CleanApprovalCard';
 import {
   compactAge,
   inside,
@@ -27,7 +30,7 @@ function nativeAgentBadge(state: AgentStateInfo['state']): { text: string; color
   switch (state) {
     case 'starting':
     case 'working':
-      return { text: t('nativeAgent.working'), color: '#A78BFA', bg: '#A78BFA20' };
+      return { text: t('nativeAgent.working'), color: colors().agentGlow, bg: colors().soft };
     case 'waiting_approval':
       return { text: t('nativeAgent.waitingApproval'), color: colors().amber, bg: colors().amberSoft };
     case 'idle':
@@ -45,7 +48,10 @@ type SidebarProps = {
   open: (kind: 'pin' | 'acp' | 'pty') => void;
   child?: (p: Pane) => void;
   hide: () => void;
+  onToggleSidebar?: () => void;
   compact: boolean;
+  embedded?: boolean;
+  hideSshSection?: boolean;
   onAddSsh?: () => void;
   onEditSsh?: (node: string, host: SshHostProfile) => void;
   onPinSsh?: (node: string, host: SshHostProfile) => void;
@@ -200,7 +206,8 @@ function BranchRow(props: {
                     borderCurve: 'continuous',
                     cursor: 'pointer',
                     transitionProperty: 'colors',
-                    transitionDuration: 120,
+                    transitionDuration: 180,
+                    transitionTimingFunction: 'cubic-bezier(0.16, 1, 0.3, 1)',
                   }}
                 >
                   <SessionIcon
@@ -389,7 +396,7 @@ function BranchRow(props: {
                       fontWeight: 600,
                     }}
                   >
-                    {q().title}
+                    {summarizeApprovalOneLine(q().title, q().detail)}
                   </Text>
                   <If when={q().options.find((o) => o.kind === 'allow_once')}>
                     {(once) => (
@@ -747,6 +754,8 @@ export function SessionSidebar(props: SidebarProps) {
     });
 
   const jump = (p: Pane) => {
+    s.w.setAppMode('ai');
+    s.w.setAiView('Studio');
     s.focus(p);
     hide();
   };
@@ -776,108 +785,201 @@ export function SessionSidebar(props: SidebarProps) {
     t('nav.machinesOnline', { count: s.w.nodes.length }) +
     (node() && s.latency()[node()!.node_id] != null ? ' · ' + s.latency()[node()!.node_id] + 'ms' : '');
 
+  const viewOptionsPopover = () => (
+    <Popover
+      open={optionsOpen()}
+      onOpenChange={(e) => optionsOpen.set(e.open)}
+      placement="bottom"
+      popupStyle={{
+        ...card,
+        width: 230,
+        padding: 10,
+        gap: 10,
+        borderColor: colors().lineStrong,
+        boxShadow: colors().shadowMd,
+      }}
+      trigger={
+        <View
+          role="button"
+          testID="studio-view-options"
+          accessibilityLabel={t('sidebar.viewOptions')}
+          hoverStyle={{ backgroundColor: colors().hover }}
+          style={{
+            width: 26,
+            height: 26,
+            borderRadius: 6,
+            alignItems: 'center',
+            justifyContent: 'center',
+            backgroundColor:
+              optionsOpen() || groupMode() === 'time' || activeOnly()
+                ? colors().activeRow
+                : 'transparent',
+            cursor: 'pointer',
+            flexShrink: 0,
+          }}
+        >
+          <Icon name="sliders" size={13} color={colors().secondary} />
+        </View>
+      }
+    >
+      <View style={{ gap: 8 }}>
+        <View style={{ gap: 4 }}>
+          <Text style={label}>{t('sidebar.groupBy')}</Text>
+          <Segments
+            size="xs"
+            items={['project', 'time']}
+            labels={{
+              project: t('sidebar.groupProject'),
+              time: t('sidebar.groupTime'),
+            }}
+            value={groupMode()}
+            set={(v) => {
+              groupMode.set(v as 'project' | 'time');
+              optionsOpen.set(false);
+            }}
+          />
+        </View>
+        <View style={{ gap: 4 }}>
+          <Text style={label}>{t('sidebar.statusFilter')}</Text>
+          <Segments
+            size="xs"
+            items={['all', 'active']}
+            labels={{
+              all: t('sidebar.filterAll'),
+              active: t('sidebar.filterActive'),
+            }}
+            value={activeOnly() ? 'active' : 'all'}
+            set={(v) => {
+              activeOnly.set(v === 'active');
+              optionsOpen.set(false);
+            }}
+          />
+        </View>
+      </View>
+    </Popover>
+  );
+
+  const studioActive = () => s.w.appMode() !== 'terminal' && s.w.view() === 'Studio';
+
   return (
     <View
       style={{
         flex: 1,
+        minHeight: 0,
         backgroundColor: colors().sidebar,
+        borderRightWidth: props.compact || props.embedded ? 0 : 1,
+        borderColor: colors().line,
       }}
     >
-      <SidebarHeader w={s.w} />
-
-      <View style={{ flex: 1, minHeight: 0, paddingHorizontal: 10, paddingTop: 10, gap: 8 }}>
-        <View style={{ ...row, paddingHorizontal: 4, gap: 4 }}>
-          <Text
-            style={{
-              color: colors().muted,
-              fontWeight: 600,
-              fontSize: 12,
-              flex: 1,
-              fontSmoothing: 'antialiased',
-            }}
-          >
-            {t('sidebar.projects')}
-          </Text>
-          <If when={props.compact}>
-            <Action size="xs" id="Back to panes" text={t('sidebar.backToPanes')} on={hide} />
-          </If>
-          <Popover
-            open={optionsOpen()}
-            onOpenChange={(e) => optionsOpen.set(e.open)}
-            placement="bottom"
-            popupStyle={{
-              ...card,
-              width: 230,
-              padding: 10,
-              gap: 10,
-              borderColor: colors().lineStrong,
-              boxShadow: colors().shadowMd,
-            }}
-            trigger={
+      <If
+        when={props.embedded}
+        else={
+          <If
+            when={!props.compact}
+            else={
               <View
-                role="button"
-                testID="studio-view-options"
-                accessibilityLabel={t('sidebar.viewOptions')}
-                hoverStyle={{ backgroundColor: colors().hover }}
                 style={{
-                  paddingHorizontal: 5,
-                  paddingVertical: 4,
-                  borderRadius: 6,
-                  backgroundColor:
-                    optionsOpen() || groupMode() === 'time' || activeOnly()
-                      ? colors().activeRow
-                      : 'transparent',
-                  cursor: 'pointer',
+                  ...row,
+                  height: 36,
+                  paddingHorizontal: 10,
+                  gap: 6,
+                  borderBottomWidth: 1,
+                  borderColor: colors().line,
                 }}
               >
-                <Icon name="sliders" size={13} color={colors().secondary} />
+                <Action size="xs" id="Back to panes" text={t('sidebar.backToPanes')} on={hide} />
+                <View style={{ flex: 1 }} />
+                {viewOptionsPopover()}
+                <SidebarIconBtn
+                  id="Pin workspace"
+                  label={t('sidebar.pinWorkspace')}
+                  icon="plus"
+                  on={() => open('pin')}
+                />
               </View>
             }
           >
-            <View style={{ gap: 8 }}>
-              <View style={{ gap: 4 }}>
-                <Text style={label}>{t('sidebar.groupBy')}</Text>
-                <Segments
-                  size="xs"
-                  items={['project', 'time']}
-                  labels={{
-                    project: t('sidebar.groupProject'),
-                    time: t('sidebar.groupTime'),
-                  }}
-                  value={groupMode()}
-                  set={(v) => {
-                    groupMode.set(v as 'project' | 'time');
-                    optionsOpen.set(false);
-                  }}
+            <SidebarChromeHeader
+              w={s.w}
+              onToggleSidebar={() => props.onToggleSidebar?.()}
+              row1Right={
+                <SidebarIconBtn
+                  id="Pin workspace"
+                  label={t('sidebar.pinWorkspace')}
+                  icon="plus"
+                  on={() => open('pin')}
                 />
-              </View>
-              <View style={{ gap: 4 }}>
-                <Text style={label}>{t('sidebar.statusFilter')}</Text>
-                <Segments
-                  size="xs"
-                  items={['all', 'active']}
-                  labels={{
-                    all: t('sidebar.filterAll'),
-                    active: t('sidebar.filterActive'),
-                  }}
-                  value={activeOnly() ? 'active' : 'all'}
-                  set={(v) => {
-                    activeOnly.set(v === 'active');
-                    optionsOpen.set(false);
-                  }}
-                />
-              </View>
-            </View>
-          </Popover>
-          <Action
-            size="xs"
-            compact
-            icon="plus"
+              }
+              row2Right={viewOptionsPopover()}
+            />
+          </If>
+        }
+      >
+        {/* Embedded Orca lower zone header (Projects / Studio) */}
+        <View
+          style={{
+            ...row,
+            height: 28,
+            paddingLeft: 10,
+            paddingRight: 8,
+            gap: 4,
+            flexShrink: 0,
+          }}
+        >
+          <View
+            role="button"
+            testID="Studio"
+            accessibilityLabel={t('nav.studio')}
+            onPress={() => {
+              s.w.setAppMode('ai');
+              s.w.setAiView('Studio');
+            }}
+            hoverStyle={{ backgroundColor: colors().hover }}
+            style={{
+              ...row,
+              height: 22,
+              paddingHorizontal: 5,
+              borderRadius: 5,
+              gap: 5,
+              cursor: 'pointer',
+            }}
+          >
+            <Text
+              style={{
+                fontSize: 11.5,
+                fontWeight: 600,
+                color: studioActive() ? colors().ink : colors().muted,
+                fontSmoothing: 'antialiased',
+              }}
+            >
+              {appLocale() === 'zh-CN' ? t('sidebar.projects') : 'Projects'}
+            </Text>
+            <If when={appLocale() === 'zh-CN'}>
+              <Text
+                style={{
+                  fontSize: 10.5,
+                  fontWeight: 500,
+                  color: colors().muted,
+                  fontSmoothing: 'antialiased',
+                }}
+              >
+                {t('nav.studio')}
+              </Text>
+            </If>
+          </View>
+          <View style={{ flex: 1 }} />
+          {viewOptionsPopover()}
+          <SidebarIconBtn
             id="Pin workspace"
-            text={t('sidebar.pinWorkspace')}
+            label={t('sidebar.pinWorkspace')}
+            icon="plus"
+            size={13}
             on={() => open('pin')}
           />
         </View>
+      </If>
+
+      <View style={{ flex: 1, minHeight: 0, paddingHorizontal: 8, paddingTop: props.embedded ? 2 : 4, gap: 6 }}>
 
         <If when={groupMode() === 'time' ? s.filter() : null}>
           {(filtered) => (
@@ -895,6 +997,21 @@ export function SessionSidebar(props: SidebarProps) {
         </If>
 
         <Scroll style={{ flex: 1, minHeight: 0 }} contentStyle={{ paddingBottom: 10 }}>
+          <If when={!props.embedded}>
+            <Text
+              style={{
+                fontSize: 10.5,
+                fontWeight: 600,
+                color: colors().muted,
+                paddingHorizontal: 8,
+                paddingTop: 4,
+                paddingBottom: 3,
+                fontSmoothing: 'antialiased',
+              }}
+            >
+              {t('sidebar.projects')}
+            </Text>
+          </If>
           <If when={standaloneNativeAgents().length > 0}>
             <View
               testID="native-agents-status-section"
@@ -1071,150 +1188,24 @@ export function SessionSidebar(props: SidebarProps) {
             </View>
           </If>
 
-          <View
-            testID="ssh-hosts-section"
-            style={{
-              marginTop: 12,
-              paddingTop: 10,
-              borderTopWidth: 1,
-              borderColor: colors().line,
-              gap: 4,
-            }}
-          >
-            <View style={{ ...row, paddingHorizontal: 6, height: 24, gap: 4 }}>
-              <Text
-                style={{
-                  fontSize: 12,
-                  fontWeight: 600,
-                  color: colors().muted,
-                  flex: 1,
-                  fontSmoothing: 'antialiased',
-                }}
-              >
-                {t('ssh.sectionTitle')}
-              </Text>
-              <Action
-                size="xs"
-                variant="ghost"
-                compact
-                icon="plus"
-                id="add-ssh-host"
-                text={t('ssh.addHost')}
-                on={() => props.onAddSsh?.()}
+          <If when={!props.hideSshSection}>
+            <View
+              style={{
+                marginTop: 12,
+                paddingTop: 10,
+                borderTopWidth: 1,
+                borderColor: colors().line,
+              }}
+            >
+              <SshHostsPanel
+                s={s}
+                hide={hide}
+                onAddSsh={props.onAddSsh}
+                onEditSsh={props.onEditSsh}
+                onPinSsh={props.onPinSsh}
               />
             </View>
-            <If
-              when={s.allSshHosts().length > 0}
-              else={
-                <Text style={{ fontSize: 11, color: colors().muted, paddingHorizontal: 8 }}>
-                  {t('ssh.empty')}
-                </Text>
-              }
-            >
-              <Each of={s.allSshHosts()} key={(item) => item.node + ':' + item.host.id}>
-                {(item) => {
-                  const fwdCount = () =>
-                    (item().host.local_forwards?.length ?? 0) +
-                    (item().host.remote_forwards?.length ?? 0);
-                  return (
-                    <View
-                      testID={'ssh-host-' + item().host.id}
-                      hoverStyle={{ backgroundColor: colors().hover }}
-                      style={{
-                        ...row,
-                        height: 30,
-                        paddingHorizontal: 6,
-                        gap: 5,
-                        borderRadius: 7,
-                        borderCurve: 'continuous',
-                      }}
-                    >
-                      <View
-                        role="button"
-                        accessibilityLabel={item().host.label}
-                        onPress={() => props.onEditSsh?.(item().node, item().host)}
-                        style={{ ...row, flex: 1, minWidth: 0, gap: 6, cursor: 'pointer' }}
-                      >
-                        <Icon name="server" size={13} color={colors().jade} />
-                        <Text
-                          style={{
-                            fontSize: 12.5,
-                            fontWeight: 500,
-                            color: colors().ink,
-                            flex: 1,
-                            numberOfLines: 1,
-                          }}
-                        >
-                          {item().host.label}
-                        </Text>
-                        <If when={fwdCount() > 0}>
-                          <Text
-                            style={{
-                              fontSize: 10,
-                              fontFamily: 'monospace',
-                              color: colors().jade,
-                              backgroundColor: colors().soft,
-                              paddingHorizontal: 4,
-                              paddingVertical: 1,
-                              borderRadius: 4,
-                            }}
-                          >
-                            {fwdCount() + 'F'}
-                          </Text>
-                        </If>
-                        <If when={item().discovered}>
-                          <Text
-                            style={{
-                              fontSize: 9.5,
-                              color: colors().muted,
-                              backgroundColor: colors().subtle,
-                              paddingHorizontal: 4,
-                              paddingVertical: 1,
-                              borderRadius: 4,
-                            }}
-                          >
-                            {t('ssh.discoveredTag')}
-                          </Text>
-                        </If>
-                      </View>
-                      <Action
-                        size="xs"
-                        variant="ghost"
-                        compact
-                        icon="terminal"
-                        id={'ssh-term-' + item().host.id}
-                        text={t('ssh.openTerminal', { name: item().host.label })}
-                        on={() => {
-                          hide();
-                          void s
-                            .launch(
-                              'pty',
-                              item().node,
-                              item().host.default_dir || '~',
-                              '',
-                              undefined,
-                              undefined,
-                              undefined,
-                              item().host.id,
-                            )
-                            .catch(s.fail);
-                        }}
-                      />
-                      <Action
-                        size="xs"
-                        variant="ghost"
-                        compact
-                        icon="folderPlus"
-                        id={'ssh-pin-' + item().host.id}
-                        text={t('ssh.pinRemoteDir', { name: item().host.label })}
-                        on={() => props.onPinSsh?.(item().node, item().host)}
-                      />
-                    </View>
-                  );
-                }}
-              </Each>
-            </If>
-          </View>
+          </If>
         </Scroll>
 
         <If when={machines()}>
@@ -1253,11 +1244,258 @@ export function SessionSidebar(props: SidebarProps) {
         </If>
       </View>
 
-      <SidebarFooter
-        w={s.w}
-        machineSummary={summary()}
-        onMachines={() => machines.set(!machines())}
-      />
+      <If when={!props.compact && !props.embedded}>
+        <SidebarFooter
+          w={s.w}
+          machineSummary={summary()}
+          onMachines={() => machines.set(!machines())}
+        />
+      </If>
+    </View>
+  );
+}
+
+/**
+ * Reusable SSH Hosts tunnel section — rendered either as the 3rd vertically
+ * resizable panel in `UnifiedOrcaSidebar` or inline in standalone `SessionSidebar`.
+ */
+export function SshHostsPanel(props: {
+  s: Studio;
+  hide: () => void;
+  onAddSsh?: () => void;
+  onEditSsh?: (node: string, host: SshHostProfile) => void;
+  onPinSsh?: (node: string, host: SshHostProfile) => void;
+  collapsible?: boolean;
+  collapsed?: boolean;
+  onToggleCollapse?: () => void;
+  scrollable?: boolean;
+}) {
+  const { s, hide } = props;
+  const hosts = () => s.allSshHosts();
+
+  const renderHostRows = () => (
+    <If
+      when={hosts().length > 0}
+      else={
+        <Text style={{ fontSize: 11, color: colors().muted, paddingHorizontal: 8 }}>
+          {t('ssh.empty')}
+        </Text>
+      }
+    >
+      <Each of={hosts()} key={(item) => item.node + ':' + item.host.id}>
+        {(item) => {
+          const fwdCount = () =>
+            (item().host.local_forwards?.length ?? 0) +
+            (item().host.remote_forwards?.length ?? 0);
+          return (
+            <View
+              testID={'ssh-host-' + item().host.id}
+              hoverStyle={{ backgroundColor: colors().hover }}
+              style={{
+                ...row,
+                height: 30,
+                paddingHorizontal: 6,
+                gap: 5,
+                borderRadius: 7,
+                borderCurve: 'continuous',
+              }}
+            >
+              <View
+                role="button"
+                accessibilityLabel={item().host.label}
+                onPress={() => props.onEditSsh?.(item().node, item().host)}
+                style={{ ...row, flex: 1, minWidth: 0, gap: 6, cursor: 'pointer' }}
+              >
+                <Icon name="server" size={13} color={colors().jade} />
+                <Text
+                  style={{
+                    fontSize: 12.5,
+                    fontWeight: 500,
+                    color: colors().ink,
+                    flex: 1,
+                    numberOfLines: 1,
+                  }}
+                >
+                  {item().host.label}
+                </Text>
+                <If when={fwdCount() > 0}>
+                  <Text
+                    style={{
+                      fontSize: 10,
+                      fontFamily: 'monospace',
+                      color: colors().jade,
+                      backgroundColor: colors().soft,
+                      paddingHorizontal: 4,
+                      paddingVertical: 1,
+                      borderRadius: 4,
+                    }}
+                  >
+                    {fwdCount() + 'F'}
+                  </Text>
+                </If>
+                <If when={item().discovered}>
+                  <Text
+                    style={{
+                      fontSize: 9.5,
+                      color: colors().muted,
+                      backgroundColor: colors().subtle,
+                      paddingHorizontal: 4,
+                      paddingVertical: 1,
+                      borderRadius: 4,
+                    }}
+                  >
+                    {t('ssh.discoveredTag')}
+                  </Text>
+                </If>
+              </View>
+              <Action
+                size="xs"
+                variant="ghost"
+                compact
+                icon="terminal"
+                id={'ssh-term-' + item().host.id}
+                text={t('ssh.openTerminal', { name: item().host.label })}
+                on={() => {
+                  s.w.setAppMode('ai');
+                  s.w.setAiView('Studio');
+                  hide();
+                  void s
+                    .launch(
+                      'pty',
+                      item().node,
+                      item().host.default_dir || '~',
+                      '',
+                      undefined,
+                      undefined,
+                      undefined,
+                      item().host.id,
+                    )
+                    .catch(s.fail);
+                }}
+              />
+              <Action
+                size="xs"
+                variant="ghost"
+                compact
+                icon="folderPlus"
+                id={'ssh-pin-' + item().host.id}
+                text={t('ssh.pinRemoteDir', { name: item().host.label })}
+                on={() => props.onPinSsh?.(item().node, item().host)}
+              />
+            </View>
+          );
+        }}
+      </Each>
+    </If>
+  );
+
+  return (
+    <View
+      testID="ssh-hosts-section"
+      style={{
+        flex: props.scrollable ? 1 : undefined,
+        minHeight: props.scrollable ? 0 : undefined,
+        gap: props.collapsed ? 0 : 4,
+      }}
+    >
+      <View
+        style={{
+          ...row,
+          paddingHorizontal: props.scrollable || props.collapsed ? 10 : 6,
+          height: props.collapsed ? 28 : 26,
+          gap: 4,
+          flexShrink: 0,
+        }}
+      >
+        <If when={props.collapsible}>
+          <View
+            role="button"
+            testID="ssh-hosts-collapse-toggle"
+            accessibilityLabel={t('ssh.sectionTitle')}
+            onPress={() => props.onToggleCollapse?.()}
+            hoverStyle={{ backgroundColor: colors().hover }}
+            style={{
+              ...row,
+              flex: 1,
+              minWidth: 0,
+              height: 22,
+              paddingHorizontal: 3,
+              gap: 5,
+              borderRadius: 5,
+              cursor: 'pointer',
+            }}
+          >
+            <View
+              style={{
+                transform: [{ rotate: props.collapsed ? '0deg' : '90deg' }],
+                transitionProperty: 'transform',
+                transitionTimingFunction: SPRING_TACTILE,
+              }}
+            >
+              <Icon name="chevronRight" size={11} color={colors().muted} />
+            </View>
+            <Text
+              style={{
+                fontSize: 11.5,
+                fontWeight: 600,
+                color: colors().muted,
+                flex: 1,
+                numberOfLines: 1,
+                fontSmoothing: 'antialiased',
+              }}
+            >
+              {t('ssh.sectionTitle')}
+            </Text>
+            <If when={props.collapsed && hosts().length > 0}>
+              <Text
+                style={{
+                  fontSize: 10.5,
+                  color: colors().muted,
+                  fontVariant: ['tabular-nums'],
+                }}
+              >
+                {String(hosts().length)}
+              </Text>
+            </If>
+          </View>
+        </If>
+        <If when={!props.collapsible}>
+          <Text
+            style={{
+              fontSize: 12,
+              fontWeight: 600,
+              color: colors().muted,
+              flex: 1,
+              fontSmoothing: 'antialiased',
+            }}
+          >
+            {t('ssh.sectionTitle')}
+          </Text>
+        </If>
+        <Action
+          size="xs"
+          variant="ghost"
+          compact
+          icon="plus"
+          id="add-ssh-host"
+          text={t('ssh.addHost')}
+          on={() => props.onAddSsh?.()}
+        />
+      </View>
+
+      <If when={!props.collapsed}>
+        <If
+          when={props.scrollable}
+          else={<View style={{ gap: 2 }}>{renderHostRows()}</View>}
+        >
+          <Scroll
+            style={{ flex: 1, minHeight: 0 }}
+            contentStyle={{ paddingHorizontal: 8, paddingBottom: 6, gap: 2 }}
+          >
+            {renderHostRows()}
+          </Scroll>
+        </If>
+      </If>
     </View>
   );
 }

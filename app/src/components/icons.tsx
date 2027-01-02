@@ -9,6 +9,30 @@ const paths = {
     'M12 3v18M3 12h18M5.64 5.64l12.72 12.72M18.36 5.64L5.64 18.36',
   codex:
     'M9.2 10.4V5.8C9.2 3.1 14.8 3.1 14.8 5.8V7.5M12 8.8L16 6.5C18.3 5.1 21.1 10 18.8 11.3L17.3 12.2M14.8 10.4L18.8 12.7C21.1 14 18.3 18.9 16 17.5L14.5 16.7M14.8 13.6V18.2C14.8 20.9 9.2 20.9 9.2 18.2V16.5M12 15.2L8 17.5C5.7 18.9 2.9 14 5.2 12.7L6.7 11.8M9.2 13.6L5.2 11.3C2.9 10 5.7 5.1 8 6.5L9.5 7.3',
+  codexPrompt:
+    'M7.5 19h9a4.5 4.5 0 0 0 .9-8.9A5.5 5.5 0 0 0 6.8 8.3 4 4 0 0 0 7.5 19ZM8.5 11.5l2.2 2-2.2 2M12.5 15.5h3',
+  antigravity:
+    'M4.5 19.5C7 12.5 9.6 4.5 12 4.5s5 8 7.5 15M8.2 15.5c2.2-1.8 5.4-1.8 7.6 0',
+  openai:
+    'M9.4 10.4V5.8a2.8 2.8 0 0 1 5.6 0v1.8M12 8.9l4-2.3a2.8 2.8 0 0 1 2.8 4.8l-1.5.9M14.6 10.4l4 2.3a2.8 2.8 0 0 1-2.8 4.8l-1.5-.9M14.6 13.6v4.6a2.8 2.8 0 0 1-5.6 0v-1.8M12 15.1l-4 2.3a2.8 2.8 0 0 1-2.8-4.8l1.5-.9M9.4 13.6l-4-2.3a2.8 2.8 0 0 1 2.8-4.8l1.5.9',
+  anthropic: 'M4.5 19L10 5h2.2l5.5 14M6.8 14.2h6.8M14.2 5l5.3 14',
+  deepseek:
+    'M3.5 13.5c1.2-4.2 4.8-7 9-7 4 0 7 2.5 7.8 6.2-1.8.8-3.4.3-4.6-.8-.8 3.2-3.5 5.6-7.2 5.6-2.5 0-4.3-1.4-5-4ZM14.5 10.2h.01M8 14.2c1.2.8 2.8.8 4 0',
+  moonshot:
+    'M12 4.5a7.5 7.5 0 1 0 0 15 7.5 7.5 0 0 0 0-15ZM3.5 14.5c4.5 2.2 12.5 1.2 17-3.5M7 9.5h6M9 13h5',
+  zai: 'M5 5.5h14L5 18.5h14M13.5 12h5.5',
+  openrouter:
+    'M4 12h6.5l4-5.5H20M17.5 4l2.5 2.5-2.5 2.5M10.5 12l4 5.5H20M17.5 15l2.5 2.5-2.5 2.5',
+  aihubmix:
+    'M4 17l1.8-9 4.2 4 2-6 2 6 4.2-4L20 17H4ZM5.5 20h13',
+  siliconflow:
+    'M3 15c2.5-5 5-5 7.5 0s5 5 7.5 0 3-5 3-5M3 10c2.5-3.5 5-3.5 7.5 0s5 3.5 7.5 0',
+  xai: 'M5 4.5l14 15M19 4.5l-5.8 6.3M10.8 13.2L5 19.5M15.5 4.5H19',
+  azure: 'M4 18.5L10.8 5l4.2 8.2-3.2 2.3H20L13.5 5M4 18.5h7.8',
+  github:
+    'M9 19c-4 1.2-4-2-5.5-2.5M15 21v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12.3 12.3 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21',
+  ollama:
+    'M8.5 9V4.5c0-1 1.5-1 1.8.2L11 7.5h2l.7-2.8c.3-1.2 1.8-1.2 1.8-.2V9a5.5 5.5 0 0 1 2 4.2V16a4 4 0 0 1-4 4h-3a4 4 0 0 1-4-4v-2.8A5.5 5.5 0 0 1 8.5 9ZM10 13.5h.01M14 13.5h.01M11 16h2',
   pi: 'M4 8.5c.8-2 2.2-2.5 4.5-2.5h11.5M9.5 6L7.5 19M15.5 6v10.5c0 2 1.2 2.8 3 2',
   agy: 'M12 3.5L20 19.5h-3.6L12 10.7 7.6 19.5H4L12 3.5ZM8.5 16h7',
   gemini:
@@ -46,6 +70,8 @@ const paths = {
   smartphone: 'M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2ZM12 18h.01',
   inbox: 'M22 12h-6l-2 3h-4l-2-3H2M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11Z',
   eye: 'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7ZM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z',
+  eyeOff:
+    'M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-10-8-10-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 10 8 10 8a18.5 18.5 0 0 1-2.16 3.19M14.12 14.12a3 3 0 1 1-4.24-4.24M1 1l22 22',
   mic: 'M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3ZM19 10v2a7 7 0 0 1-14 0v-2M12 19v3M8 22h8',
   qrCode: 'M3 3h6v6H3V3ZM15 3h6v6h-6V3ZM3 15h6v6H3v-6ZM15 15h2v2h-2v-2ZM19 15h2v2h-2v-2ZM15 19h2v2h-2v-2ZM19 19h2v2h-2v-2Z',
   filePlus:
@@ -121,6 +147,7 @@ const paths = {
   volume2: 'M11 5L6 9H2v6h4l5 4V5ZM15.54 8.46a5 5 0 0 1 0 7.07M19.07 4.93a10 10 0 0 1 0 14.14',
   pause: 'M6 4h4v16H6V4ZM14 4h4v16h-4V4Z',
   messageSquare: 'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z',
+  home: 'M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1v-9.5Z',
   rocket: 'M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09ZM12 15l-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2Z',
   crosshair: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20ZM22 12h-4M6 12H2M12 6V2M12 22v-4',
   radio: 'M4.9 19.1C1 15.2 1 8.8 4.9 4.9M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5M19.1 4.9c3.9 3.9 3.9 10.2 0 14.1M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5M12 12h.01',
@@ -129,9 +156,54 @@ const paths = {
   kanban: 'M4 5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5ZM9 7v10M15 7v6',
   wand: 'M15 4V2M15 16v-2M8 9h2M20 9h2M17.8 11.8 19 13M17.8 6.2 19 5M3 21l9-9M12.2 6.2 11 5',
   drawerBottom: 'M4 5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5ZM4 14h16M8 17h4',
+  moreHorizontal: 'M5 12h.01M12 12h.01M19 12h.01',
 };
 
 export type Glyph = keyof typeof paths;
+
+export const BRAND_GLYPH_OPTIONS: { id: Glyph; label: string }[] = [
+  { id: 'codexPrompt', label: 'Codex' },
+  { id: 'antigravity', label: 'Antigravity' },
+  { id: 'claude', label: 'Claude' },
+  { id: 'gemini', label: 'Gemini' },
+  { id: 'openai', label: 'OpenAI' },
+  { id: 'anthropic', label: 'Anthropic' },
+  { id: 'deepseek', label: 'DeepSeek' },
+  { id: 'moonshot', label: 'Moonshot' },
+  { id: 'zai', label: 'Z.AI' },
+  { id: 'openrouter', label: 'OpenRouter' },
+  { id: 'aihubmix', label: 'AiHubMix' },
+  { id: 'siliconflow', label: 'SiliconFlow' },
+  { id: 'xai', label: 'xAI' },
+  { id: 'azure', label: 'Azure' },
+  { id: 'ollama', label: 'Ollama' },
+  { id: 'github', label: 'GitHub' },
+];
+
+export function brandGlyphFor(raw: string | null | undefined, fallback: Glyph = 'sparkles'): Glyph {
+  const s = (raw ?? '').trim().toLowerCase();
+  if (!s) return fallback;
+  if (s.includes('codex')) return 'codexPrompt';
+  if (s.includes('antigravity') || s === 'agy' || s.includes(' agy')) return 'antigravity';
+  if (s.includes('claude')) return 'claude';
+  if (s.includes('anthropic')) return 'anthropic';
+  if (s.includes('gemini') || s.includes('google')) return 'gemini';
+  if (s.includes('azure')) return 'azure';
+  if (s.includes('openai') || s.includes('gpt') || s.includes('chatgpt')) return 'openai';
+  if (s.includes('deepseek')) return 'deepseek';
+  if (s.includes('moonshot') || s.includes('kimi')) return 'moonshot';
+  if (s.includes('z.ai') || s.includes('zai') || s.includes('glm') || s.includes('zhipu')) return 'zai';
+  if (s.includes('openrouter')) return 'openrouter';
+  if (s.includes('aihubmix')) return 'aihubmix';
+  if (s.includes('siliconflow') || s.includes('硅基')) return 'siliconflow';
+  if (s.includes('xai') || s.includes('grok')) return 'xai';
+  if (s.includes('ollama')) return 'ollama';
+  if (s.includes('github')) return 'github';
+  if (s === 'pi' || s.startsWith('pi ') || s.endsWith('-pi')) return 'pi';
+  if (s.includes('opencode')) return 'opencode';
+  if (s.includes('negiko') || s.includes('hub')) return 'negiko';
+  return fallback;
+}
 
 export function Icon(p: { name: Glyph; color?: string; size?: number; strokeWidth?: number }) {
   return (

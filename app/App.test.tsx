@@ -509,7 +509,7 @@ test('Production App seeds a sandboxed Bot and switches Obsidian, Light and Syst
   const data = JSON.parse(app.storage()['negiko.local.bots']);
   expect(data[0].name).toBe('Negiko');
   expect(data[0].workspace_dir).toContain('workspaces');
-  expect(app.viewStyle('app-shell')!.backgroundColor).toBe('#101217ff');
+  expect(app.viewStyle('app-shell')!.backgroundColor).toBe('#0d0f12ff');
   await app.press('Settings');
   await app.waitFor('settings-sidebar');
   await app.press('Appearance');
@@ -2017,7 +2017,9 @@ test('VS Code Source Control (empty repo init, branch popover, commits, stash, d
   await app.waitFor('系统资源监控告警');
   await app.press('85%');
   await app.press('Providers');
-  await app.waitFor('已配置模型库');
+  await app.waitFor('providers-master-detail');
+  expect(app.texts()).toContain('已启用');
+  expect(app.texts()).toContain('提供商');
   await app.press('Nodes & CLI');
   await app.waitFor('当前账号已绑定设备');
   await app.press('Account');
@@ -2287,6 +2289,8 @@ test('v7 Settings Center: 5-group 17-page search, 10-theme live switch, P1 Maste
   await app.press('providers-batch-check-local-p');
   expect(app.accessibility('providers-batch-check-local-p')?.checked).toBe('true');
   await app.press('providers-batch-btn');
+  await app.press('providers-advanced-toggle');
+  await app.waitFor('providers-test-cap-probe_chat');
   await app.press('providers-test-cap-probe_chat');
   await app.press('providers-run-test');
   await app.waitFor('providers-test-output');
@@ -2344,7 +2348,7 @@ test('v7 Settings Center: 5-group 17-page search, 10-theme live switch, P1 Maste
   await app.waitUntil(() => !app.layout('revoke-app-com.apple.Music'));
 
   // 7. Intelligence and secrets
-  await app.press('Prompts & Skills');
+  await app.press('Skills & MCP');
   await app.waitFor('settings-page-skills');
   expect(app.texts().join(' ')).toContain('rust-review');
   await app.press('prompts');
@@ -2480,7 +2484,7 @@ for (const locale of ['zh-CN', 'en']) {
     }
     await app.press('Secrets');
     await app.waitFor('settings-page-secrets');
-    await app.waitFor(zh ? '密钥保险箱' : 'Secrets');
+    await app.waitFor(zh ? '密钥库' : 'Secrets');
     expect(app.layout('settings-account-card')).toBeNull();
     await app.press('secret-template-BRAVE_API_KEY');
     await app.type('secret-value-input', 'not-a-real-key');
@@ -2515,7 +2519,7 @@ for (const locale of ['zh-CN', 'en']) {
     await app.waitUntil(() => app.texts().some((text) => /^\d+ ms$/.test(text)));
     await app.press('Account');
     await app.waitFor('settings-page-account');
-    await app.waitFor(zh ? '账户与团队' : 'Account & Team');
+    await app.waitFor(zh ? '账号与云端' : 'Account & Cloud');
     await app.waitFor('settings-account-card');
     expect(app.viewStyle('settings-account-card')!.cornerRadii ?? null).toBeNull();
     expect(app.viewStyle('settings-account-card')!.backgroundColor ?? null).toBeNull();
@@ -2775,7 +2779,7 @@ test('v0.2.0 Android Mobile: responsive layout, Bot master-detail chat & Cloud S
   await app.waitUntil(() => app.texts().join(' ').includes('pi-reply:Check Android cloud flow'));
 });
 
-test('v0.3-C: Quick Chat Spotlight -> Capture Window -> Prompt -> Expand to Main Bot View', async () => {
+test('Terminal Mode right-hand Assistant Sidebar: toggle via button & ⌘J, attach live PTY output (@terminal), switch Bot & stream reply inline', async () => {
   await using app = await open('./tests/Scenario.tsx', {
     width: 1280,
     height: 920,
@@ -2783,26 +2787,135 @@ test('v0.3-C: Quick Chat Spotlight -> Capture Window -> Prompt -> Expand to Main
     host: { params: { localScenario: true } },
     storage: { 'negiko.locale': 'zh-CN' },
   });
-  await app.waitFor('open-quick-chat-btn');
-  await app.press('open-quick-chat-btn');
-  await app.waitFor('quick-chat-surface');
+  await app.waitFor('app-mode-terminal');
+  expect(app.layout('open-quick-chat-btn')).toBeNull();
 
-  // 1-click capture frontmost window
-  await app.press('quick-chat-capture-win');
-  await app.waitFor('quick-chat-attached-win');
-  expect(app.texts().join(' ')).toContain('Notes');
+  // Create a second resident Bot so we can verify Bot switching inside Terminal Assistant Sidebar
+  await app.press('+ New Bot');
+  await app.type('bot-name', 'Ops Helper');
+  await app.press('Auto-create dedicated folder');
+  await app.waitFor('bot-workspace');
+  await app.clear('bot-workspace');
+  await app.type('bot-workspace', '/work/ops');
+  await app.press('Create Bot');
+  await app.waitUntil(() => app.layout('Create Bot') === null);
+  await app.waitFor('Ops Helper');
 
-  // Send prompt inside Quick Chat and preview reply
-  await app.type('quick-chat-input', 'Explain this Sprint Plan window');
-  await app.press('quick-chat-send');
-  await app.waitFor('quick-chat-reply');
-  await app.waitUntil(() => app.texts().join(' ').includes('Concurred on'));
+  // Switch to Terminal Mode and open a local shell pane
+  await app.press('app-mode-terminal');
+  await app.waitFor('terminal-mode-view');
+  await app.press('terminal-new-tab-btn');
+  await app.waitFor('terminal-grid');
+  expect(app.layout('terminal-assistant-sidebar')).toBeNull();
 
-  // Expand conversation directly into main Bot window
-  await app.press('quick-chat-expand-main');
-  await app.waitUntil(() => app.layout('quick-chat-surface') === null);
-  expect(app.texts().join(' ')).toContain('Explain this Sprint Plan window');
-  expect(app.texts().join(' ')).toContain('Concurred on');
+  // Open right-hand Assistant Sidebar via topbar toggle button
+  await app.press('toggle-terminal-assistant-btn');
+  await app.waitFor('terminal-assistant-sidebar');
+
+  // 1-click attach live PTY output as @terminal chip in composer
+  await app.press('terminal-assistant-attach-pty');
+  await app.waitUntil(() => app.texts().join(' ').includes('@terminal'));
+
+  // Send prompt inline inside Terminal Assistant Sidebar and verify live PTY context + streaming reply
+  await app.type('composer', 'Explain this terminal output');
+  await app.press('Send');
+  await app.waitUntil(() => app.texts().join(' ').includes('Alpha saw 1 messages'));
+  expect(app.texts().join(' ')).toContain('@terminal (/work)');
+  expect(app.texts().join(' ')).toContain('Hello世界 output');
+
+  // Switch Bot via the compact header Bot & Topic popover
+  await app.press('terminal-assistant-bot-picker');
+  await app.waitFor('terminal-assistant-bot-menu');
+  await app.press('Negiko');
+  await app.waitUntil(() => app.layout('terminal-assistant-bot-menu') === null);
+  expect(app.texts().join(' ')).toContain('Negiko');
+
+  // Open in-place Assistant Settings right from Terminal Assistant Sidebar, edit prompt + tools & save
+  await app.press('terminal-assistant-settings-btn');
+  await app.waitFor('system-prompt');
+  await app.clear('system-prompt');
+  await app.type('system-prompt', 'Always explain shell exit codes');
+  await app.press('Enable Workspace Tools');
+  await app.press('Save Bot');
+  await app.waitUntil(() => app.layout('Save Bot') === null);
+  const savedAfterTermEdit = JSON.parse(app.storage()['negiko.local.bots'] || '[]');
+  const updatedNegiko = savedAfterTermEdit.find((b: any) => b.name === 'Negiko');
+  expect(updatedNegiko?.system_prompt).toBe('Always explain shell exit codes');
+  expect(updatedNegiko?.tools).toBe(true);
+
+  // Toggle closed & reopened via ⌘J keyboard shortcut
+  await app.keyboard.press('mod+j');
+  await app.waitUntil(() => app.layout('terminal-assistant-sidebar') === null);
+  await app.keyboard.press('mod+j');
+  await app.waitFor('terminal-assistant-sidebar');
+});
+
+test('Settings -> Bots master-detail page manages, creates from template & syncs assistants globally', async () => {
+  await using app = await open('./tests/Scenario.tsx', {
+    width: 1280,
+    height: 920,
+    platform: 'macos',
+    host: { params: { localScenario: true } },
+    storage: { 'negiko.locale': 'zh-CN' },
+  });
+  await app.waitFor('Settings');
+  await app.press('Settings');
+  await app.waitFor('settings-sidebar');
+
+  // Navigate to Settings -> Bots
+  await app.press('Bots');
+  await app.waitFor('settings-page-bots');
+  expect(app.texts().join(' ')).toContain('Negiko');
+
+  // Create a new assistant from the Architect expert template
+  await app.press('bots-settings-tpl-architect');
+  await app.waitFor('bots-settings-auto-folder');
+  await app.press('bots-settings-auto-folder');
+  await app.waitFor('bots-settings-workspace');
+  await app.clear('bots-settings-workspace');
+  await app.type('bots-settings-workspace', '/work/arch');
+  await app.press('bots-settings-save-btn');
+  await app.waitUntil(() => {
+    const list = JSON.parse(app.storage()['negiko.local.bots'] || '[]');
+    return list.some((b: any) => b.name === '架构师' && b.workspace_dir === '/work/arch');
+  });
+
+  // Close Settings and verify the newly created assistant is synced immediately into the Orca sidebar
+  await app.press('Close');
+  await app.waitUntil(() => app.layout('settings-modal') === null);
+  expect(app.texts().join(' ')).toContain('架构师');
+});
+
+test('Chat Turn Tick Minimap Rail appears on multi-turn chats and jumps cleanly when clicking a tick', async () => {
+  await using app = await open('./tests/Scenario.tsx', {
+    width: 1280,
+    height: 920,
+    platform: 'macos',
+    host: { params: { localScenario: true } },
+    storage: { 'negiko.locale': 'zh-CN' },
+  });
+  await app.waitFor('composer');
+  // Hidden when fewer than 2 turns
+  expect(app.layout('chat-turn-rail')).toBeNull();
+
+  // Turn 1
+  await app.type('composer', 'First turn question');
+  await app.press('Send');
+  await app.waitUntil(() => app.texts().join(' ').includes('Alpha saw 1 messages'));
+  expect(app.layout('chat-turn-rail')).toBeNull();
+
+  // Turn 2 -> ruler rail automatically appears with tick 0 and tick 1
+  await app.type('composer', 'Second turn follow up');
+  await app.press('Send');
+  await app.waitUntil(() => app.texts().join(' ').includes('Alpha saw 3 messages'));
+  await app.waitFor('chat-turn-rail');
+  await app.waitFor('chat-turn-tick-0');
+  await app.waitFor('chat-turn-tick-1');
+
+  // Click historical turn tick 0 to jump cleanly without errors
+  await app.press('chat-turn-tick-0');
+  await app.press('chat-turn-tick-1');
+  expect(app.layout('chat-turn-rail')).toBeTruthy();
 });
 
 test('v0.3-C: Studio Live Dev Preview (<WebView> fallback) + Click-to-Prompt Element Resolution into ACP Composer', async () => {
@@ -3213,7 +3326,7 @@ test('alpha.2 (d): Command Blocks filters, Inline AI Ghost Paste (no newline), M
   await app.waitUntil(() => app.layout('workspace-terminal-drawer') === null);
 });
 
-test('alpha.2 (e): Quake Terminal (⌥Space) shares live PTY + ⌘K Quick Ask & Native-PTY Agent Approvals', async () => {
+test('alpha.2 (e): Quake Terminal (⌥Space) shares live PTY & Native-PTY Agent Approvals', async () => {
   await using app = await open('./tests/Scenario.tsx', {
     width: 1240,
     height: 920,
@@ -3246,17 +3359,260 @@ test('alpha.2 (e): Quake Terminal (⌥Space) shares live PTY + ⌘K Quick Ask & 
   await app.keyboard.press('alt+space');
   await app.waitFor('quake-terminal-surface');
   await app.waitFor('quake-active-pane-' + sid);
-
-  // 3. Toggle integrated ⌘K Quick Ask inside Quake dropdown & send a quick question
-  await app.press('quake-quick-ask-btn');
-  await app.waitFor('quick-chat-surface');
-  await app.type('quick-chat-input', 'Check build status');
-  await app.press('quick-chat-send');
-  await app.waitFor('quick-chat-reply');
-  await app.waitUntil(() => app.texts().join(' ').includes('Concurred on'));
+  expect(app.layout('quake-quick-ask-btn')).toBeNull();
 
   // Close Quake dropdown -> underlying Studio PTY pane stays alive
   await app.press('quake-close-btn');
   await app.waitUntil(() => app.layout('quake-terminal-surface') === null);
   expect(app.layout('tile-' + sid)).toBeTruthy();
+});
+
+test('terminal mode standalone PTYs stay isolated from Studio and auto-restore across restart', async () => {
+  let savedStorage: Record<string, string>;
+  {
+    await using app = await open('./tests/Scenario.tsx', {
+      width: 1240,
+      height: 920,
+      platform: 'macos',
+      host: { params: { localScenario: true } },
+      storage: { 'negiko.locale': 'zh-CN' },
+    });
+
+    // 1. Switch to Daily Terminal mode and create a new standalone terminal tab
+    await app.keyboard.press('mod+shift+e');
+    await app.waitFor('terminal-mode-view');
+    await app.waitFor('terminal-mode-empty');
+    await app.press('terminal-new-tab-btn');
+    await app.waitFor('terminal-grid');
+
+    // Verify Daily Terminal persisted its standalone tab while Studio storage stays clean
+    await app.waitUntil(() => {
+      const raw = app.storage()['negiko.terminal.tabs.local'];
+      return !!raw && JSON.parse(raw).tabs?.length === 1;
+    });
+    const studioLocal = JSON.parse(app.storage()['negiko.studio.local'] || '{"sessions":[]}');
+    expect(studioLocal.sessions).toEqual([]);
+
+    // Switch back to AI Workbench -> Studio: neither sidebar nor canvas has the standalone terminal
+    await app.keyboard.press('mod+shift+e');
+    await app.press('Studio');
+    await app.waitFor('ssh-hosts-section');
+    expect(app.layout('studio-tab-bar')).toBeNull();
+    expect(app.layout('terminal-grid')).toBeNull();
+
+    savedStorage = { ...app.storage() };
+  }
+
+  // 2. Simulate full app restart (fresh backend node with zero live PTYs)
+  await using relaunched = await open('./tests/Scenario.tsx', {
+    width: 1240,
+    height: 920,
+    platform: 'macos',
+    host: { params: { localScenario: true } },
+    storage: savedStorage,
+  });
+
+  // Studio still has zero phantom history terminals
+  await relaunched.press('Studio');
+  await relaunched.waitFor('ssh-hosts-section');
+  expect(relaunched.layout('studio-tab-bar')).toBeNull();
+  const studioAfterRestart = JSON.parse(
+    relaunched.storage()['negiko.studio.local'] || '{"sessions":[]}',
+  );
+  expect(studioAfterRestart.sessions).toEqual([]);
+
+  // Switching to Daily Terminal shows the auto-respawned live terminal tab & grid
+  await relaunched.keyboard.press('mod+shift+e');
+  await relaunched.waitFor('terminal-mode-view');
+  await relaunched.waitFor('terminal-grid');
+  expect(relaunched.layout('terminal-mode-empty')).toBeNull();
+});
+
+test('Orca unified dual-zone sidebar shows Bots + Projects in vertical ResizablePanelGroup, expands Bot topics & drives multi-source Quota Popover', async () => {
+  await using app = await open('./tests/Scenario.tsx', {
+    width: 1260,
+    height: 920,
+    platform: 'macos',
+    host: { params: { localScenario: true } },
+    storage: { 'negiko.locale': 'zh-CN' },
+  });
+
+  // 1. Unified 3-zone sidebar shows Bots, Projects, and SSH inside vertical ResizablePanelGroup
+  await app.waitFor('在线');
+  await app.waitFor('unified-orca-sidebar');
+  await app.waitFor('orca-zones-split');
+  await app.waitFor('orca-bots-zone');
+  await app.waitFor('orca-projects-zone');
+  await app.waitFor('orca-ssh-zone');
+  await app.waitFor('orca-zones-resize-handle');
+  await app.waitFor('orca-zones-resize-handle-1');
+  await app.waitFor('ssh-hosts-section');
+  await app.waitFor('sidebar-ai-quota-card');
+
+  // Collapse & expand SSH zone cleanly into/from the 28px bottom strip
+  await app.press('ssh-hosts-collapse-toggle');
+  await app.waitFor('orca-ssh-collapsed-bar');
+  expect(app.layout('orca-ssh-zone')).toBeNull();
+  await app.waitFor('ssh-hosts-section');
+  await app.press('ssh-hosts-collapse-toggle');
+  await app.waitFor('orca-ssh-zone');
+  expect(app.layout('orca-ssh-collapsed-bar')).toBeNull();
+
+  // Compact footer pill shows probed Codex 7d remaining percentage (47%)
+  await app.waitUntil(() => app.texts().includes('47%'));
+
+  // 2. Expand Bot sub-topics (Orca Home Chat row) & create a second topic directly from sidebar
+  await app.press('展开话题');
+  await app.waitFor('主对话');
+  await app.waitFor('新建话题');
+  await app.press('新建话题');
+  await app.waitUntil(() => app.texts().filter((x) => x === '新话题').length >= 2);
+
+  // 3. Click compact footer quota pill -> opens multi-source "剩余额度" Popover with Codex windows + CPU row
+  await app.press('sidebar-ai-quota-card');
+  await app.waitFor('sidebar-quota-popover');
+  expect(app.texts()).toContain('剩余额度');
+  expect(app.texts()).toContain('Codex');
+  expect(app.texts()).toContain('prolite');
+  expect(app.texts()).toContain('5 小时');
+  expect(app.texts()).toContain('7 天');
+  expect(app.texts()).toContain('71%');
+  expect(app.texts()).toContain('47%');
+  await app.waitFor('sidebar-quota-cpu-row');
+  await app.waitUntil(() => {
+    const t = app.texts().join(' ');
+    return t.includes('本机状态') && t.includes('CPU') && !t.includes('--%');
+  });
+
+  // Pin switches footer pill metric between Local Budget (100%) and Codex (47%)
+  await app.press('quota-pin-local_budget');
+  await app.waitUntil(() => app.texts().includes('100%'));
+  await app.press('id:quota-pin-cli:codex');
+  await app.waitUntil(() => app.texts().includes('47%'));
+
+  // Toggle hide footer percentage (icon-only mode) and restore
+  await app.press('sidebar-quota-toggle-pct');
+  await app.waitUntil(() => app.layout('sidebar-ai-quota-metric') === null);
+  await app.press('sidebar-quota-toggle-pct');
+  await app.waitFor('sidebar-ai-quota-metric');
+
+  // 4. Open dedicated AI Quota page from popover gear -> add custom branded group, edit label & sync live
+  await app.press('sidebar-quota-open-settings');
+  await app.waitFor('settings-modal');
+  await app.waitFor('settings-ai-quota-section');
+  await app.waitFor('quota-settings-pill-preview');
+  expect(app.texts()).toContain('AI 额度');
+
+  // General page stays clean (AI Quota no longer embedded inside General)
+  await app.press('General');
+  await app.waitFor('settings-page-general');
+  expect(app.layout('settings-ai-quota-section')).toBeNull();
+
+  // Navigate back to standalone AI Quota page in sidebar -> add custom Antigravity group with vector brand icon
+  await app.press('AI Quota');
+  await app.waitFor('settings-ai-quota-section');
+  await app.type('quota-custom-name', 'Antigravity');
+  await app.press('quota-icon-antigravity');
+  await app.clear('quota-custom-pct');
+  await app.type('quota-custom-pct', '88');
+  await app.press('quota-add-group-btn');
+  await app.waitUntil(() => app.texts().join(' ').includes('Antigravity'));
+
+  await app.type('quota-label-input', '团队预算');
+  await app.press('quota-save-btn');
+  await app.waitUntil(() => {
+    const raw = app.storage()['negiko.ai.quota.prefs'];
+    return !!raw && JSON.parse(raw).label === '团队预算';
+  });
+  await app.press('Close');
+  await app.waitUntil(() => app.layout('settings-modal') === null);
+  await app.press('sidebar-ai-quota-card');
+  await app.waitFor('sidebar-quota-popover');
+  expect(app.texts().join(' ')).toContain('团队预算');
+  expect(app.texts().join(' ')).toContain('Antigravity');
+  expect(app.texts()).toContain('88%');
+
+  // Toggle footer quota pill off -> disappears immediately
+  await app.press('sidebar-quota-open-settings');
+  await app.waitFor('settings-ai-quota-section');
+  await app.press('quota-enabled-switch-switch');
+  await app.press('Close');
+  await app.waitUntil(() => app.layout('sidebar-ai-quota-card') === null);
+});
+
+test('Milestone 2: Unified Providers (3 groups + Codex CLI multi-account switch) & Skills & MCP large cards', async () => {
+  await using app = await open('./tests/Scenario.tsx', {
+    width: 1280,
+    height: 960,
+    platform: 'macos',
+    host: { params: { localScenario: true } },
+    storage: { 'negiko.locale': 'zh-CN' },
+  });
+
+  await app.waitFor('在线');
+  await app.press('Settings');
+  await app.waitFor('settings-modal');
+  await app.press('Providers');
+  await app.waitFor('providers-master-detail');
+
+  // 1. Verify 3-group left rail: Enabled, On This Computer CLIs, Full built-in Providers directory
+  const providerTexts = app.texts();
+  expect(providerTexts).toContain('已启用');
+  expect(providerTexts).toContain('这台电脑上');
+  expect(providerTexts).toContain('提供商');
+  await app.waitFor('providers-card-local-p');
+  await app.waitFor('nodes-cli-card-cli-codex');
+  await app.waitFor('nodes-cli-card-cli-claude');
+  await app.waitFor('preset-openai');
+  await app.waitFor('preset-aihubmix');
+  await app.waitFor('preset-moonshot');
+  await app.waitFor('preset-kimi-coding');
+
+  // 2. Select Codex CLI -> manage & switch multi-account slots
+  await app.press('nodes-cli-card-cli-codex');
+  await app.waitFor('cli-accounts-manager');
+  await app.waitFor('cli-account-active-default');
+
+  // Snapshot current login into isolated slot
+  await app.press('cli-account-snapshot-btn');
+  await app.waitFor('cli-account-card-slot-1');
+
+  // Create a second named account slot & 1-click switch to it
+  await app.press('cli-account-add-btn');
+  await app.waitFor('cli-account-label-input');
+  await app.type('cli-account-label-input', 'Work Codex');
+  await app.press('cli-account-save-confirm');
+  await app.waitFor('cli-account-card-slot-2');
+  await app.press('cli-account-activate-slot-2');
+  await app.waitFor('cli-account-active-slot-2');
+  expect(app.texts().join(' ')).toContain('Work Codex');
+
+  // 3. Dedicated Skills & MCP large-card page
+  await app.press('Skills & MCP');
+  await app.waitFor('settings-page-skills');
+  await app.waitFor('id:skill-card-personal:rust-review');
+
+  // Toggle Skill switch & expand inline SKILL.md drawer
+  await app.press('id:skill-toggle-personal:rust-review');
+  await app.waitUntil(() => app.accessibility('id:skill-toggle-personal:rust-review')?.checked === 'false');
+  await app.press('id:skill-toggle-personal:rust-review');
+  await app.waitUntil(() => app.accessibility('id:skill-toggle-personal:rust-review')?.checked === 'true');
+  await app.press('id:skill-expand-personal:rust-review');
+  await app.waitFor('id:skill-detail-personal:rust-review');
+  expect(app.texts().join(' ')).toContain('Check unwrap()');
+
+  // Switch to MCP Servers large cards -> 1-click enable Context7 -> toggle switch -> expand & probe tools
+  await app.press('skills-tab-mcp');
+  await app.waitFor('curated-mcp-section');
+  await app.waitFor('mcp-preset-enable-context7');
+  await app.press('mcp-preset-enable-context7');
+  await app.waitFor('mcp-card-context7');
+  await app.press('mcp-toggle-context7');
+  await app.waitUntil(() => app.accessibility('mcp-toggle-context7')?.checked === 'false');
+  await app.press('mcp-toggle-context7');
+  await app.waitUntil(() => app.accessibility('mcp-toggle-context7')?.checked === 'true');
+  await app.press('mcp-expand-context7');
+  await app.waitFor('mcp-detail-context7');
+  await app.press('ProbeMcpServer');
+  await app.waitFor('• ping: Ping MCP probe');
 });

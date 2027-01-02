@@ -2,6 +2,8 @@ import { Clipboard, Image, platform, signal, Text, View } from 'nsh';
 import { Input } from 'nsh/base';
 import appIcon from '../../assets/icon-256.png';
 import { Action, Field, Flag, PillSwitch, SearchField, SectionBlock, label, row, wrap } from '../components/kit';
+import { Icon } from '../components/icons';
+import { FluidReveal, StatusDot } from '../design/Primitives';
 import { QrCodeView } from '../mobile/QrCodeView';
 import { appLocale, setAppLocale, t } from '../i18n';
 import {
@@ -9,7 +11,7 @@ import {
   resetCustomTheme, updateCustomTheme, updateUiPrefs,
 } from '../theme';
 import type { CronJob, MobilePairTicket, PromptTemplate, SecretEntry, User } from '../types';
-import { DEFAULT_V7_SETTINGS, type Workspace } from '../workspace';
+import { DEFAULT_V7_SETTINGS, type SettingsCategory, type Workspace } from '../workspace';
 import { parseBackup, snapshotSettings } from './backup';
 
 const hairline = {
@@ -159,7 +161,7 @@ export function NetworkTab(props: { w: Workspace }) {
         <View style={wrap}>
           <Action primary id="save-proxy-btn" text={t('network.save')} on={() => save(false)} />
           <Action danger id="clear-proxy-btn" text={t('network.clear')} on={() => save(true)} />
-          <If when={saved()}><Text style={{ ...label, color: colors().jade }}>{t('network.saved')}</Text></If>
+          <If when={saved()}><Text style={{ ...label, color: colors().agentGlow }}>{t('network.saved')}</Text></If>
         </View>
       </SectionBlock>
       <SectionBlock title={t('network.scope')} gap={0}>
@@ -283,8 +285,8 @@ function MobilePairingSection(props: { w: Workspace }) {
                 style={{
                   fontFamily: 'monospace',
                   fontSize: 12,
-                  color: colors().jade,
-                  backgroundColor: colors().soft,
+                  color: colors().secondary,
+                  backgroundColor: colors().subtle,
                   paddingHorizontal: 7,
                   paddingVertical: 2,
                   borderRadius: 5,
@@ -345,7 +347,7 @@ function MobilePairingSection(props: { w: Workspace }) {
               </Text>
               <Text style={{ ...label, fontFamily: 'monospace' }}>{tk().ticket_id}</Text>
               <If when={tk().lan_urls.length > 0}>
-                <Text style={{ fontFamily: 'monospace', fontSize: 11.5, color: colors().jade }}>
+                <Text style={{ fontFamily: 'monospace', fontSize: 11.5, color: colors().secondary }}>
                   {tk().lan_urls[0]}
                 </Text>
               </If>
@@ -383,9 +385,9 @@ function MobilePairingSection(props: { w: Workspace }) {
                     <Text
                       style={{
                         fontSize: 10.5,
-                        fontWeight: 700,
-                        color: colors().jade,
-                        backgroundColor: colors().soft,
+                        fontWeight: 600,
+                        color: colors().secondary,
+                        backgroundColor: colors().subtle,
                         paddingHorizontal: 6,
                         paddingVertical: 2,
                         borderRadius: 5,
@@ -426,7 +428,7 @@ function MobilePairingSection(props: { w: Workspace }) {
   );
 }
 
-export function AccountTab(props: { w: Workspace }) {
+export function AccountTab(props: { w: Workspace; onNavigate?: (page: SettingsCategory) => void }) {
   const { w } = props;
   const origin = signal(w.origin());
   const username = signal('');
@@ -440,6 +442,7 @@ export function AccountTab(props: { w: Workspace }) {
     if (!limit || !w.usage()) return 0;
     return Math.min(100, Math.max(0, w.usage()!.daily_used_tokens / limit * 100));
   };
+  const cloudNodes = () => w.cloud.nodes();
   const loadAdminUsers = async () => {
     if (w.account()?.role !== 'admin') return;
     const hub = w.hub;
@@ -469,6 +472,13 @@ export function AccountTab(props: { w: Workspace }) {
     await loadAdminUsers();
   });
 
+  const quotaPresets: { label: string; value: string }[] = [
+    { label: t('admin.presetUnlimited'), value: '' },
+    { label: '100K', value: '100000' },
+    { label: '500K', value: '500000' },
+    { label: '2M', value: '2000000' },
+  ];
+
   return (
     <View testID="settings-page-account" style={{ gap: 14 }}>
       <SectionBlock first id="settings-account-card" title={t('account.section')}>
@@ -485,32 +495,191 @@ export function AccountTab(props: { w: Workspace }) {
           </View>
         }>
           {(account) => (
-            <View style={{ gap: 10 }}>
-              <View style={wrap}>
-                <Text style={{ fontSize: 15, fontWeight: 700, color: colors().ink }}>
-                  {account().username + ' · ' + t(account().role === 'admin' ? 'account.admin' : 'account.member')}
-                </Text>
-                <Text style={label}>{w.origin()}</Text>
+            <View
+              style={{
+                backgroundColor: colors().card,
+                borderWidth: 1,
+                borderColor: colors().line,
+                borderRadius: 12,
+                borderCurve: 'continuous',
+                padding: 14,
+                gap: 12,
+              }}
+            >
+              {/* Identity header + Server origin capsule */}
+              <View style={{ ...row, gap: 10, flexWrap: 'wrap' }}>
+                <View
+                  style={{
+                    width: 32,
+                    height: 32,
+                    borderRadius: 9,
+                    borderCurve: 'continuous',
+                    backgroundColor: colors().subtle,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    flexShrink: 0,
+                  }}
+                >
+                  <Icon name="users" size={15} color={colors().ink} />
+                </View>
+                <View style={{ flex: 1, minWidth: 140 }}>
+                  <Text style={{ fontSize: 14.5, fontWeight: 700, color: colors().ink }}>
+                    {account().username + ' · ' + t(account().role === 'admin' ? 'account.admin' : 'account.member')}
+                  </Text>
+                </View>
+                <View
+                  style={{
+                    ...row,
+                    gap: 6,
+                    paddingHorizontal: 9,
+                    paddingVertical: 4,
+                    borderRadius: 999,
+                    backgroundColor: colors().subtle,
+                    borderWidth: 1,
+                    borderColor: colors().line,
+                  }}
+                >
+                  <StatusDot tone={w.cloud.status() === 'Online' ? 'online' : 'idle'} size={5.5} />
+                  <Text style={{ fontFamily: 'monospace', fontSize: 11, color: colors().secondary }}>
+                    {w.origin()}
+                  </Text>
+                </View>
               </View>
-              <View style={{ ...row, justifyContent: 'space-between' }}>
-                <Text style={label}>{t('account.usage')}</Text>
-                <Text style={{ ...label, color: colors().ink }}>
-                  {(w.usage()?.daily_used_tokens ?? '—') + ' / ' + (quota() ?? t('common.unlimited'))}
-                </Text>
+
+              {/* Daily shared quota bar */}
+              <View style={{ gap: 6 }}>
+                <View style={{ ...row, justifyContent: 'space-between' }}>
+                  <Text style={label}>{t('account.usage')}</Text>
+                  <Text
+                    style={{
+                      ...label,
+                      color: colors().ink,
+                      fontWeight: 600,
+                      fontVariant: ['tabular-nums'],
+                    }}
+                  >
+                    {(w.usage()?.daily_used_tokens ?? '—') + ' / ' + (quota() ?? t('common.unlimited'))}
+                  </Text>
+                </View>
+                <View
+                  testID="account-quota-track"
+                  style={{
+                    height: 5,
+                    borderRadius: 3,
+                    backgroundColor: colors().subtle,
+                    overflow: 'hidden',
+                  }}
+                >
+                  <View
+                    testID="account-quota-progress"
+                    style={{
+                      height: 5,
+                      borderRadius: 3,
+                      width: `${progress()}%`,
+                      backgroundColor: progress() >= 85 ? colors().amber : colors().agentGlow,
+                    }}
+                  />
+                </View>
               </View>
-              <View testID="account-quota-track" style={{ height: 6, borderRadius: 3, backgroundColor: colors().line, overflow: 'hidden' }}>
-                <View testID="account-quota-progress" style={{ height: 6, width: `${progress()}%`, backgroundColor: progress() >= 90 ? colors().amber : colors().jade }} />
+
+              {/* Connected cloud nodes overview */}
+              <View
+                style={{
+                  borderTopWidth: 1,
+                  borderColor: colors().line,
+                  paddingTop: 10,
+                  gap: 8,
+                }}
+              >
+                <View style={{ ...row, justifyContent: 'space-between', gap: 8 }}>
+                  <Text style={{ fontSize: 12, fontWeight: 600, color: colors().secondary }}>
+                    {t('account.online', {
+                      count: w.usage()?.online_nodes ?? cloudNodes().filter((n) => n.online).length,
+                    })}
+                  </Text>
+                  <If when={props.onNavigate}>
+                    <Action
+                      size="xs"
+                      variant="subtle"
+                      icon="cpu"
+                      id="account-pair-node-btn"
+                      text={t('account.pairNodeShortcut')}
+                      on={() => props.onNavigate?.('Nodes & CLI')}
+                    />
+                  </If>
+                </View>
+                <If
+                  when={cloudNodes().length > 0}
+                  else={<Text style={label}>{t('account.noCloudNodes')}</Text>}
+                >
+                  <View style={{ gap: 5 }}>
+                    <Each of={cloudNodes()} key={(n) => n.node_id}>
+                      {(n) => (
+                        <View
+                          style={{
+                            ...row,
+                            paddingHorizontal: 10,
+                            paddingVertical: 7,
+                            borderRadius: 8,
+                            borderCurve: 'continuous',
+                            backgroundColor: colors().subtle,
+                            gap: 8,
+                          }}
+                        >
+                          <StatusDot tone={n().online ? 'online' : 'idle'} size={5.5} />
+                          <Text
+                            style={{
+                              flex: 1,
+                              fontSize: 12.5,
+                              fontWeight: 500,
+                              color: colors().ink,
+                              numberOfLines: 1,
+                            }}
+                          >
+                            {n().display_name || n().node_id}
+                          </Text>
+                          <View
+                            style={{
+                              paddingHorizontal: 7,
+                              paddingVertical: 2,
+                              borderRadius: 5,
+                              backgroundColor: colors().card,
+                              borderWidth: 1,
+                              borderColor: colors().line,
+                            }}
+                          >
+                            <Text style={{ fontSize: 10.5, color: colors().muted }}>
+                              {n().is_cloud_workspace
+                                ? t('account.cloudWorkspaceTag')
+                                : t('account.daemonNodeTag')}
+                            </Text>
+                          </View>
+                        </View>
+                      )}
+                    </Each>
+                  </View>
+                </If>
               </View>
-              <Text style={label}>{t('account.online', { count: w.usage()?.online_nodes ?? w.cloud.nodes().filter((n) => n.online).length })}</Text>
-              <View style={wrap}>
-                <Action id="Refresh Hub" icon="refresh" variant="subtle" text={t('account.refreshHub')}
-                  on={() => void w.run(async () => { await w.refreshAccount(); await loadAdminUsers(); })} />
-                <Action id="Sign out" danger text={t('account.signOut')}
+
+              {/* Footer actions */}
+              <View style={{ ...wrap, paddingTop: 2 }}>
+                <Action
+                  id="Refresh Hub"
+                  icon="refresh"
+                  variant="subtle"
+                  text={t('account.refreshHub')}
+                  on={() => void w.run(async () => { await w.refreshAccount(); await loadAdminUsers(); })}
+                />
+                <Action
+                  id="Sign out"
+                  danger
+                  text={t('account.signOut')}
                   on={() => void w.run(async () => {
                     users.set([]);
                     selectedUser.set(null);
                     await w.logout();
-                  })} />
+                  })}
+                />
               </View>
             </View>
           )}
@@ -518,28 +687,145 @@ export function AccountTab(props: { w: Workspace }) {
       </SectionBlock>
       <If when={w.account()?.role === 'admin'}>
         <SectionBlock id="settings-admin-card" title={t('admin.section')}>
-          <View>
+          <View
+            style={{
+              backgroundColor: colors().card,
+              borderWidth: 1,
+              borderColor: colors().line,
+              borderRadius: 12,
+              borderCurve: 'continuous',
+              paddingHorizontal: 12,
+              paddingVertical: 6,
+            }}
+          >
             <Each of={users()} key={(u) => u.id}>
-              {(u) => (
-                <View style={{ ...hairline, justifyContent: 'space-between' }}>
-                  <Action icon="edit" text={u().username} active={selectedUser()?.id === u().id}
-                    on={() => {
-                      selectedUser.set(u());
-                      quotaAmount.set(u().daily_token_quota?.toString() ?? '');
-                    }} />
-                  <Text style={label}>{String(u().daily_token_quota ?? t('common.unlimited'))}</Text>
-                </View>
-              )}
+              {(u, idx) => {
+                const active = () => selectedUser()?.id === u().id;
+                const initial = () => (u().username || '?').slice(0, 1).toUpperCase();
+                return (
+                  <View
+                    style={{
+                      ...row,
+                      paddingVertical: 8,
+                      gap: 10,
+                      borderTopWidth: idx() === 0 ? 0 : 1,
+                      borderColor: colors().line,
+                    }}
+                  >
+                    <View
+                      role="button"
+                      accessibilityLabel={u().username}
+                      onPress={() => {
+                        selectedUser.set(u());
+                        quotaAmount.set(u().daily_token_quota?.toString() ?? '');
+                      }}
+                      hoverStyle={{ backgroundColor: colors().hover }}
+                      style={{
+                        ...row,
+                        flex: 1,
+                        minWidth: 0,
+                        gap: 9,
+                        paddingHorizontal: 6,
+                        paddingVertical: 4,
+                        borderRadius: 7,
+                        borderCurve: 'continuous',
+                        backgroundColor: active() ? colors().activeRow : 'transparent',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <View
+                        style={{
+                          width: 24,
+                          height: 24,
+                          borderRadius: 7,
+                          borderCurve: 'continuous',
+                          backgroundColor: colors().subtle,
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          flexShrink: 0,
+                        }}
+                      >
+                        <Text style={{ fontSize: 11, fontWeight: 600, color: colors().ink }}>
+                          {initial()}
+                        </Text>
+                      </View>
+                      <Text
+                        style={{
+                          fontSize: 13,
+                          fontWeight: active() ? 600 : 500,
+                          color: colors().ink,
+                          numberOfLines: 1,
+                        }}
+                      >
+                        {u().username}
+                      </Text>
+                      <View
+                        style={{
+                          paddingHorizontal: 6,
+                          paddingVertical: 1.5,
+                          borderRadius: 5,
+                          backgroundColor: colors().subtle,
+                        }}
+                      >
+                        <Text style={{ fontSize: 10.5, color: colors().muted }}>
+                          {t(u().role === 'admin' ? 'account.admin' : 'account.member')}
+                        </Text>
+                      </View>
+                    </View>
+                    <Text
+                      style={{
+                        ...label,
+                        color: colors().secondary,
+                        fontVariant: ['tabular-nums'],
+                        paddingRight: 4,
+                      }}
+                    >
+                      {String(u().daily_token_quota ?? t('common.unlimited'))}
+                    </Text>
+                  </View>
+                );
+              }}
             </Each>
           </View>
           <If when={selectedUser()}>
             {(selected) => (
-              <View style={{ ...row, alignItems: 'flex-end' }}>
-                <View style={{ flex: 1 }}>
-                  <Field id="quota" value={quotaAmount} title={selected().username + ' · ' + t('admin.quotaField')} submit={saveQuota} />
+              <FluidReveal
+                offsetY={-4}
+                style={{
+                  backgroundColor: colors().card,
+                  borderWidth: 1,
+                  borderColor: colors().lineStrong,
+                  borderRadius: 12,
+                  borderCurve: 'continuous',
+                  padding: 12,
+                  gap: 10,
+                }}
+              >
+                <View style={{ ...row, alignItems: 'flex-end', gap: 8 }}>
+                  <View style={{ flex: 1 }}>
+                    <Field
+                      id="quota"
+                      value={quotaAmount}
+                      title={selected().username + ' · ' + t('admin.quotaField')}
+                      submit={saveQuota}
+                    />
+                  </View>
+                  <Action id="Save quota" text={t('admin.saveQuota')} on={saveQuota} primary />
                 </View>
-                <Action id="Save quota" text={t('admin.saveQuota')} on={saveQuota} primary />
-              </View>
+                <View style={{ ...wrap, gap: 6 }}>
+                  <Each of={quotaPresets} key={(p) => p.label}>
+                    {(preset) => (
+                      <Action
+                        size="xs"
+                        variant="subtle"
+                        active={quotaAmount().trim() === preset().value}
+                        text={preset().label}
+                        on={() => quotaAmount.set(preset().value)}
+                      />
+                    )}
+                  </Each>
+                </View>
+              </FluidReveal>
             )}
           </If>
           <Text style={label}>{t('admin.sharedHint')}</Text>
@@ -616,7 +902,7 @@ export function DataTab(props: { w: Workspace }) {
     w.monitorAlertThreshold.set(90);
     resetCustomTheme();
     updateUiPrefs(DEFAULT_UI_PREFS);
-    applyThemePreset('negiko-obsidian');
+    applyThemePreset('negiko-titanium');
     appearance('dark');
     setAppLocale('zh-CN');
     confirmReset.set(false);
@@ -648,7 +934,7 @@ export function DataTab(props: { w: Workspace }) {
             borderWidth: 1, borderColor: colors().lineStrong, borderRadius: 7, padding: 9 }} />
         <View style={wrap}>
           <Action primary id="import-config-json" disabled={!raw().trim()} text={t('data.import')} on={restore} />
-          <Text testID="import-status" style={{ ...label, color: invalid() ? colors().danger : colors().jade }}>{status()}</Text>
+          <Text testID="import-status" style={{ ...label, color: invalid() ? colors().danger : colors().agentGlow }}>{status()}</Text>
         </View>
       </SectionBlock>
       <SectionBlock title={t('data.local')}>
@@ -661,7 +947,7 @@ export function DataTab(props: { w: Workspace }) {
             })} />
           <Action danger id="reset-all-settings" text={t('data.reset')}
             on={() => { confirmReset.set(true); localStatus.set(''); }} />
-          <Text style={{ ...label, color: colors().jade }}>{localStatus()}</Text>
+          <Text style={{ ...label, color: colors().agentGlow }}>{localStatus()}</Text>
         </View>
         <If when={confirmReset()}>
           <View style={wrap}>
@@ -704,7 +990,7 @@ export function AboutTab(props: { w: Workspace }) {
         <View style={{ flex: 1, gap: 4 }}>
           <View style={wrap}>
             <Text style={{ fontSize: 22, fontWeight: 700, color: colors().ink }}>Negiko</Text>
-            <Text style={{ fontSize: 11, color: colors().jade, backgroundColor: colors().soft, borderRadius: 5, padding: 4 }}>GPL-3.0-only</Text>
+            <Text style={{ fontSize: 11, color: colors().secondary, backgroundColor: colors().subtle, borderRadius: 5, paddingHorizontal: 6, paddingVertical: 3 }}>GPL-3.0-only</Text>
           </View>
           <Text style={label}>{version}</Text>
         </View>

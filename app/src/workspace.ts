@@ -68,7 +68,10 @@ export type SettingsCategory =
   | 'Chat & Studio'
   | 'Appearance'
   | 'Keybindings'
+  | 'Bots'
   | 'Providers'
+  | 'Skills & MCP'
+  | 'AI Quota'
   | 'Nodes & CLI'
   | 'Token Saver'
   | 'BrowserUse'
@@ -159,11 +162,11 @@ export const DEFAULT_KEYBINDINGS: KeybindingEntry[] = [
   { id: 'zoom_pane', labelKey: 'keys.zoomPane', defaultCombo: '⌘⌥Z' },
   { id: 'toggle_sidebar', labelKey: 'keys.toggleSidebar', defaultCombo: '⌘B' },
   { id: 'toggle_inspector', labelKey: 'keys.toggleInspector', defaultCombo: '⌘J' },
-  { id: 'quick_chat', labelKey: 'keys.quickChat', defaultCombo: '⌥Space' },
   { id: 'mission_board', labelKey: 'keys.missionBoard', defaultCombo: '⌘⇧M' },
 ];
 
 export function normalizeSettingsCategory(cat: SettingsCategory): SettingsCategory {
+  if (cat === 'Prompts & Skills') return 'Skills & MCP';
   if (cat === 'Nodes' || cat === 'CLI & Recipes') return 'Nodes & CLI';
   if (cat === 'Secrets & Data' || cat === 'Admin') return 'Account';
   return cat;
@@ -263,9 +266,8 @@ export class Workspace {
   readonly activePorts = signal<ActivePortInfo[]>([]);
   readonly activeArtifactId = signal<string | null>(null);
   readonly botArtifactsOpen = signal(false);
-  readonly quickChatOpen = signal(false);
+  readonly terminalAssistantOpen = signal(false);
   readonly quakeTerminalOpen = signal(false);
-  readonly quakeQuickAskOpen = signal(false);
   readonly terminalDrawerOpen = signal(false);
   readonly terminalDrawerSessionId = signal<string | null>(null);
   readonly studioMissionMode = signal(false);
@@ -358,16 +360,13 @@ export class Workspace {
     this.studioInspectorTouched.set(true);
     this.studioInspector.set(true);
   }
-  toggleQuickChat() {
-    this.quickChatOpen.set(!this.quickChatOpen());
+  toggleTerminalAssistant() {
+    this.terminalAssistantOpen.set(!this.terminalAssistantOpen());
   }
   toggleQuakeTerminal() {
     const next = !this.quakeTerminalOpen();
     this.quakeTerminalOpen.set(next);
-    if (!next) {
-      this.quakeQuickAskOpen.set(false);
-      return;
-    }
+    if (!next) return;
     this.terminalPool.ensureVisibleSession();
     if (!this.terminalPool.focusedPane()) {
       void this.terminalPool.openNewLocalTab().catch(this.studio.fail);

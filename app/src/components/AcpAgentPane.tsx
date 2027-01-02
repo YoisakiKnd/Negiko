@@ -1,15 +1,22 @@
 import { leaf } from '../sessions';
 import { colors } from '../theme';
 import { appLocale, t, tDecision } from '../i18n';
-import { Picker, signal, Image, Scroll, Text, View, type ScrollRef } from 'nsh';
-import { Input, Popover, Progress } from 'nsh/base';
+import { effect, Picker, signal, Image, Scroll, Text, View } from 'nsh';
+import { Popover, Progress } from 'nsh/base';
 import type { Pane, Studio } from '../studio';
 import { Action, card, label, wrap, row } from './kit';
-import { imageBlock, source, Browser, WindowCaptureButton } from './Composer';
+import { imageBlock, source, Browser } from './Composer';
 import { Icon } from './icons';
 import type { Block, CliConfigOption, PromptDelivery, SubagentReport } from '../types';
 import { StreamMessage, Patch } from './StreamMessage';
 import { TerminalDrawer } from './TerminalDrawer';
+import { CleanApprovalCard, summarizeApprovalOneLine } from '../chat/CleanApprovalCard';
+import { createChatScrollController } from '../chat/chatScroll';
+import { ChatJumpToBottomPill } from '../chat/ChatJumpToBottomPill';
+import { ChatTurnRail, extractAcpTurnNavItems } from '../chat/ChatTurnRail';
+import { UnifiedComposer } from '../chat/UnifiedComposer';
+import { ContextMenuPopover } from '../chat/ContextMenuPopover';
+import { StatusDot } from '../design/Primitives';
 
 function isModeConfig(opt: CliConfigOption): boolean {
   const key = (opt.category || opt.id || '').toLowerCase();
@@ -134,12 +141,24 @@ function ChoiceMenu(p: {
 
 export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
   const { studio: s, pane: p } = props;
-  let scroller: ScrollRef | undefined;
-  const mention = signal(false),
-    slashOpen = signal(false),
+  const scrollCtrl = createChatScrollController();
+  const slashOpen = signal(false),
     planOpen = signal(true),
     merging = signal(''),
     acpVoiceRecording = signal(false);
+
+  effect(() => {
+    scrollCtrl.markSession(p.id + ':' + p.sessionId);
+  });
+
+  effect(() => {
+    const streaming = p.running();
+    const list = p.turns();
+    const last = list.at(-1);
+    const d = last?.data();
+    const progress = `${list.length}:${d?.text.length ?? 0}:${d?.reason.length ?? 0}:${Object.keys(d?.tools ?? {}).length}:${last?.diffs().length ?? 0}`;
+    scrollCtrl.onStreamProgress(streaming, progress);
+  });
   const triggerAcpVoice = () => {
     if (acpVoiceRecording()) return;
     acpVoiceRecording.set(true);
@@ -201,6 +220,7 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
   const submit = (delivery: PromptDelivery = 'immediate') => {
     const blocks: Block[] = p.input().trim() ? [{ type: 'text', text: p.input() }] : [];
     slashOpen.set(false);
+    scrollCtrl.scrollToBottom(true);
     void s.prompt(p, [...blocks, ...p.attachments().map((f) => f.block)], delivery).catch(s.fail);
   };
   const attach = (image: boolean) =>
@@ -328,10 +348,14 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
         </View>
       </If>
 
+      <View style={{ flex: 1, minWidth: 0, minHeight: 0, position: 'relative' }}>
       <Scroll
-        ref={(r) => {
-          scroller = r;
-        }}
+        ref={scrollCtrl.bindRef}
+        onScroll={scrollCtrl.onScroll}
+        onLayout={(e) => scrollCtrl.onViewportLayout(e.bounds.size.height)}
+        scrollEventThrottle={32}
+        scrollbar={extractAcpTurnNavItems(p.turns()).length < 2}
+        fadingEdgeLength={{ start: 16, end: 8 }}
         style={{ flex: 1, minWidth: 0 }}
         contentStyle={{ width: '100%', minWidth: 0, paddingHorizontal: 24, paddingVertical: 18 }}
       >
@@ -343,92 +367,213 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
             alignSelf: 'center',
             gap: 16,
           }}
-          onLayout={() => scroller?.scrollToEnd({ animated: false })}
+          onLayout={(e) => scrollCtrl.onContentLayout(e.bounds.size.height)}
         >
           <If when={p.loadingTranscript()}>
             <Text style={label}>{t('acp.loadingTranscript')}</Text>
           </If>
           <Each of={p.turns()}>
-            {(turn) => (
-              <View style={{ gap: 12, minWidth: 0 }}>
-                <View
-                  selectable
-                  style={{
-                    alignSelf: 'flex-end',
-                    maxWidth: '84%',
-                    backgroundColor: colors().userBubble,
-                    borderRadius: 14,
-                    borderBottomRightRadius: 4,
-                    borderCurve: 'continuous',
-                    paddingHorizontal: 14,
-                    paddingVertical: 10,
-                    borderWidth: 1,
-                    borderColor: colors().line,
-                    gap: 6,
-                  }}
-                >
-                  <Each of={turn().attachments}>
-                    {(f) => (
-                      <If when={source(f().block)} else={<Text style={label}>{f().name}</Text>}>
-                        {(src) => (
-                          <Image src={src()} style={{ width: 110, height: 72, borderRadius: 7 }} />
-                        )}
-                      </If>
-                    )}
-                  </Each>
-                  <Text
-                    style={{
-                      color: colors().ink,
-                      fontSize: 14.5,
-                      lineHeight: 22,
-                      fontSmoothing: 'antialiased',
-                    }}
+            {(turn, turnIdx) => {
+              const hasUserPrompt = () =>
+                turn().prompt.trim().length > 0 || turn().attachments.length > 0;
+              const hasStreamBody = () => {
+                const d = turn().data();
+                return !turn().done() || !!d.text || !!d.reason || Object.keys(d.tools).length > 0;
+              };
+              const hasAnyContent = () =>
+                hasUserPrompt() ||
+                hasStreamBody() ||
+                turn().diffs().length > 0 ||
+                turn().savedPermissions().length > 0 ||
+                !!turn().errorText() ||
+                turn().stopState() === 'cancelled';
+              const showTurnDivider = () =>
+                turn().done() &&
+                (turn().stopState() === 'cancelled' || (turn().data().duration ?? 0) >= 1200);
+              const dividerLabel = () => {
+                const dur = turn().data().duration ?? 0;
+                const sec = (dur / 1000).toFixed(1) + 's';
+                if (turn().stopState() === 'cancelled') {
+                  if (dur >= 1000) return t('chat.interruptedDur', { sec });
+                  return t('chat.interrupted');
+                }
+                return t('chat.elapsed', { sec });
+              };
+              return (
+                <If when={hasAnyContent()}>
+                  <View
+                    onLayout={(e) =>
+                      scrollCtrl.registerTurnOffset('acp-turn-' + turnIdx(), e.bounds.origin.y)
+                    }
+                    style={{ gap: 12, minWidth: 0 }}
                   >
-                    {turn().prompt}
-                  </Text>
-                </View>
-                <StreamMessage
-                  w={s.w}
-                  workspaceCtx={{ nodeId: p.node, cwd: p.cwd, sshHostId: p.sshHostId }}
-                  draft={turn().data()}
-                  completed={turn().done()}
-                />
-                <Each of={turn().diffs()}>
-                  {(diff) => (
-                    <View
-                      style={{
-                        borderWidth: 1,
-                        borderColor: colors().line,
-                        borderRadius: 10,
-                        borderCurve: 'continuous',
-                        overflow: 'hidden',
-                        backgroundColor: colors().subtle,
-                      }}
-                    >
-                      <Text
+                    <If when={hasUserPrompt()}>
+                      <View
+                        selectable
                         style={{
-                          ...label,
-                          paddingHorizontal: 10,
-                          paddingVertical: 7,
-                          borderBottomWidth: 1,
-                          borderColor: colors().line,
+                          alignSelf: 'flex-end',
+                          maxWidth: '78%',
+                          backgroundColor: colors().userBubble,
+                          borderRadius: 12,
+                          borderCurve: 'continuous',
+                          paddingHorizontal: 13,
+                          paddingVertical: 8,
+                          borderWidth: 0,
+                          gap: 6,
                         }}
                       >
-                        {diff().path}
-                      </Text>
-                      <Patch patch={diff().unified_diff} path={diff().path} />
-                    </View>
-                  )}
-                </Each>
-                <Each of={turn().savedPermissions()}>
-                  {(perm) => (
-                    <Text style={{ fontSize: 11.5, color: colors().jade }}>
-                      {perm().title + ' · ' + perm().chosen_option_id + ' · ' + perm().decided_by}
-                    </Text>
-                  )}
-                </Each>
-              </View>
-            )}
+                        <Each of={turn().attachments}>
+                          {(f) => (
+                            <If when={source(f().block)} else={<Text style={label}>{f().name}</Text>}>
+                              {(src) => (
+                                <Image src={src()} style={{ width: 110, height: 72, borderRadius: 7 }} />
+                              )}
+                            </If>
+                          )}
+                        </Each>
+                        <If when={turn().prompt.trim().length > 0}>
+                          <Text
+                            style={{
+                              color: colors().ink,
+                              fontSize: 13.5,
+                              lineHeight: 20.5,
+                              fontSmoothing: 'antialiased',
+                            }}
+                          >
+                            {turn().prompt}
+                          </Text>
+                        </If>
+                      </View>
+                    </If>
+                    <If when={hasStreamBody()}>
+                      <StreamMessage
+                        w={s.w}
+                        workspaceCtx={{ nodeId: p.node, cwd: p.cwd, sshHostId: p.sshHostId }}
+                        draft={turn().data()}
+                        completed={turn().done()}
+                      />
+                    </If>
+                    <If when={turn().errorText()}>
+                      {(err) => (
+                        <View
+                          selectable
+                          style={{
+                            ...row,
+                            gap: 7,
+                            paddingHorizontal: 10,
+                            paddingVertical: 7,
+                            borderRadius: 8,
+                            borderCurve: 'continuous',
+                            backgroundColor: colors().dangerSoft,
+                            borderWidth: 1,
+                            borderColor: colors().line,
+                          }}
+                        >
+                          <StatusDot tone="error" size={6} />
+                          <Text
+                            style={{
+                              flex: 1,
+                              fontSize: 12.5,
+                              lineHeight: 18,
+                              color: colors().danger,
+                              fontSmoothing: 'antialiased',
+                            }}
+                          >
+                            {err()}
+                          </Text>
+                        </View>
+                      )}
+                    </If>
+                    <Each of={turn().diffs()}>
+                      {(diff) => (
+                        <View
+                          style={{
+                            borderWidth: 1,
+                            borderColor: colors().line,
+                            borderRadius: 10,
+                            borderCurve: 'continuous',
+                            overflow: 'hidden',
+                            backgroundColor: colors().subtle,
+                          }}
+                        >
+                          <Text
+                            style={{
+                              ...label,
+                              paddingHorizontal: 10,
+                              paddingVertical: 7,
+                              borderBottomWidth: 1,
+                              borderColor: colors().line,
+                            }}
+                          >
+                            {diff().path}
+                          </Text>
+                          <Patch patch={diff().unified_diff} path={diff().path} />
+                        </View>
+                      )}
+                    </Each>
+                    <Each of={turn().savedPermissions()}>
+                      {(perm) => (
+                        <View style={{ ...row, gap: 5, paddingVertical: 1 }}>
+                          <Icon name="check" size={11} color={colors().muted} />
+                          <Text
+                            style={{
+                              flex: 1,
+                              fontSize: 11.5,
+                              color: colors().muted,
+                              numberOfLines: 1,
+                              fontSmoothing: 'antialiased',
+                            }}
+                          >
+                            {summarizeApprovalOneLine(perm().title, perm().detail) +
+                              ' · ' +
+                              perm().chosen_option_id +
+                              ' · ' +
+                              perm().decided_by}
+                          </Text>
+                        </View>
+                      )}
+                    </Each>
+                    <If when={showTurnDivider()}>
+                      <View
+                        style={{
+                          ...row,
+                          gap: 10,
+                          paddingTop: 2,
+                          paddingBottom: 2,
+                        }}
+                      >
+                        <View
+                          style={{
+                            flex: 1,
+                            height: 1,
+                            backgroundColor: colors().line,
+                            opacity: 0.65,
+                          }}
+                        />
+                        <Text
+                          style={{
+                            fontSize: 11,
+                            color: colors().muted,
+                            fontVariant: ['tabular-nums'],
+                            fontSmoothing: 'antialiased',
+                          }}
+                        >
+                          {dividerLabel()}
+                        </Text>
+                        <View
+                          style={{
+                            flex: 1,
+                            height: 1,
+                            backgroundColor: colors().line,
+                            opacity: 0.65,
+                          }}
+                        />
+                      </View>
+                    </If>
+                  </View>
+                </If>
+              );
+            }}
           </Each>
           <Each of={p.subagentReports()} key={(r) => r.child_session_id}>
             {(report) => (
@@ -495,15 +640,46 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
               </View>
             )}
           </Each>
-          <Each of={p.permissions().filter((q) => q.resolved)}>
+          <Each
+            of={p.permissions().filter((q) => {
+              if (!q.resolved) return false;
+              return !p
+                .turns()
+                .some((turn) => turn.savedPermissions().some((sp) => sp.request_id === q.request_id));
+            })}
+          >
             {(q) => (
-              <Text style={{ fontSize: 11.5, color: colors().jade }}>
-                {q().title + ' · ' + q().resolved}
-              </Text>
+              <View style={{ ...row, gap: 5, paddingVertical: 1 }}>
+                <Icon name="check" size={11} color={colors().muted} />
+                <Text
+                  style={{
+                    flex: 1,
+                    fontSize: 11.5,
+                    color: colors().muted,
+                    numberOfLines: 1,
+                    fontSmoothing: 'antialiased',
+                  }}
+                >
+                  {summarizeApprovalOneLine(q().title, q().detail) + ' · ' + q().resolved}
+                </Text>
+              </View>
             )}
           </Each>
         </View>
       </Scroll>
+      <ChatJumpToBottomPill
+        visible={scrollCtrl.showJumpPill()}
+        streaming={p.running()}
+        onPress={() => scrollCtrl.scrollToBottom(true)}
+      />
+      <ChatTurnRail
+        items={() => extractAcpTurnNavItems(p.turns())}
+        activeId={() =>
+          scrollCtrl.activeTurnId(extractAcpTurnNavItems(p.turns()).map((item) => item.id))
+        }
+        onSelect={(id) => scrollCtrl.scrollToTurn(id)}
+      />
+      </View>
 
       <If when={p.pending.length > 0}>
         <Scroll
@@ -512,45 +688,24 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
         >
           <Each of={p.pending} key={(q) => q.request_id}>
             {(q) => (
-              <View
-                style={{
-                  padding: 12,
-                  gap: 8,
-                  borderRadius: 12,
-                  borderCurve: 'continuous',
-                  borderWidth: 1,
-                  borderColor: colors().amber,
-                  backgroundColor: colors().card,
-                  boxShadow: colors().shadowSm,
-                }}
-              >
-                <Text style={{ fontWeight: 600, color: colors().amber, fontSize: 13 }}>{q().title}</Text>
-                <View selectable>
-                  <Text style={{ color: colors().ink, fontSize: 13, lineHeight: 19 }}>{q().detail}</Text>
-                </View>
-                <View style={wrap}>
-                  <Each of={q().options}>
-                    {(opt) => (
-                      <Action
-                        size="xs"
-                        id={
-                          {
-                            allow_once: 'Allow once',
-                            allow_session: 'Allow for session',
-                            deny: 'Deny',
-                          }[opt().kind]
-                        }
-                        primary={opt().kind === 'allow_once'}
-                        danger={opt().kind === 'deny'}
-                        variant={opt().kind === 'allow_session' ? 'subtle' : undefined}
-                        disabled={q().sending}
-                        text={tDecision(opt().kind)}
-                        on={() => s.decide(p, q(), opt().id)}
-                      />
-                    )}
-                  </Each>
-                </View>
-              </View>
+              <CleanApprovalCard
+                title={q().title}
+                detail={q().detail}
+                options={q().options.map((opt) => ({
+                  id: opt.id,
+                  testID: {
+                    allow_once: 'Allow once',
+                    allow_session: 'Allow for session',
+                    deny: 'Deny',
+                  }[opt.kind],
+                  label: tDecision(opt.kind),
+                  primary: opt.kind === 'allow_once',
+                  danger: opt.kind === 'deny',
+                  subtle: opt.kind === 'allow_session',
+                  disabled: q().sending,
+                  onSelect: () => s.decide(p, q(), opt.id),
+                }))}
+              />
             )}
           </Each>
         </Scroll>
@@ -597,168 +752,99 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
       <If when={!p.closed() || canResume()}>
         <View
           style={{
-            maxWidth: 800,
             width: '100%',
-            alignSelf: 'center',
             paddingHorizontal: 20,
             paddingBottom: 14,
             paddingTop: 4,
           }}
         >
-          <View
-            focusWithinStyle={{ borderColor: colors().focusRing }}
-            style={{
-              backgroundColor: colors().card,
-              borderRadius: 15,
-              borderCurve: 'continuous',
-              borderWidth: 1,
-              borderColor: colors().lineStrong,
-              boxShadow: colors().shadowMd,
-              paddingHorizontal: 14,
-              paddingTop: 10,
-              paddingBottom: 8,
-              gap: 6,
-              transitionProperty: 'colors',
-              transitionDuration: 120,
-            }}
-          >
-            <If when={p.attachments().length}>
-              <View style={{ ...wrap, gap: 4 }}>
-                <Each of={p.attachments()}>
-                  {(f, i) => (
-                    <View style={row}>
-                      <If when={f().block.type === 'image'}>
-                        <Image
-                          src={source(f().block)}
-                          style={{ width: 32, height: 32, borderRadius: 6 }}
-                        />
-                      </If>
-                      <Action
-                        size="xs"
-                        variant="subtle"
-                        text={f().name}
-                        icon="close"
-                        on={() => p.attachments.update((list) => list.filter((_, k) => k !== i()))}
-                      />
-                    </View>
-                  )}
-                </Each>
-              </View>
-            </If>
-
-            <Input
-              testID="acp-input"
-              multiline
-              submitBehavior="submit"
-              value={p.input()}
-              placeholder={
-                canResume()
-                  ? t('acp.placeholderResume')
-                  : p.running() && isPi()
-                    ? t('acp.placeholderSteer')
-                    : t('acp.placeholderDefault')
-              }
-              onChange={(e) => p.input.set(e.value)}
-              onSubmit={() => submit(p.running() && isPi() ? 'steer' : 'immediate')}
-              style={{
-                height: 48,
-                paddingHorizontal: 2,
-                paddingVertical: 4,
-                fontSize: 14,
-                color: colors().ink,
-                placeholderColor: colors().muted,
-                fontSmoothing: 'antialiased',
-              }}
-            />
-
-            <View
-              testID="cli-control-bar"
-              style={{
-                ...wrap,
-                minHeight: 28,
-                gap: 3,
-                alignItems: 'center',
-              }}
-            >
+          <UnifiedComposer
+            inputId="acp-input"
+            controlBarId="cli-control-bar"
+            value={p.input()}
+            placeholder={
+              canResume()
+                ? t('acp.placeholderResume')
+                : p.running() && isPi()
+                  ? t('acp.placeholderSteer')
+                  : t('acp.placeholderDefault')
+            }
+            onChange={(v) => p.input.set(v)}
+            onSubmit={() => submit(p.running() && isPi() ? 'steer' : 'immediate')}
+            attachments={p.attachments()}
+            onRemoveAttachment={(idx) =>
+              p.attachments.update((list) => list.filter((_, k) => k !== idx))
+            }
+            running={p.running()}
+            canSend={!!p.input().trim() || p.attachments().length > 0}
+            sendId="Prompt"
+            sendLabel={t('acp.prompt')}
+            stopId="Cancel"
+            stopLabel={t('acp.cancel')}
+            onSend={() => submit('immediate')}
+            onStop={() => s.cancel(p)}
+            leftControls={
               <If when={!p.closed()}>
-                <View
-                  role="button"
-                  testID="toggle-terminal-drawer"
-                  accessibilityLabel={t('drawer.toggle')}
-                  onPress={() => s.w.toggleTerminalDrawer(p.node, p.cwd, p.sshHostId)}
-                  hoverStyle={{ backgroundColor: colors().hover }}
-                  style={{
-                    width: 26,
-                    height: 26,
-                    borderRadius: 6,
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    backgroundColor: s.w.terminalDrawerOpen() ? colors().activeRow : 'transparent',
-                    cursor: 'pointer',
-                  }}
-                >
-                  <Icon
-                    name="drawerBottom"
-                    size={14}
-                    color={s.w.terminalDrawerOpen() ? colors().jade : colors().secondary}
+                <View style={{ ...row, gap: 2 }}>
+                  <ContextMenuPopover
+                    w={s.w}
+                    onAttachFile={() => void attach(false)}
+                    onAttachImage={() => void attach(true)}
+                    onAttachBlock={(name, block) =>
+                      p.attachments.update((list) => [...list, { name, block }])
+                    }
+                    renderMention={(close) => <Browser studio={s} pane={p} mention close={close} />}
                   />
-                </View>
-                <View
-                  role="button"
-                  testID="Attach File"
-                  accessibilityLabel={t('composer.attachFile')}
-                  onPress={() => void attach(false)}
-                  hoverStyle={{ backgroundColor: colors().hover }}
-                  style={{
-                    width: 26,
-                    height: 26,
-                    borderRadius: 7,
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    cursor: 'pointer',
-                  }}
-                >
-                  <Icon name="paperclip" size={14} color={colors().secondary} />
-                </View>
-                <View
-                  role="button"
-                  testID="Attach Image"
-                  accessibilityLabel={t('composer.attachImage')}
-                  onPress={() => void attach(true)}
-                  hoverStyle={{ backgroundColor: colors().hover }}
-                  style={{
-                    width: 26,
-                    height: 26,
-                    borderRadius: 7,
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    cursor: 'pointer',
-                  }}
-                >
-                  <Icon name="image" size={14} color={colors().secondary} />
-                </View>
-                <WindowCaptureButton
-                  w={s.w}
-                  onAttach={(name, block) =>
-                    p.attachments.update((list) => [...list, { name, block }])
-                  }
-                />
-                <Popover
-                  open={mention()}
-                  onOpenChange={(e) => mention.set(e.open)}
-                  placement="top"
-                  popupStyle={{
-                    ...card,
-                    width: 310,
-                    maxHeight: 420,
-                    borderColor: colors().lineStrong,
-                    boxShadow: colors().shadowMd,
-                  }}
-                  trigger={
+                  <View
+                    role="button"
+                    testID="acp-voice-btn"
+                    accessibilityLabel={t('voice.dictateBtn')}
+                    onPress={triggerAcpVoice}
+                    hoverStyle={{ backgroundColor: colors().hover }}
+                    style={{
+                      width: 28,
+                      height: 28,
+                      borderRadius: 7,
+                      backgroundColor: acpVoiceRecording() ? colors().activeRow : 'transparent',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <Icon
+                      name="mic"
+                      size={14}
+                      color={acpVoiceRecording() ? colors().jade : colors().secondary}
+                    />
+                  </View>
+                  <View
+                    role="button"
+                    testID="toggle-terminal-drawer"
+                    accessibilityLabel={t('drawer.toggle')}
+                    onPress={() => s.w.toggleTerminalDrawer(p.node, p.cwd, p.sshHostId)}
+                    hoverStyle={{ backgroundColor: colors().hover }}
+                    style={{
+                      width: 28,
+                      height: 28,
+                      borderRadius: 7,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      backgroundColor: s.w.terminalDrawerOpen() ? colors().activeRow : 'transparent',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <Icon
+                      name="drawerBottom"
+                      size={14}
+                      color={s.w.terminalDrawerOpen() ? colors().jade : colors().secondary}
+                    />
+                  </View>
+                  <If when={(state()?.slash_commands.length ?? 0) > 0}>
                     <View
                       role="button"
-                      testID="Mention file"
-                      accessibilityLabel={t('composer.mentionFile')}
+                      testID="slash-commands-btn"
+                      accessibilityLabel="/"
+                      onPress={() => slashOpen.set(!slashOpen())}
                       hoverStyle={{ backgroundColor: colors().hover }}
                       style={{
                         width: 26,
@@ -766,70 +852,28 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
                         borderRadius: 7,
                         alignItems: 'center',
                         justifyContent: 'center',
+                        backgroundColor: slashOpen() ? colors().activeRow : 'transparent',
                         cursor: 'pointer',
                       }}
                     >
-                      <Icon name="atSign" size={14} color={colors().secondary} />
+                      <Text
+                        style={{
+                          fontFamily: 'monospace',
+                          fontSize: 13,
+                          fontWeight: 600,
+                          color: slashOpen() ? colors().ink : colors().secondary,
+                        }}
+                      >
+                        /
+                      </Text>
                     </View>
-                  }
-                >
-                  <If when={mention()}>
-                    <Browser studio={s} pane={p} mention close={() => mention.set(false)} />
                   </If>
-                </Popover>
-                <View
-                  role="button"
-                  testID="acp-voice-btn"
-                  accessibilityLabel={t('voice.dictateBtn')}
-                  onPress={triggerAcpVoice}
-                  hoverStyle={{ backgroundColor: colors().hover }}
-                  style={{
-                    width: 26,
-                    height: 26,
-                    borderRadius: 7,
-                    backgroundColor: acpVoiceRecording() ? colors().soft : 'transparent',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    cursor: 'pointer',
-                  }}
-                >
-                  <Icon
-                    name="mic"
-                    size={14}
-                    color={acpVoiceRecording() ? colors().jade : colors().secondary}
-                  />
                 </View>
-                <If when={(state()?.slash_commands.length ?? 0) > 0}>
-                  <View
-                    role="button"
-                    testID="slash-commands-btn"
-                    accessibilityLabel="/"
-                    onPress={() => slashOpen.set(!slashOpen())}
-                    hoverStyle={{ backgroundColor: colors().hover }}
-                    style={{
-                      width: 26,
-                      height: 26,
-                      borderRadius: 7,
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      backgroundColor: slashOpen() ? colors().activeRow : 'transparent',
-                      cursor: 'pointer',
-                    }}
-                  >
-                    <Text
-                      style={{
-                        fontFamily: 'monospace',
-                        fontSize: 13,
-                        fontWeight: 600,
-                        color: slashOpen() ? colors().ink : colors().secondary,
-                      }}
-                    >
-                      /
-                    </Text>
-                  </View>
-                </If>
-
-                <If when={state() || p.driver()}>
+              </If>
+            }
+            metaControls={
+              <If when={!p.closed() && (state() || p.driver())}>
+                <View style={{ ...row, gap: 3 }}>
                   <View
                     style={{
                       width: 1,
@@ -854,7 +898,9 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
                     <ChoiceMenu
                       id="cli-model-picker"
                       title={t('acp.model')}
-                      current={state()?.current_model || state()?.available_models[0]?.id || t('common.auto')}
+                      current={
+                        state()?.current_model || state()?.available_models[0]?.id || t('common.auto')
+                      }
                       items={(state()?.available_models ?? []).map((m) => ({
                         id: m.id,
                         label: m.name || m.id,
@@ -949,41 +995,54 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
                       <Icon name="minimize" size={13.5} color={colors().secondary} />
                     </View>
                   </If>
-                </If>
+                </View>
               </If>
-
-              <View style={{ flex: 1 }} />
-
-              <If
-                when={!p.closed() && (state()?.context_percent != null || state()?.cost_usd != null)}
-              >
-                <View style={{ ...row, gap: 6, marginRight: 4 }}>
-                  <If when={state()?.context_percent != null}>
-                    <View
-                      role="button"
-                      testID="context-gauge-pill"
-                      onPress={() => {
-                        if (canCompact() && !p.running()) s.compact(p);
-                      }}
-                      style={{ ...row, gap: 5, cursor: canCompact() ? 'pointer' : 'default' }}
-                    >
-                      <Progress
-                        value={Math.round(state()?.context_percent ?? 0)}
-                        accessibilityLabel={t('acp.ctxAria')}
-                        style={{ width: 38, height: 5 }}
-                        trackStyle={{
-                          height: 5,
-                          borderRadius: 3,
-                          backgroundColor: colors().hover,
-                          overflow: 'hidden',
+            }
+            rightControls={
+              <View style={{ ...row, gap: 6 }}>
+                <If
+                  when={!p.closed() && (state()?.context_percent != null || state()?.cost_usd != null)}
+                >
+                  <View style={{ ...row, gap: 6, marginRight: 2 }}>
+                    <If when={state()?.context_percent != null}>
+                      <View
+                        role="button"
+                        testID="context-gauge-pill"
+                        onPress={() => {
+                          if (canCompact() && !p.running()) s.compact(p);
                         }}
-                        indicatorStyle={{
-                          height: 5,
-                          borderRadius: 3,
-                          backgroundColor:
-                            (state()?.context_percent ?? 0) > 80 ? colors().amber : colors().jade,
-                        }}
-                      />
+                        style={{ ...row, gap: 5, cursor: canCompact() ? 'pointer' : 'default' }}
+                      >
+                        <Progress
+                          value={Math.round(state()?.context_percent ?? 0)}
+                          accessibilityLabel={t('acp.ctxAria')}
+                          style={{ width: 34, height: 4 }}
+                          trackStyle={{
+                            height: 4,
+                            borderRadius: 2,
+                            backgroundColor: colors().hover,
+                            overflow: 'hidden',
+                          }}
+                          indicatorStyle={{
+                            height: 4,
+                            borderRadius: 2,
+                            backgroundColor:
+                              (state()?.context_percent ?? 0) > 80 ? colors().amber : colors().jade,
+                          }}
+                        />
+                        <Text
+                          style={{
+                            fontSize: 11,
+                            fontWeight: 500,
+                            fontVariant: ['tabular-nums'],
+                            color: colors().muted,
+                          }}
+                        >
+                          {t('acp.ctxUsage', { n: Math.round(state()?.context_percent ?? 0) })}
+                        </Text>
+                      </View>
+                    </If>
+                    <If when={state()?.cost_usd != null}>
                       <Text
                         style={{
                           fontSize: 11,
@@ -992,103 +1051,31 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
                           color: colors().secondary,
                         }}
                       >
-                        {t('acp.ctxUsage', { n: Math.round(state()?.context_percent ?? 0) })}
+                        {'$' + (state()?.cost_usd ?? 0).toFixed(2)}
                       </Text>
-                    </View>
-                  </If>
-                  <If when={state()?.cost_usd != null}>
-                    <Text
-                      style={{
-                        fontSize: 11,
-                        fontWeight: 600,
-                        fontVariant: ['tabular-nums'],
-                        color: colors().jade,
-                      }}
-                    >
-                      {'$' + (state()?.cost_usd ?? 0).toFixed(2)}
-                    </Text>
-                  </If>
-                </View>
-              </If>
-
-              <If
-                when={canResume()}
-                else={
-                  <If
-                    when={p.running()}
-                    else={
-                      <View
-                        role="button"
-                        testID="Prompt"
-                        accessibilityLabel={t('acp.prompt')}
-                        onPress={() => submit('immediate')}
-                        hoverStyle={{ opacity: 0.9 }}
-                        style={{
-                          width: 28,
-                          height: 28,
-                          borderRadius: 14,
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          backgroundColor:
-                            p.input().trim() || p.attachments().length > 0
-                              ? colors().accent
-                              : colors().subtle,
-                          cursor: 'pointer',
-                          transitionProperty: 'colors, opacity',
-                          transitionDuration: 120,
-                        }}
-                      >
-                        <Icon
-                          name="arrowUp"
-                          size={14}
-                          color={
-                            p.input().trim() || p.attachments().length > 0
-                              ? '#FFFFFF'
-                              : colors().muted
-                          }
-                        />
-                      </View>
-                    }
-                  >
-                    <If when={isPi()}>
-                      <Action
-                        size="xs"
-                        id="Steer"
-                        text={t('acp.steer')}
-                        active
-                        on={() => submit('steer')}
-                      />
-                      <Action
-                        size="xs"
-                        variant="subtle"
-                        id="Queue"
-                        text={t('acp.queue')}
-                        on={() => submit('follow_up')}
-                      />
                     </If>
-                    <View
-                      role="button"
-                      testID="Cancel"
-                      accessibilityLabel={t('acp.cancel')}
-                      onPress={() => s.cancel(p)}
-                      hoverStyle={{ opacity: 0.85 }}
-                      style={{
-                        width: 28,
-                        height: 28,
-                        borderRadius: 14,
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        backgroundColor: colors().dangerSoft,
-                        borderWidth: 1,
-                        borderColor: colors().danger,
-                        cursor: 'pointer',
-                      }}
-                    >
-                      <Icon name="stop" size={12} color={colors().danger} />
-                    </View>
-                  </If>
-                }
-              >
+                  </View>
+                </If>
+                <If when={!canResume() && p.running() && isPi()}>
+                  <Action
+                    size="xs"
+                    id="Steer"
+                    text={t('acp.steer')}
+                    active
+                    on={() => submit('steer')}
+                  />
+                  <Action
+                    size="xs"
+                    variant="subtle"
+                    id="Queue"
+                    text={t('acp.queue')}
+                    on={() => submit('follow_up')}
+                  />
+                </If>
+              </View>
+            }
+            customActionSlot={
+              canResume() ? (
                 <View
                   role="button"
                   testID="acp-resume-submit"
@@ -1098,7 +1085,7 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
                     if (p.input().trim()) submit('immediate');
                     else void s.resume(p).catch(s.fail);
                   }}
-                  hoverStyle={{ opacity: 0.9 }}
+                  hoverStyle={{ backgroundColor: colors().accentHover }}
                   style={{
                     width: 28,
                     height: 28,
@@ -1110,11 +1097,11 @@ export function AcpAgentPane(props: { studio: Studio; pane: Pane }) {
                     cursor: s.launching() ? 'not-allowed' : 'pointer',
                   }}
                 >
-                  <Icon name="arrowUp" size={14} color="#FFFFFF" />
+                  <Icon name="arrowUp" size={14} strokeWidth={1.8} color={colors().onAccent} />
                 </View>
-              </If>
-            </View>
-          </View>
+              ) : undefined
+            }
+          />
         </View>
       </If>
 

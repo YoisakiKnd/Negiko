@@ -1,10 +1,11 @@
-import { Text, View } from 'nsh';
-import { currentWindow } from 'nsh/desktop';
+import { Text, View, type JSX } from 'nsh';
+import { currentWindow, titleBar as desktopTitleBar } from 'nsh/desktop';
 import { colors } from '../theme';
 import { t, tConnectionStatus } from '../i18n';
 import type { Workspace } from '../workspace';
 import { Action, row } from './kit';
 import { Icon, type Glyph } from './icons';
+import { StatusDot } from '../design/Primitives';
 
 export function useTitleBar() {
   let win: ReturnType<typeof currentWindow> | null = null;
@@ -15,7 +16,7 @@ export function useTitleBar() {
   }
   return () => {
     try {
-      return win?.titleBar() ?? { height: 0, left: 0, right: 0 };
+      return win ? win.titleBar() : desktopTitleBar();
     } catch {
       return { height: 0, left: 0, right: 0 };
     }
@@ -60,22 +61,22 @@ function ModeTab(props: {
         {props.label}
       </Text>
       <If when={(props.badge ?? 0) > 0}>
-        <View
-          testID="app-mode-ai-badge"
-          style={{
-            minWidth: 15,
-            height: 15,
-            paddingHorizontal: 4,
-            borderRadius: 8,
-            backgroundColor: '#A78BFA33',
-            alignItems: 'center',
-            justifyContent: 'center',
-          }}
-        >
-          <Text style={{ fontSize: 10, fontWeight: 600, color: '#C4B5FD', fontVariant: ['tabular-nums'] }}>
-            {String(props.badge)}
-          </Text>
-        </View>
+          <View
+            testID="app-mode-ai-badge"
+            style={{
+              minWidth: 15,
+              height: 15,
+              paddingHorizontal: 4,
+              borderRadius: 8,
+              backgroundColor: colors().soft,
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            <Text style={{ fontSize: 10, fontWeight: 600, color: colors().agentGlow, fontVariant: ['tabular-nums'] }}>
+              {String(props.badge)}
+            </Text>
+          </View>
       </If>
     </View>
   );
@@ -142,15 +143,6 @@ export function SidebarHeader(props: { w: Workspace }) {
     >
       <ModeSwitch w={props.w} />
       <View style={{ flex: 1 }} />
-      <Action
-        size="xs"
-        compact
-        icon="sparkles"
-        id="open-quick-chat-btn"
-        text={t('palette.cmd.quickChat')}
-        active={props.w.quickChatOpen()}
-        on={() => props.w.toggleQuickChat()}
-      />
     </View>
   );
 }
@@ -201,6 +193,7 @@ export function SidebarFooter(props: {
   w: Workspace;
   machineSummary?: string;
   onMachines?: () => void;
+  quotaSlot?: JSX.Element;
 }) {
   const { w } = props;
   const quotaLabel = () => {
@@ -227,183 +220,106 @@ export function SidebarFooter(props: {
   return (
     <View
       style={{
-        minHeight: 44,
+        height: 36,
         paddingHorizontal: 10,
-        paddingVertical: 7,
         borderTopWidth: 1,
         borderColor: colors().line,
-        gap: 5,
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 3,
+        flexShrink: 0,
       }}
     >
-      <View style={{ ...row, gap: 5 }}>
+      {/* Left compact monochrome utility icon buttons + compact quota pill */}
+      <If when={props.quotaSlot}>{props.quotaSlot}</If>
+      <View
+        role="button"
+        testID="Settings"
+        accessibilityLabel={t('nav.settings')}
+        onPress={() => w.openSettings(w.host && !w.account() ? 'Providers' : 'Account')}
+        hoverStyle={{ backgroundColor: colors().hover }}
+        style={{
+          width: 26,
+          height: 26,
+          borderRadius: 6,
+          alignItems: 'center',
+          justifyContent: 'center',
+          backgroundColor: w.settings() ? colors().activeRow : 'transparent',
+          cursor: 'pointer',
+          flexShrink: 0,
+        }}
+      >
+        <Icon name="settings" size={13.5} color={w.settings() ? colors().ink : colors().secondary} />
+      </View>
+      <If when={w.info()?.paired_id && w.info()?.node.security_mode !== 'local_only'}>
         <Action
           size="xs"
+          danger
           compact
-          icon="settings"
-          id="Settings"
-          text={t('nav.settings')}
-          on={() => w.openSettings(w.host && !w.account() ? 'Providers' : 'Account')}
+          icon="shield"
+          id="Disconnect remote"
+          text={t('nav.disconnectRemote')}
+          on={() => void w.policy('local_only').catch((e) => w.fail(e))}
         />
+      </If>
+      <If when={savedTotal() > 0}>
         <View
+          role="button"
+          testID="sidebar-toksave-pill"
+          accessibilityLabel={savedLabel()}
+          onPress={() => w.openSettings('Token Saver')}
+          hoverStyle={{ backgroundColor: colors().hover }}
           style={{
-            ...row,
-            gap: 1,
-            padding: 2,
-            borderRadius: 7,
-            borderCurve: 'continuous',
-            backgroundColor: colors().subtle,
-            borderWidth: 1,
-            borderColor: colors().line,
+            paddingHorizontal: 5,
+            paddingVertical: 2,
+            borderRadius: 5,
+            cursor: 'pointer',
+            flexShrink: 0,
           }}
         >
-          <If when={w.host}>
-            <View
-              role="button"
-              testID="Local"
-              accessibilityLabel={t('nav.local')}
-              onPress={() => {
-                if (w.mode() !== 'Local') void w.run(() => w.switchMode('Local'));
-              }}
-              style={{
-                paddingHorizontal: 6,
-                paddingVertical: 3,
-                borderRadius: 5,
-                backgroundColor: w.mode() === 'Local' ? colors().activeRow : 'transparent',
-                cursor: 'pointer',
-              }}
-            >
-              <Text
-                style={{
-                  fontSize: 10.5,
-                  fontWeight: w.mode() === 'Local' ? 600 : 500,
-                  color: w.mode() === 'Local' ? colors().ink : colors().secondary,
-                }}
-              >
-                {t('nav.local')}
-              </Text>
-            </View>
-          </If>
-          <View
-            role="button"
-            testID="Cloud"
-            accessibilityLabel={t('nav.cloud')}
-            onPress={() => {
-              if (!w.account()) w.openSettings('Account');
-              else if (w.mode() !== 'Cloud') void w.run(() => w.switchMode('Cloud'));
-            }}
-            style={{
-              paddingHorizontal: 6,
-              paddingVertical: 3,
-              borderRadius: 5,
-              backgroundColor: w.mode() === 'Cloud' ? colors().activeRow : 'transparent',
-              cursor: 'pointer',
-            }}
-          >
-            <Text
-              style={{
-                fontSize: 10.5,
-                fontWeight: w.mode() === 'Cloud' ? 600 : 500,
-                color: w.mode() === 'Cloud' ? colors().ink : colors().secondary,
-              }}
-            >
-              {t('nav.cloud')}
-            </Text>
-          </View>
-        </View>
-        <If when={w.info()?.paired_id && w.info()?.node.security_mode !== 'local_only'}>
-          <Action
-            size="xs"
-            danger
-            compact
-            icon="shield"
-            id="Disconnect remote"
-            text={t('nav.disconnectRemote')}
-            on={() => void w.policy('local_only').catch((e) => w.fail(e))}
-          />
-        </If>
-        <If when={w.mode() === 'Cloud' && w.usage()}>
-          <View
-            testID="account-quota-pill"
-            style={{
-              ...row,
-              gap: 3,
-              paddingHorizontal: 6,
-              paddingVertical: 2,
-              borderRadius: 6,
-              backgroundColor: colors().subtle,
-              borderWidth: 1,
-              borderColor: colors().line,
-            }}
-          >
-            <Text
-              style={{
-                fontSize: 10.5,
-                fontWeight: 600,
-                fontVariant: ['tabular-nums'],
-                color:
-                  (w.usage()?.remaining_percent ?? 100) < 15 ? colors().amber : colors().jade,
-              }}
-            >
-              {quotaLabel()}
-            </Text>
-            <Text style={{ fontSize: 10, color: colors().muted, fontVariant: ['tabular-nums'] }}>
-              {(w.usage()?.online_nodes ?? 0) + 'N'}
-            </Text>
-          </View>
-        </If>
-        <If when={savedTotal() > 0}>
-          <View
-            role="button"
-            testID="sidebar-toksave-pill"
-            accessibilityLabel={savedLabel()}
-            onPress={() => w.openSettings('Token Saver')}
-            hoverStyle={{ backgroundColor: colors().hover }}
-            style={{
-              ...row,
-              paddingHorizontal: 6,
-              paddingVertical: 2,
-              borderRadius: 6,
-              backgroundColor: colors().subtle,
-              borderWidth: 1,
-              borderColor: colors().line,
-              cursor: 'pointer',
-            }}
-          >
-            <Text
-              style={{
-                fontSize: 10,
-                fontWeight: 600,
-                color: colors().jade,
-                fontVariant: ['tabular-nums'],
-              }}
-            >
-              {savedLabel()}
-            </Text>
-          </View>
-        </If>
-        <View style={{ flex: 1 }} />
-        <View style={{ ...row, gap: 4 }}>
-          <View
-            style={{
-              width: 6,
-              height: 6,
-              borderRadius: 3,
-              backgroundColor: w.link.status() === 'Online' ? colors().jade : colors().muted,
-            }}
-          />
           <Text
-            testID="connection-status"
             style={{
-              fontSize: 11,
+              fontSize: 10.5,
               fontWeight: 500,
-              color: w.link.status() === 'Online' ? colors().secondary : colors().muted,
-              fontSmoothing: 'antialiased',
+              color: colors().jade,
+              fontVariant: ['tabular-nums'],
             }}
           >
-            {tConnectionStatus(w.link.status())}
+            {savedLabel()}
           </Text>
         </View>
-      </View>
+      </If>
+
+      <View style={{ flex: 1 }} />
+
+      {/* Right compact status, machines & Local/Cloud text switcher */}
+      <If when={w.mode() === 'Cloud' && w.usage()}>
+        <View
+          testID="account-quota-pill"
+          style={{
+            ...row,
+            gap: 3,
+            paddingHorizontal: 4,
+            paddingVertical: 2,
+            borderRadius: 5,
+            flexShrink: 0,
+          }}
+        >
+          <Text
+            style={{
+              fontSize: 10.5,
+              fontWeight: 600,
+              fontVariant: ['tabular-nums'],
+              color: (w.usage()?.remaining_percent ?? 100) < 15 ? colors().amber : colors().jade,
+            }}
+          >
+            {quotaLabel()}
+          </Text>
+          <Text style={{ fontSize: 10, color: colors().muted, fontVariant: ['tabular-nums'] }}>
+            {(w.usage()?.online_nodes ?? 0) + 'N'}
+          </Text>
+        </View>
+      </If>
       <If when={props.machineSummary && props.onMachines}>
         <View
           role="button"
@@ -413,27 +329,96 @@ export function SidebarFooter(props: {
           hoverStyle={{ backgroundColor: colors().hover }}
           style={{
             ...row,
-            gap: 5,
-            paddingHorizontal: 6,
-            paddingVertical: 3,
-            borderRadius: 6,
+            height: 24,
+            paddingHorizontal: 5,
+            gap: 3,
+            borderRadius: 5,
             cursor: 'pointer',
+            flexShrink: 0,
           }}
         >
           <Icon name="cpu" size={12} color={colors().muted} />
           <Text
             style={{
-              flex: 1,
               fontSize: 10.5,
               color: colors().muted,
               fontVariant: ['tabular-nums'],
               numberOfLines: 1,
             }}
           >
-            {props.machineSummary}
+            {String(w.nodes.length)}
           </Text>
         </View>
       </If>
+      <View style={{ ...row, gap: 2, flexShrink: 0 }}>
+        <If when={w.host}>
+          <View
+            role="button"
+            testID="Local"
+            accessibilityLabel={t('nav.local')}
+            onPress={() => {
+              if (w.mode() !== 'Local') void w.run(() => w.switchMode('Local'));
+            }}
+            hoverStyle={{ backgroundColor: colors().hover }}
+            style={{
+              paddingHorizontal: 5,
+              paddingVertical: 2,
+              borderRadius: 4,
+              cursor: 'pointer',
+            }}
+          >
+            <Text
+              style={{
+                fontSize: 11,
+                fontWeight: w.mode() === 'Local' ? 600 : 400,
+                color: w.mode() === 'Local' ? colors().ink : colors().muted,
+              }}
+            >
+              {t('nav.local')}
+            </Text>
+          </View>
+        </If>
+        <View
+          role="button"
+          testID="Cloud"
+          accessibilityLabel={t('nav.cloud')}
+          onPress={() => {
+            if (!w.account()) w.openSettings('Account');
+            else if (w.mode() !== 'Cloud') void w.run(() => w.switchMode('Cloud'));
+          }}
+          hoverStyle={{ backgroundColor: colors().hover }}
+          style={{
+            paddingHorizontal: 5,
+            paddingVertical: 2,
+            borderRadius: 4,
+            cursor: 'pointer',
+          }}
+        >
+          <Text
+            style={{
+              fontSize: 11,
+              fontWeight: w.mode() === 'Cloud' ? 600 : 400,
+              color: w.mode() === 'Cloud' ? colors().ink : colors().muted,
+            }}
+          >
+            {t('nav.cloud')}
+          </Text>
+        </View>
+      </View>
+      <View style={{ ...row, gap: 4, paddingLeft: 2, flexShrink: 0 }}>
+        <StatusDot tone={w.link.status() === 'Online' ? 'online' : 'idle'} size={5} />
+        <Text
+          testID="connection-status"
+          style={{
+            fontSize: 11,
+            fontWeight: 400,
+            color: colors().muted,
+            fontSmoothing: 'antialiased',
+          }}
+        >
+          {tConnectionStatus(w.link.status())}
+        </Text>
+      </View>
     </View>
   );
 }

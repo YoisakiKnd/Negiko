@@ -6,7 +6,9 @@ import { MissionBoard } from '../components/MissionBoard';
 import { WorkspaceInspector } from '../components/WorkspaceInspector';
 import { LaunchColumns, type LaunchKind, type LaunchTarget } from '../components/LaunchColumns';
 import { SessionSidebar } from '../components/SessionSidebar';
-import { AppModeSwitch, CompactNavPrefix, useTitleBar } from '../components/Chrome';
+import { StageHeaderBar } from '../shell/TopChromeBar';
+import { InsetCanvas } from '../shell/SpatialShell';
+import { StatusDot } from '../design/Primitives';
 import { Icon, SessionIcon } from '../components/icons';
 import { Action, Field, Sheet, card, label, row, wrap } from '../components/kit';
 import { colors } from '../theme';
@@ -409,12 +411,12 @@ function StudioTabBar(props: {
   return (
     <View
       testID="studio-tab-bar"
-      style={{ ...row, flex: 1, minWidth: 0, height: 32, gap: 4 }}
+      style={{ ...row, flex: 1, minWidth: 0, height: 30, gap: 4 }}
     >
       <Scroll
         horizontal
-        style={{ flex: 1, minWidth: 0, height: 32 }}
-        contentStyle={{ ...row, gap: 4, alignItems: 'center', height: 32 }}
+        style={{ flex: 1, minWidth: 0, height: 30 }}
+        contentStyle={{ ...row, gap: 4, alignItems: 'center', height: 30 }}
       >
         <Each of={s.tabs()} key={(tab) => tab.id}>
           {(tab, idx) => {
@@ -450,20 +452,20 @@ function StudioTabBar(props: {
                         onAuxClick={(e) => {
                           if (e.button === 'middle') s.closeTab(tab().id);
                         }}
+                        hoverStyle={isActive() ? undefined : { backgroundColor: colors().hover }}
                         style={{
                           ...row,
                           flexShrink: 0,
-                          height: 28,
+                          height: 26,
                           minWidth: 104,
                           maxWidth: 210,
-                          paddingLeft: 8,
+                          paddingLeft: 9,
                           paddingRight: 4,
-                          gap: 4,
-                          borderRadius: 7,
+                          gap: 5,
+                          borderRadius: 6,
                           borderCurve: 'continuous',
-                          backgroundColor: isActive() ? colors().activeRow : colors().subtle,
-                          borderWidth: 1,
-                          borderColor: isActive() ? colors().focusRing : colors().line,
+                          backgroundColor: isActive() ? colors().activeRow : 'transparent',
+                          borderWidth: 0,
                         }}
                       >
                         <If
@@ -692,19 +694,32 @@ function StudioTabBar(props: {
   );
 }
 
-export function StudioView(props: { w: Workspace }) {
+export function StudioView(props: {
+  w: Workspace;
+  embedded?: boolean;
+  compact?: boolean;
+  sidebarExpanded?: boolean;
+  onToggleSidebar?: () => void;
+  onOpenDrawer?: () => void;
+  onOpenLauncher?: (target: Target) => void;
+  onAddSsh?: () => void;
+}) {
   const s = props.w.studio,
-    tb = useTitleBar(),
     launcher = signal<Target | null>(null),
     sshModal = signal<{ node: string; existing?: SshHostProfile } | null>(null),
     pinSshModal = signal<{ node: string; host: SshHostProfile } | null>(null),
     templateModal = signal(false),
-    compact = signal(false),
+    localCompact = signal(false),
     drawer = signal(false);
-  const open = (kind: LaunchKind) => launcher.set({ kind });
-  const child = (parent: Pane) => launcher.set({ kind: parent.kind, parent });
+  const compact = () => (props.embedded ? !!props.compact : localCompact());
+  const openTarget = (target: Target) => {
+    if (props.onOpenLauncher) props.onOpenLauncher(target);
+    else launcher.set(target);
+  };
+  const open = (kind: LaunchKind) => openTarget({ kind });
+  const child = (parent: Pane) => openTarget({ kind: parent.kind, parent });
   const splitLaunch = (pane: Pane, axis: SplitAxis) =>
-    launcher.set({ kind: 'acp', splitFrom: { pane, axis } });
+    openTarget({ kind: 'acp', splitFrom: { pane, axis } });
   const newStudioTab = () => {
     const f = s.focused();
     if (f) {
@@ -726,9 +741,17 @@ export function StudioView(props: { w: Workspace }) {
   );
   effect(() => {
     if (!showPorts()) return;
-    void props.w.refreshActivePorts();
-    const timer = setInterval(() => void props.w.refreshActivePorts(), 12000);
-    return () => clearInterval(timer);
+    let stale = false;
+    queueMicrotask(() => {
+      if (!stale) void props.w.refreshActivePorts();
+    });
+    const timer = setInterval(() => {
+      if (!stale) void props.w.refreshActivePorts();
+    }, 12000);
+    return () => {
+      stale = true;
+      clearInterval(timer);
+    };
   });
 
   props.w.onCommand((command) => {
@@ -736,8 +759,10 @@ export function StudioView(props: { w: Workspace }) {
     if (command === 'new-acp') open('acp');
     else if (command === 'new-pty') open('pty');
     else if (command === 'new-pin') open('pin');
-    else if (command === 'new-ssh') sshModal.set({ node: defaultSshNode() });
-    else if (command === 'split-harness') {
+    else if (command === 'new-ssh') {
+      if (props.onAddSsh) props.onAddSsh();
+      else sshModal.set({ node: defaultSshNode() });
+    } else if (command === 'split-harness') {
       const f = s.focused();
       if (f) splitLaunch(f, 'vertical');
     } else if (command === 'subsession') {
@@ -746,369 +771,402 @@ export function StudioView(props: { w: Workspace }) {
     } else if (command === 'save-template') templateModal.set(true);
   });
 
-  return (
-    <View
-      style={{ flex: 1 }}
-      onLayout={(e) => {
-        const w = e.bounds.size.width;
-        compact.set(w < 760);
-      }}
-    >
-      {/* Unified 38px window titlebar */}
-      <View
-        desktop={{ windowDrag: true }}
-        style={{
-          ...row,
-          height: 38,
-          paddingLeft: Math.max(12, (tb().left ?? 0) + 8),
-          paddingRight: Math.max(12, (tb().right ?? 0) + 10),
-          backgroundColor: colors().canvas,
-          borderBottomWidth: 1,
-          borderColor: colors().line,
-          gap: 8,
-        }}
-      >
-        <AppModeSwitch w={props.w} />
-        <If when={compact()}>
-          <CompactNavPrefix w={props.w} />
-          <Action
-            size="xs"
-            variant="subtle"
-            id="Sessions"
-            text={t('studio.sessions')}
-            on={() => drawer.set(true)}
-          />
-        </If>
-        <If when={!compact()}>
-          <If
-            when={s.tabs().length > 0}
-            else={<View style={{ flex: 1 }} />}
-          >
+  const sidebarOpen = () =>
+    props.embedded ? !!props.sidebarExpanded : !compact() && props.w.sidebarVisible();
+  const toggleSidebar = () =>
+    props.onToggleSidebar
+      ? props.onToggleSidebar()
+      : compact()
+        ? drawer.set(!drawer())
+        : props.w.sidebarVisible.set(!props.w.sidebarVisible());
+  const openDrawer = () => (props.onOpenDrawer ? props.onOpenDrawer() : drawer.set(true));
+
+  const renderCanvas = () => (
+    <InsetCanvas>
+      <StageHeaderBar
+        w={props.w}
+        sidebarExpanded={sidebarOpen()}
+        onToggleSidebar={toggleSidebar}
+        left={
+          compact() ? (
+            <Action
+              size="xs"
+              variant="ghost"
+              id="Sessions"
+              text={t('studio.sessions')}
+              on={openDrawer}
+            />
+          ) : s.tabs().length > 0 ? (
             <StudioTabBar
               s={s}
               onNewTab={newStudioTab}
               onSubsession={child}
               onSplitHarness={(pane) => splitLaunch(pane, 'vertical')}
             />
-          </If>
-        </If>
-        <Action
-          size="xs"
-          variant="ghost"
-          compact
-          icon="harness"
-          id="+ ACP Agent"
-          text={t('sidebar.addAcp')}
-          on={() => open('acp')}
-        />
-        <Action
-          size="xs"
-          variant="ghost"
-          compact
-          icon="terminal"
-          id="+ Terminal"
-          text={t('sidebar.addPty')}
-          on={() => open('pty')}
-        />
-        <Action
-          size="xs"
-          icon="kanban"
-          compact
-          id="studio-missions-toggle"
-          active={props.w.studioMissionMode()}
-          text={t('mission.toggleBtn')}
-          on={() => props.w.studioMissionMode.set(!props.w.studioMissionMode())}
-        />
-        <If when={compact()}>
-          <View style={{ flex: 1 }} />
-        </If>
-        <If when={props.w.activePorts().length > 0}>
-          <If
-            when={props.w.activePorts().length === 1}
-            else={
-              <Popover
-                open={portsOpen()}
-                onOpenChange={(e) => portsOpen.set(e.open)}
-                placement="bottom"
-                popupStyle={{
-                  ...card,
-                  width: 280,
-                  padding: 10,
-                  gap: 6,
-                  borderColor: colors().lineStrong,
-                  boxShadow: colors().shadowMd,
-                }}
-                trigger={
-                  <View
-                    role="button"
-                    testID="active-port-pill"
-                    hoverStyle={{ backgroundColor: colors().hover }}
-                    style={{
-                      ...row,
-                      height: 26,
-                      paddingHorizontal: 7,
-                      gap: 4,
-                      borderRadius: 6,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    <Icon name="globe" size={13} color={colors().muted} />
-                    <Text style={{ fontSize: 11.5, fontVariant: ['tabular-nums'], color: colors().secondary }}>
-                      {':' + (props.w.activePorts()[0]?.port ?? '')}
-                    </Text>
-                  </View>
-                }
-              >
-                <View style={{ gap: 6 }}>
-                  <Text style={label}>{t('ports.activeTitle')}</Text>
-                  <Each of={props.w.activePorts()} key={(pt) => String(pt.port)}>
-                    {(pt) => (
-                      <View style={{ ...row, gap: 6 }}>
-                        <Text style={{ flex: 1, fontFamily: 'monospace', fontSize: 11.5, color: colors().ink, numberOfLines: 1 }}>
-                          {`${pt().url} (${pt().process_name ?? pt().process ?? 'dev'})`}
+          ) : undefined
+        }
+        right={
+                <View style={{ ...row, gap: 3 }}>
+                  <Action
+                    size="xs"
+                    variant="ghost"
+                    compact
+                    icon="harness"
+                    id="+ ACP Agent"
+                    text={t('sidebar.addAcp')}
+                    on={() => open('acp')}
+                  />
+                  <Action
+                    size="xs"
+                    variant="ghost"
+                    compact
+                    icon="terminal"
+                    id="+ Terminal"
+                    text={t('sidebar.addPty')}
+                    on={() => open('pty')}
+                  />
+                  <If when={s.focused()}>
+                    <Action
+                      size="xs"
+                      variant="ghost"
+                      compact
+                      icon="columns"
+                      id="studio-header-split"
+                      text={t('studio.splitRight')}
+                      disabled={s.launching()}
+                      on={() => s.splitWithTerminal('horizontal')}
+                    />
+                  </If>
+                  <Action
+                    size="xs"
+                    icon="kanban"
+                    compact
+                    id="studio-missions-toggle"
+                    active={props.w.studioMissionMode()}
+                    text={t('mission.toggleBtn')}
+                    on={() => props.w.studioMissionMode.set(!props.w.studioMissionMode())}
+                  />
+                  <If when={props.w.activePorts().length > 0}>
+                    <If
+                      when={props.w.activePorts().length === 1}
+                      else={
+                        <Popover
+                          open={portsOpen()}
+                          onOpenChange={(e) => portsOpen.set(e.open)}
+                          placement="bottom"
+                          popupStyle={{
+                            ...card,
+                            width: 280,
+                            padding: 10,
+                            gap: 6,
+                            borderColor: colors().lineStrong,
+                            boxShadow: colors().shadowMd,
+                          }}
+                          trigger={
+                            <View
+                              role="button"
+                              testID="active-port-pill"
+                              hoverStyle={{ backgroundColor: colors().hover }}
+                              style={{
+                                ...row,
+                                height: 26,
+                                paddingHorizontal: 7,
+                                gap: 4,
+                                borderRadius: 6,
+                                cursor: 'pointer',
+                              }}
+                            >
+                              <StatusDot tone="online" size={5} />
+                              <Text
+                                style={{
+                                  fontSize: 11.5,
+                                  fontVariant: ['tabular-nums'],
+                                  color: colors().secondary,
+                                }}
+                              >
+                                {':' + (props.w.activePorts()[0]?.port ?? '')}
+                              </Text>
+                            </View>
+                          }
+                        >
+                          <View style={{ gap: 6 }}>
+                            <Text style={label}>{t('ports.activeTitle')}</Text>
+                            <Each of={props.w.activePorts()} key={(pt) => String(pt.port)}>
+                              {(pt) => (
+                                <View style={{ ...row, gap: 6 }}>
+                                  <Text
+                                    style={{
+                                      flex: 1,
+                                      fontFamily: 'monospace',
+                                      fontSize: 11.5,
+                                      color: colors().ink,
+                                      numberOfLines: 1,
+                                    }}
+                                  >
+                                    {`${pt().url} (${pt().process_name ?? pt().process ?? 'dev'})`}
+                                  </Text>
+                                  <Action
+                                    size="xs"
+                                    primary
+                                    id={'port-live-preview-' + pt().port}
+                                    text={t('preview.openLive')}
+                                    on={() => {
+                                      props.w.openLivePreview(pt().url);
+                                      portsOpen.set(false);
+                                    }}
+                                  />
+                                  <Action
+                                    size="xs"
+                                    variant="subtle"
+                                    text={t('ports.copyUrl')}
+                                    on={() => {
+                                      void Clipboard.writeText(pt().url);
+                                      portsOpen.set(false);
+                                    }}
+                                  />
+                                </View>
+                              )}
+                            </Each>
+                          </View>
+                        </Popover>
+                      }
+                    >
+                      <View
+                        role="button"
+                        testID="active-port-pill"
+                        onPress={() => {
+                          const pt = props.w.activePorts()[0];
+                          if (pt) props.w.openLivePreview(pt.url);
+                        }}
+                        hoverStyle={{ backgroundColor: colors().hover }}
+                        style={{
+                          ...row,
+                          height: 26,
+                          paddingHorizontal: 7,
+                          gap: 4,
+                          borderRadius: 6,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <StatusDot tone="online" size={5} />
+                        <Text
+                          style={{
+                            fontSize: 11.5,
+                            fontVariant: ['tabular-nums'],
+                            color: colors().secondary,
+                          }}
+                        >
+                          {':' + (props.w.activePorts()[0]?.port ?? '')}
                         </Text>
-                        <Action
-                          size="xs"
-                          primary
-                          id={'port-live-preview-' + pt().port}
-                          text={t('preview.openLive')}
-                          on={() => {
-                            props.w.openLivePreview(pt().url);
-                            portsOpen.set(false);
-                          }}
-                        />
-                        <Action
-                          size="xs"
-                          variant="subtle"
-                          text={t('ports.copyUrl')}
-                          on={() => {
-                            void Clipboard.writeText(pt().url);
-                            portsOpen.set(false);
-                          }}
-                        />
                       </View>
-                    )}
-                  </Each>
+                    </If>
+                  </If>
+                  <View style={{ flexShrink: 0 }}>
+                    <Action
+                      size="xs"
+                      compact
+                      text={t('studio.inspector')}
+                      id="toggle-inspector"
+                      icon="panelRight"
+                      active={props.w.studioInspector()}
+                      disabled={!s.focused()}
+                      on={() => props.w.toggleInspector()}
+                    />
+                  </View>
                 </View>
-              </Popover>
-            }
-          >
-            <View
-              role="button"
-              testID="active-port-pill"
-              onPress={() => {
-                const pt = props.w.activePorts()[0];
-                if (pt) props.w.openLivePreview(pt.url);
-              }}
-              hoverStyle={{ backgroundColor: colors().hover }}
-              style={{
-                ...row,
-                height: 26,
-                paddingHorizontal: 7,
-                gap: 4,
-                borderRadius: 6,
-                cursor: 'pointer',
-              }}
-            >
-              <Icon name="globe" size={13} color={colors().muted} />
-              <Text style={{ fontSize: 11.5, fontVariant: ['tabular-nums'], color: colors().secondary }}>
-                {':' + (props.w.activePorts()[0]?.port ?? '')}
-              </Text>
-            </View>
-          </If>
-        </If>
-        <View
-          role="button"
-          testID="command-palette-btn"
-          accessibilityLabel={t('palette.trigger')}
-          onPress={() => props.w.commandPalette.set(true)}
-          hoverStyle={{ backgroundColor: colors().hover }}
-          style={{
-            width: 26,
-            height: 26,
-            borderRadius: 6,
-            alignItems: 'center',
-            justifyContent: 'center',
-            cursor: 'pointer',
-          }}
-        >
-          <Icon name="search" size={15} color={colors().secondary} />
-        </View>
-        <View style={{ flexShrink: 0 }}>
-          <Action
-            size="xs"
-            compact
-            text={t('studio.inspector')}
-            id="toggle-inspector"
-            icon="panelRight"
-            active={props.w.studioInspector()}
-            disabled={!s.focused()}
-            on={() => props.w.toggleInspector()}
-          />
-        </View>
-      </View>
-
-      <ResizablePanelGroup
-        style={{ flex: 1 }}
-        handleAccessibilityLabel="Resize workspaces"
-        handleStyle={{ backgroundColor: colors().line, width: 1 }}
-      >
-        <ResizablePanel
-          fixed
-          size={276}
-          minSize={225}
-          maxSize={440}
-          visible={!compact() && props.w.sidebarVisible()}
-        >
-          <If when={!compact() && props.w.sidebarVisible()}>
-            <SessionSidebar
-              s={s}
-              open={open}
-              child={child}
-              compact={false}
-              hide={() => drawer.set(false)}
-              onAddSsh={() => sshModal.set({ node: defaultSshNode() })}
-              onEditSsh={(node, host) => sshModal.set({ node, existing: host })}
-              onPinSsh={(node, host) => pinSshModal.set({ node, host })}
+              }
             />
-          </If>
-        </ResizablePanel>
-        <ResizablePanel minSize={310}>
-          <If
-            when={compact() && drawer()}
-            else={
-              <View
-                style={{
-                  flex: 1,
-                  minHeight: 0,
-                  minWidth: 0,
-                  backgroundColor: colors().canvas,
-                  overflow: 'hidden',
-                }}
-              >
+            {/* Inner stage + frameless slide-out inspector */}
+            <ResizablePanelGroup
+              style={{ flex: 1, minHeight: 0 }}
+              handleAccessibilityLabel="Resize inspector"
+              handleStyle={{ backgroundColor: colors().line, width: 1 }}
+            >
+              <ResizablePanel minSize={280}>
                 <If
-                  when={!props.w.studioMissionMode()}
-                  else={<MissionBoard w={props.w} />}
-                >
-                <If
-                  when={s.visible().length}
+                  when={compact() && drawer()}
                   else={
                     <View
                       style={{
                         flex: 1,
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        gap: 12,
-                        padding: 24,
+                        minHeight: 0,
+                        minWidth: 0,
+                        backgroundColor: colors().canvas,
+                        overflow: 'hidden',
                       }}
                     >
-                      <View
-                        style={{
-                          width: 44,
-                          height: 44,
-                          borderRadius: 12,
-                          borderCurve: 'continuous',
-                          backgroundColor: colors().subtle,
-                          borderWidth: 1,
-                          borderColor: colors().line,
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                        }}
+                      <If
+                        when={!props.w.studioMissionMode()}
+                        else={<MissionBoard w={props.w} />}
                       >
-                        <Icon name="studio" size={20} color={colors().jade} />
-                      </View>
-                      <Text
-                        style={{
-                          fontSize: 18,
-                          fontWeight: 600,
-                          color: colors().ink,
-                          fontSmoothing: 'antialiased',
-                        }}
-                      >
-                        {s.launching() ? t('studio.startingSession') : t('studio.openWorkspace')}
-                      </Text>
-                      <Text style={{ fontSize: 13, color: colors().secondary }}>
-                        {t('studio.emptyHint')}
-                      </Text>
+                        <If
+                          when={s.visible().length}
+                          else={
+                            <View
+                              style={{
+                                flex: 1,
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                gap: 12,
+                                padding: 24,
+                              }}
+                            >
+                              <View
+                                style={{
+                                  width: 44,
+                                  height: 44,
+                                  borderRadius: 12,
+                                  borderCurve: 'continuous',
+                                  backgroundColor: colors().subtle,
+                                  borderWidth: 1,
+                                  borderColor: colors().line,
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                }}
+                              >
+                                <Icon name="studio" size={20} color={colors().secondary} />
+                              </View>
+                              <Text
+                                style={{
+                                  fontSize: 18,
+                                  fontWeight: 600,
+                                  color: colors().ink,
+                                  fontSmoothing: 'antialiased',
+                                }}
+                              >
+                                {s.launching() ? t('studio.startingSession') : t('studio.openWorkspace')}
+                              </Text>
+                              <Text style={{ fontSize: 13, color: colors().secondary }}>
+                                {t('studio.emptyHint')}
+                              </Text>
+                            </View>
+                          }
+                        >
+                          <View
+                            style={{
+                              flex: 1,
+                              minHeight: 0,
+                              padding:
+                                s.activeTab()?.tree.kind === 'split' && !s.activeTab()?.zoomedPaneId
+                                  ? 3
+                                  : 0,
+                            }}
+                          >
+                            <If when={s.activeTab()}>
+                              {(active) => (
+                                <If
+                                  when={active().zoomedPaneId ? s.paneById(active().zoomedPaneId!) : null}
+                                  else={
+                                    <SplitTreeView
+                                      s={s}
+                                      child={child}
+                                      splitLaunch={splitLaunch}
+                                      node={() => active().tree}
+                                      inSplit={() => active().tree.kind === 'split'}
+                                    />
+                                  }
+                                >
+                                  {(zoomed) => (
+                                    <Tile
+                                      s={s}
+                                      child={child}
+                                      splitLaunch={splitLaunch}
+                                      pane={zoomed()}
+                                      inSplit={false}
+                                      zoomed
+                                    />
+                                  )}
+                                </If>
+                              )}
+                            </If>
+                          </View>
+                        </If>
+                      </If>
                     </View>
                   }
                 >
-                  <View
-                    style={{
-                      flex: 1,
-                      minHeight: 0,
-                      padding:
-                        s.activeTab()?.tree.kind === 'split' && !s.activeTab()?.zoomedPaneId
-                          ? 3
-                          : 0,
-                    }}
-                  >
-                    <If when={s.activeTab()}>
-                      {(active) => (
-                        <If
-                          when={active().zoomedPaneId ? s.paneById(active().zoomedPaneId!) : null}
-                          else={
-                            <SplitTreeView
-                              s={s}
-                              child={child}
-                              splitLaunch={splitLaunch}
-                              node={() => active().tree}
-                              inSplit={() => active().tree.kind === 'split'}
-                            />
-                          }
-                        >
-                          {(zoomed) => (
-                            <Tile
-                              s={s}
-                              child={child}
-                              splitLaunch={splitLaunch}
-                              pane={zoomed()}
-                              inSplit={false}
-                              zoomed
-                            />
-                          )}
-                        </If>
-                      )}
-                    </If>
-                  </View>
+                  <SessionSidebar
+                    s={s}
+                    open={open}
+                    child={child}
+                    compact
+                    hide={() => drawer.set(false)}
+                    onAddSsh={() => sshModal.set({ node: defaultSshNode() })}
+                    onEditSsh={(node, host) => sshModal.set({ node, existing: host })}
+                    onPinSsh={(node, host) => pinSshModal.set({ node, host })}
+                  />
                 </If>
-                </If>
-              </View>
+              </ResizablePanel>
+              <ResizablePanel
+                fixed
+                size={compact() ? 270 : 340}
+                minSize={240}
+                maxSize={540}
+                visible={showRight()}
+              >
+                <Each of={showRight() ? [s.focused()!] : []} key={(p) => p.id}>
+                  {(p) => (
+                    <WorkspaceInspector
+                      studio={s}
+                      pane={p()}
+                      close={() => {
+                        props.w.studioInspectorTouched.set(true);
+                        props.w.studioInspector.set(false);
+                      }}
+                    />
+                  )}
+                </Each>
+              </ResizablePanel>
+            </ResizablePanelGroup>
+          </InsetCanvas>
+  );
+
+  return (
+    <View
+      style={{ flex: 1, minHeight: 0, backgroundColor: colors().canvas }}
+      onLayout={
+        props.embedded
+          ? undefined
+          : (e) => {
+              localCompact.set(e.bounds.size.width < 760);
             }
+      }
+    >
+      <If
+        when={props.embedded}
+        else={
+          <ResizablePanelGroup
+            style={{ flex: 1, minHeight: 0 }}
+            handleAccessibilityLabel="Resize workspaces"
+            handleStyle={{ backgroundColor: 'transparent', width: 1 }}
           >
-            <SessionSidebar
-              s={s}
-              open={open}
-              child={child}
-              compact
-              hide={() => drawer.set(false)}
-              onAddSsh={() => sshModal.set({ node: defaultSshNode() })}
-              onEditSsh={(node, host) => sshModal.set({ node, existing: host })}
-              onPinSsh={(node, host) => pinSshModal.set({ node, host })}
-            />
-          </If>
-        </ResizablePanel>
-        <ResizablePanel
-          fixed
-          size={compact() ? 270 : 340}
-          minSize={240}
-          maxSize={540}
-          visible={showRight()}
-        >
-          <Each of={showRight() ? [s.focused()!] : []} key={(p) => p.id}>
-            {(p) => (
-              <WorkspaceInspector
-                studio={s}
-                pane={p()}
-                close={() => {
-                  props.w.studioInspectorTouched.set(true);
-                  props.w.studioInspector.set(false);
-                }}
-              />
-            )}
-          </Each>
-        </ResizablePanel>
-      </ResizablePanelGroup>
+            <ResizablePanel
+              fixed
+              size={244}
+              minSize={204}
+              maxSize={380}
+              visible={sidebarOpen()}
+            >
+              <If when={sidebarOpen()}>
+                <SessionSidebar
+                  s={s}
+                  open={open}
+                  child={child}
+                  compact={false}
+                  hide={() => drawer.set(false)}
+                  onToggleSidebar={toggleSidebar}
+                  onAddSsh={() => sshModal.set({ node: defaultSshNode() })}
+                  onEditSsh={(node, host) => sshModal.set({ node, existing: host })}
+                  onPinSsh={(node, host) => pinSshModal.set({ node, host })}
+                />
+              </If>
+            </ResizablePanel>
+            <ResizablePanel minSize={310}>{renderCanvas()}</ResizablePanel>
+          </ResizablePanelGroup>
+        }
+      >
+        {renderCanvas()}
+      </If>
       <If when={launcher()}>
         {(v) => (
           <LaunchColumns
@@ -1148,7 +1206,7 @@ export function StudioView(props: { w: Workspace }) {
   );
 }
 
-function SshHostSheet(props: {
+export function SshHostSheet(props: {
   s: Studio;
   node: string;
   existing?: SshHostProfile;
@@ -1265,7 +1323,7 @@ function SshHostSheet(props: {
   );
 }
 
-function PinSshDirSheet(props: {
+export function PinSshDirSheet(props: {
   s: Studio;
   node: string;
   host: SshHostProfile;

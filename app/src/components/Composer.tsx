@@ -1,13 +1,15 @@
-import { platform, Clipboard, Picker, Scroll, View, Text, Image, signal } from 'nsh';
+import { platform, Clipboard, Picker, Scroll, View, Text, signal } from 'nsh';
 import { Input, Popover } from 'nsh/base';
 import { Action, Segments, label, row, wrap, card } from './kit';
-import { Icon, type Glyph } from './icons';
+import { Icon } from './icons';
 import { colors } from '../theme';
 import { t } from '../i18n';
 import { joinPath, type Pane, type Studio } from '../studio';
 import { Tune } from './BotEditor';
 import type { Resident } from '../resident';
 import type { Block, DesktopAppInfo, FileEntry, SkillSummary } from '../types';
+import { UnifiedComposer } from '../chat/UnifiedComposer';
+import { ContextMenuPopover } from '../chat/ContextMenuPopover';
 
 export const source = (b: Block) =>
   b.type === 'image' ? 'data:' + b.mime_type + ';base64,' + b.data_base64 : '';
@@ -331,71 +333,6 @@ export function Browser(props: BrowserProps) {
   );
 }
 
-function Pop(props: { bot: Resident; kind: Glyph; id: string; title: string }) {
-  const { bot, kind, id, title } = props;
-  const opened = signal(false);
-  const pending = signal(bot.spec());
-  return (
-    <Popover
-      placement="top"
-      open={opened()}
-      onOpenChange={(e) => {
-        if (e.open) pending.set(bot.spec());
-        opened.set(e.open);
-      }}
-      trigger={
-        <View
-          role="button"
-          testID={id}
-          accessibilityLabel={title}
-          hoverStyle={{ backgroundColor: colors().hover }}
-          style={{
-            width: 26,
-            height: 26,
-            borderRadius: 7,
-            alignItems: 'center',
-            justifyContent: 'center',
-            cursor: 'pointer',
-          }}
-        >
-          <Icon name={kind} size={14} color={colors().secondary} />
-        </View>
-      }
-      popupStyle={{
-        ...card,
-        width: 326,
-        maxHeight: 465,
-        borderColor: colors().lineStrong,
-        boxShadow: colors().shadowMd,
-      }}
-    >
-      <If when={opened()}>
-        <If
-          when={kind === 'atSign'}
-          else={
-            <Scroll style={{ maxHeight: 420 }}>
-              <Tune spec={pending} />
-              <Action
-                primary
-                id="Apply tuning"
-                text={t('composer.applyTuning')}
-                on={() =>
-                  bot.w.run(async () => {
-                    await bot.w.saveBot(pending(), bot);
-                    opened.set(false);
-                  })
-                }
-              />
-            </Scroll>
-          }
-        >
-          <Browser bot={bot} mention close={() => opened.set(false)} />
-        </If>
-      </If>
-    </Popover>
-  );
-}
-
 export function WindowCaptureButton(props: {
   w: import('../workspace').Workspace;
   onAttach: (name: string, block: Block) => void;
@@ -504,12 +441,22 @@ export function WindowCaptureButton(props: {
   );
 }
 
-export function Composer(props: { bot: Resident }) {
+export function Composer(props: { bot: Resident; onOpenModels?: () => void; onAfterSend?: () => void }) {
   const { bot } = props;
-  const goalOpen = signal(false);
-  const goalCondition = signal('');
-  const goalRounds = signal('3');
+  const pendingSpec = signal(bot.spec());
   const voiceRecording = signal(false);
+  const effortOpen = signal(false);
+  const effortOptions: readonly { value: string; labelKey: import('../i18n').MessageKey }[] = [
+    { value: '', labelKey: 'editor.effort.auto' },
+    { value: 'low', labelKey: 'editor.effort.low' },
+    { value: 'medium', labelKey: 'editor.effort.med' },
+    { value: 'high', labelKey: 'editor.effort.high' },
+  ];
+  const effortLabel = () => {
+    const cur = bot.spec().effort || '';
+    const match = effortOptions.find((o) => o.value === cur);
+    return t(match ? match.labelKey : 'editor.effort.auto');
+  };
   const triggerVoiceDictation = () => {
     if (voiceRecording()) return;
     voiceRecording.set(true);
@@ -560,446 +507,330 @@ export function Composer(props: { bot: Resident }) {
     const est = bot.estimatedContextTokens();
     return Math.min(100, Math.max(0, Math.round((est / 200000) * 100)));
   };
+
   return (
-    <View
-      focusWithinStyle={{ borderColor: colors().focusRing }}
-      style={{
-        backgroundColor: colors().card,
-        borderRadius: 15,
-        borderCurve: 'continuous',
-        borderWidth: 1,
-        borderColor: colors().lineStrong,
-        boxShadow: colors().shadowMd,
-        paddingHorizontal: 14,
-        paddingTop: 10,
-        paddingBottom: 8,
-        gap: 6,
-        width: '100%',
-        maxWidth: 780,
-        alignSelf: 'center',
-        transitionProperty: 'colors',
-        transitionDuration: 120,
+    <UnifiedComposer
+      inputId="composer"
+      value={bot.prompt()}
+      placeholder={t('composer.placeholder', { name: bot.spec().name })}
+      onChange={(v) => bot.prompt.set(v)}
+      onSubmit={() => {
+        bot.send();
+        props.onAfterSend?.();
       }}
-    >
-      {/* In-Flight Message Queue Bar */}
-      <If when={bot.queuedPrompts().length > 0}>
-        <View
-          testID="inflight-queue-bar"
-          style={{
-            gap: 5,
-            padding: 8,
-            borderRadius: 9,
-            backgroundColor: colors().subtle,
-            borderWidth: 1,
-            borderColor: colors().focusRing,
-          }}
-        >
-          <Text style={{ fontSize: 11, fontWeight: 600, color: colors().jade }}>
-            {t('inflight.title', { n: bot.queuedPrompts().length })}
-          </Text>
-          <Each of={bot.queuedPrompts()} key={(q) => q.id}>
-            {(item) => (
-              <View style={{ ...row, gap: 6 }}>
-                <Text style={{ flex: 1, fontSize: 12, color: colors().ink, numberOfLines: 1 }}>
-                  {item().text}
+      onPaste={(e) => {
+        if (e.tooLarge.length) bot.w.fail('Pasted file exceeds 4 MiB');
+        if (e.files.length)
+          void bot.w.run(async () => {
+            for (const file of e.files) await addFile(file);
+          });
+      }}
+      attachments={bot.attachments()}
+      onRemoveAttachment={(idx) => bot.attachments.update((l) => l.filter((_, k) => k !== idx))}
+      running={bot.running()}
+      canSend={hasInput()}
+      disabled={bot.loading()}
+      sendId="Send"
+      sendLabel={t('composer.send')}
+      stopId="Stop"
+      stopLabel={t('composer.stop')}
+      onSend={() => {
+        bot.send();
+        props.onAfterSend?.();
+      }}
+      onStop={() => bot.stop()}
+      topSlot={
+        <View style={{ gap: 6 }}>
+          <If when={bot.queuedPrompts().length > 0}>
+            <View
+              testID="inflight-queue-bar"
+              style={{
+                gap: 5,
+                padding: 8,
+                borderRadius: 9,
+                backgroundColor: colors().subtle,
+                borderWidth: 1,
+                borderColor: colors().lineStrong,
+              }}
+            >
+              <Text style={{ fontSize: 11, fontWeight: 600, color: colors().jade }}>
+                {t('inflight.title', { n: bot.queuedPrompts().length })}
+              </Text>
+              <Each of={bot.queuedPrompts()} key={(q) => q.id}>
+                {(item) => (
+                  <View style={{ ...row, gap: 6 }}>
+                    <Text style={{ flex: 1, fontSize: 12, color: colors().ink, numberOfLines: 1 }}>
+                      {item().text}
+                    </Text>
+                    <Action
+                      size="xs"
+                      primary
+                      id={'steer-queued-' + item().id}
+                      text={t('inflight.steerNow')}
+                      on={() => bot.steerNow(item().id)}
+                    />
+                    <Action
+                      size="xs"
+                      variant="ghost"
+                      id={'withdraw-queued-' + item().id}
+                      text={t('inflight.withdraw')}
+                      on={() => bot.removeQueued(item().id)}
+                    />
+                  </View>
+                )}
+              </Each>
+            </View>
+          </If>
+
+          <If when={bot.quote()}>
+            {(q) => (
+              <View
+                testID="composer-quote-chip"
+                style={{
+                  ...row,
+                  paddingHorizontal: 10,
+                  paddingVertical: 5,
+                  borderRadius: 8,
+                  backgroundColor: colors().subtle,
+                  borderLeftWidth: 2,
+                  borderColor: colors().lineStrong,
+                  gap: 6,
+                }}
+              >
+                <Icon name="quote" size={12} color={colors().secondary} />
+                <Text style={{ flex: 1, fontSize: 11.5, color: colors().secondary, numberOfLines: 2 }}>
+                  {`${q().author}: ${q().text}`}
                 </Text>
-                <Action
-                  size="xs"
-                  primary
-                  id={'steer-queued-' + item().id}
-                  text={t('inflight.steerNow')}
-                  on={() => bot.steerNow(item().id)}
-                />
-                <Action
-                  size="xs"
-                  variant="ghost"
-                  id={'withdraw-queued-' + item().id}
-                  text={t('inflight.withdraw')}
-                  on={() => bot.removeQueued(item().id)}
-                />
+                <Action size="xs" compact icon="close" text={t('common.close')} on={() => bot.quote.set(null)} />
               </View>
             )}
-          </Each>
-        </View>
-      </If>
+          </If>
 
-      {/* Quote Chip */}
-      <If when={bot.quote()}>
-        {(q) => (
-          <View
-            testID="composer-quote-chip"
-            style={{
-              ...row,
-              paddingHorizontal: 10,
-              paddingVertical: 5,
-              borderRadius: 8,
-              backgroundColor: colors().subtle,
-              borderLeftWidth: 3,
-              borderColor: colors().jade,
-              gap: 6,
+          <If when={bot.goalLoop().active}>
+            <View
+              testID="goal-loop-active-banner"
+              style={{
+                ...row,
+                paddingHorizontal: 10,
+                paddingVertical: 5,
+                borderRadius: 8,
+                backgroundColor: colors().subtle,
+                borderWidth: 1,
+                borderColor: colors().lineStrong,
+                gap: 8,
+              }}
+            >
+              <Text style={{ fontSize: 11.5, fontWeight: 600, color: colors().jade }}>
+                {t('goalLoop.badge', {
+                  cur: bot.goalLoop().currentRound + 1,
+                  max: bot.goalLoop().maxRounds,
+                })}
+              </Text>
+              <Text style={{ flex: 1, fontSize: 11.5, color: colors().ink, numberOfLines: 1 }}>
+                {bot.goalLoop().condition}
+              </Text>
+              <Action size="xs" danger id="stop-goal-loop" text={t('goalLoop.stop')} on={() => bot.stopGoalLoop()} />
+            </View>
+          </If>
+        </View>
+      }
+      leftControls={
+        <View style={{ ...row, gap: 2 }}>
+          <ContextMenuPopover
+            w={bot.w}
+            onAttachFile={() => void attach('file')}
+            onAttachImage={() => void attach('image')}
+            onAttachFolder={() => void attach('folder')}
+            onPasteImage={() => void attach('paste')}
+            onAttachBlock={add}
+            renderMention={(close) => <Browser bot={bot} mention close={close} />}
+            goalLoop={{
+              active: bot.goalLoop().active,
+              onStart: (cond, rounds) => bot.startGoalLoop(cond, rounds),
+              onStop: () => bot.stopGoalLoop(),
             }}
-          >
-            <Icon name="quote" size={12} color={colors().jade} />
-            <Text style={{ flex: 1, fontSize: 11.5, color: colors().secondary, numberOfLines: 2 }}>
-              {`${q().author}: ${q().text}`}
-            </Text>
-            <Action size="xs" compact icon="close" text={t('common.close')} on={() => bot.quote.set(null)} />
-          </View>
-        )}
-      </If>
-
-      {/* Active Goal Loop Banner */}
-      <If when={bot.goalLoop().active}>
-        <View
-          testID="goal-loop-active-banner"
-          style={{
-            ...row,
-            paddingHorizontal: 10,
-            paddingVertical: 5,
-            borderRadius: 8,
-            backgroundColor: colors().soft,
-            borderWidth: 1,
-            borderColor: colors().focusRing,
-            gap: 8,
-          }}
-        >
-          <Text style={{ fontSize: 11.5, fontWeight: 700, color: colors().jade }}>
-            {t('goalLoop.badge', {
-              cur: bot.goalLoop().currentRound + 1,
-              max: bot.goalLoop().maxRounds,
-            })}
-          </Text>
-          <Text style={{ flex: 1, fontSize: 11.5, color: colors().ink, numberOfLines: 1 }}>
-            {bot.goalLoop().condition}
-          </Text>
-          <Action size="xs" danger id="stop-goal-loop" text={t('goalLoop.stop')} on={() => bot.stopGoalLoop()} />
-        </View>
-      </If>
-
-      <If when={bot.attachments().length}>
-        <View style={{ ...wrap, gap: 4 }}>
-          <Each of={bot.attachments()}>
-            {(f, i) => (
-              <View style={row}>
-                <If when={f().block.type === 'image'}>
-                  <Image src={source(f().block)} style={{ width: 34, height: 34, borderRadius: 6 }} />
-                </If>
-                <Action
-                  size="xs"
-                  variant="subtle"
-                  text={f().name}
-                  icon="close"
-                  on={() => bot.attachments.update((l) => l.filter((_, k) => k !== i()))}
-                />
-              </View>
-            )}
-          </Each>
-        </View>
-      </If>
-      <Input
-        testID="composer"
-        pasteMaxSize={4 * 1024 * 1024}
-        onPaste={(e) => {
-          if (e.tooLarge.length) bot.w.fail('Pasted file exceeds 4 MiB');
-          if (e.files.length)
-            void bot.w.run(async () => {
-              for (const file of e.files) await addFile(file);
-            });
-        }}
-        multiline
-        submitBehavior="submit"
-        placeholder={t('composer.placeholder', { name: bot.spec().name })}
-        value={bot.prompt()}
-        onSubmit={() => bot.send()}
-        onChange={(e) => bot.prompt.set(e.value)}
-        style={{
-          height: 52,
-          paddingHorizontal: 2,
-          paddingVertical: 4,
-          fontSize: 14.5,
-          color: colors().ink,
-          placeholderColor: colors().muted,
-          fontSmoothing: 'antialiased',
-        }}
-      />
-      <View style={{ ...wrap, minHeight: 28, gap: 3, alignItems: 'center' }}>
-        <View
-          role="button"
-          testID="Attach File"
-          accessibilityLabel={t('composer.attachFile')}
-          onPress={() => void attach('file')}
-          hoverStyle={{ backgroundColor: colors().hover }}
-          style={{
-            width: 26,
-            height: 26,
-            borderRadius: 7,
-            alignItems: 'center',
-            justifyContent: 'center',
-            cursor: 'pointer',
-          }}
-        >
-          <Icon name="paperclip" size={14} color={colors().secondary} />
-        </View>
-        <View
-          role="button"
-          testID="Attach Image"
-          accessibilityLabel={t('composer.attachImage')}
-          onPress={() => void attach('image')}
-          hoverStyle={{ backgroundColor: colors().hover }}
-          style={{
-            width: 26,
-            height: 26,
-            borderRadius: 7,
-            alignItems: 'center',
-            justifyContent: 'center',
-            cursor: 'pointer',
-          }}
-        >
-          <Icon name="image" size={14} color={colors().secondary} />
-        </View>
-        <WindowCaptureButton w={bot.w} onAttach={add} />
-        <View
-          role="button"
-          testID="Paste Image"
-          accessibilityLabel={t('composer.pasteImage')}
-          onPress={() => void attach('paste')}
-          hoverStyle={{ backgroundColor: colors().hover }}
-          style={{
-            width: 26,
-            height: 26,
-            borderRadius: 7,
-            alignItems: 'center',
-            justifyContent: 'center',
-            cursor: 'pointer',
-          }}
-        >
-          <Icon name="copy" size={14} color={colors().secondary} />
-        </View>
-        <If when={platform.os !== 'ios' && platform.os !== 'android'}>
+            showTuning={!bot.running()}
+            renderTuning={(close) => {
+              pendingSpec.set(bot.spec());
+              return (
+                <Scroll style={{ maxHeight: 420 }}>
+                  <Tune spec={pendingSpec} />
+                  <Action
+                    primary
+                    id="Apply tuning"
+                    text={t('composer.applyTuning')}
+                    on={() =>
+                      bot.w.run(async () => {
+                        await bot.w.saveBot(pendingSpec(), bot);
+                        close();
+                      })
+                    }
+                  />
+                </Scroll>
+              );
+            }}
+          />
           <View
             role="button"
-            testID="Attach Folder"
-            accessibilityLabel={t('composer.attachFolder')}
-            onPress={() => void attach('folder')}
+            testID="composer-voice-btn"
+            accessibilityLabel={t('voice.dictateBtn')}
+            onPress={triggerVoiceDictation}
             hoverStyle={{ backgroundColor: colors().hover }}
             style={{
               width: 26,
               height: 26,
-              borderRadius: 7,
+              borderRadius: 6,
+              backgroundColor: voiceRecording() ? colors().activeRow : 'transparent',
               alignItems: 'center',
               justifyContent: 'center',
               cursor: 'pointer',
             }}
           >
-            <Icon name="folderOpen" size={14} color={colors().secondary} />
+            <Icon name="mic" size={14} color={voiceRecording() ? colors().jade : colors().secondary} />
           </View>
-        </If>
-        <Pop bot={bot} kind="atSign" id="Mention file" title={t('composer.mentionFile')} />
-        <View
-          role="button"
-          testID="composer-voice-btn"
-          accessibilityLabel={t('voice.dictateBtn')}
-          onPress={triggerVoiceDictation}
-          hoverStyle={{ backgroundColor: colors().hover }}
-          style={{
-            width: 26,
-            height: 26,
-            borderRadius: 7,
-            backgroundColor: voiceRecording() ? colors().soft : 'transparent',
-            alignItems: 'center',
-            justifyContent: 'center',
-            cursor: 'pointer',
-          }}
-        >
-          <Icon name="mic" size={14} color={voiceRecording() ? colors().jade : colors().secondary} />
         </View>
-        <Popover
-          open={goalOpen()}
-          onOpenChange={(e) => goalOpen.set(e.open)}
-          placement="top"
-          popupStyle={{
-            ...card,
-            width: 300,
-            padding: 12,
-            gap: 8,
-            borderColor: colors().lineStrong,
-            boxShadow: colors().shadowMd,
-          }}
-          trigger={
-            <View
-              role="button"
-              testID="goal-loop-trigger"
-              accessibilityLabel={t('goalLoop.trigger')}
-              hoverStyle={{ backgroundColor: colors().hover }}
-              style={{
-                width: 26,
-                height: 26,
-                borderRadius: 7,
-                backgroundColor: bot.goalLoop().active ? colors().soft : 'transparent',
-                alignItems: 'center',
-                justifyContent: 'center',
-                cursor: 'pointer',
-              }}
-            >
-              <Icon name="target" size={14} color={bot.goalLoop().active ? colors().jade : colors().secondary} />
-            </View>
-          }
-        >
-          <View testID="goal-loop-popover" style={{ gap: 8 }}>
-            <Text style={{ fontSize: 13, fontWeight: 700, color: colors().ink }}>{t('goalLoop.title')}</Text>
-            <Input
-              testID="goal-loop-condition-input"
-              placeholder={t('goalLoop.conditionPlaceholder')}
-              value={goalCondition()}
-              onChange={(e) => goalCondition.set(e.value)}
-              style={{
-                height: 32,
-                paddingHorizontal: 8,
-                borderRadius: 7,
-                borderWidth: 1,
-                borderColor: colors().lineStrong,
-                backgroundColor: colors().subtle,
-                color: colors().ink,
-                fontSize: 12,
-              }}
-            />
-            <View style={{ ...row, gap: 6 }}>
-              <Text style={{ fontSize: 11.5, color: colors().secondary, flex: 1 }}>{t('goalLoop.maxRounds')}</Text>
-              <Input
-                testID="goal-loop-rounds-input"
-                value={goalRounds()}
-                onChange={(e) => goalRounds.set(e.value.replace(/[^0-9]/g, ''))}
-                style={{
-                  width: 52,
-                  height: 28,
-                  paddingHorizontal: 8,
-                  borderRadius: 6,
-                  borderWidth: 1,
-                  borderColor: colors().lineStrong,
-                  backgroundColor: colors().subtle,
-                  color: colors().ink,
-                  fontSize: 12,
-                }}
-              />
-            </View>
-            <View style={row}>
-              <Action
-                size="xs"
-                primary
-                id="start-goal-loop-btn"
-                text={t('goalLoop.start')}
-                on={() => {
-                  bot.startGoalLoop(goalCondition(), Number(goalRounds()) || 3);
-                  goalOpen.set(false);
-                }}
-              />
-              <If when={bot.goalLoop().active}>
-                <Action
-                  size="xs"
-                  danger
-                  text={t('goalLoop.stop')}
-                  on={() => {
-                    bot.stopGoalLoop();
-                    goalOpen.set(false);
-                  }}
-                />
-              </If>
-            </View>
-          </View>
-        </Popover>
-        <If when={!bot.running()}>
-          <Pop bot={bot} kind="sliders" id="Generation tuning" title={t('composer.tuning')} />
-        </If>
-        <View style={{ flex: 1 }} />
-        <View
-          role="button"
-          testID="context-gauge-pill"
-          accessibilityLabel={t('telemetry.compactNow')}
-          onPress={() => bot.compactContext()}
-          hoverStyle={{ backgroundColor: colors().hover }}
-          style={{
-            ...row,
-            paddingHorizontal: 7,
-            paddingVertical: 2,
-            borderRadius: 999,
-            backgroundColor: colors().subtle,
-            borderWidth: 1,
-            borderColor: ctxPct() >= bot.w.v7Settings().chat.auto_compact_pct ? colors().amber : colors().line,
-            gap: 4,
-            marginRight: 4,
-            cursor: 'pointer',
-          }}
-        >
-          <Text
-            style={{
-              fontSize: 10.5,
-              fontWeight: 600,
-              fontVariant: ['tabular-nums'],
-              color: ctxPct() >= bot.w.v7Settings().chat.auto_compact_pct ? colors().amber : colors().secondary,
-            }}
-          >
-            {t('telemetry.ctxGauge', { pct: ctxPct() })}
-          </Text>
-        </View>
-        <If when={bot.running() && bot.prompt().trim()}>
-          <Action
-            size="xs"
-            variant="subtle"
-            id="enqueue-inflight-btn"
-            text={t('inflight.enqueueBtn')}
-            on={() => bot.enqueuePrompt(bot.prompt(), 'follow_up')}
-          />
-        </If>
-        <If
-          when={bot.running()}
-          else={
-            <View
-              role="button"
-              testID="Send"
-              accessibilityLabel={t('composer.send')}
-              onPress={() => {
-                if (!bot.loading()) bot.send();
-              }}
-              hoverStyle={bot.loading() ? undefined : { opacity: 0.9 }}
-              style={{
-                width: 28,
-                height: 28,
-                borderRadius: 14,
-                alignItems: 'center',
-                justifyContent: 'center',
-                backgroundColor: hasInput() ? colors().accent : colors().subtle,
-                opacity: bot.loading() ? 0.45 : 1,
-                cursor: bot.loading() ? 'not-allowed' : 'pointer',
-                transitionProperty: 'colors, opacity',
-                transitionDuration: 120,
-              }}
-            >
-              <Icon name="arrowUp" size={14} color={hasInput() ? '#FFFFFF' : colors().muted} />
-            </View>
-          }
-        >
+      }
+      metaControls={
+        <View style={{ ...row, gap: 2 }}>
           <View
             role="button"
-            testID="Stop"
-            accessibilityLabel={t('composer.stop')}
-            onPress={() => bot.stop()}
-            hoverStyle={{ opacity: 0.85 }}
+            testID="models"
+            accessibilityLabel={
+              bot.spec().backend === 'api'
+                ? bot.spec().model || t('bot.chooseModel')
+                : bot.spec().agent
+            }
+            onPress={() =>
+              props.onOpenModels ? props.onOpenModels() : bot.w.openSettings('Providers')
+            }
+            hoverStyle={{ backgroundColor: colors().hover }}
             style={{
-              width: 28,
-              height: 28,
-              borderRadius: 14,
-              alignItems: 'center',
-              justifyContent: 'center',
-              backgroundColor: colors().dangerSoft,
-              borderWidth: 1,
-              borderColor: colors().danger,
+              ...row,
+              height: 24,
+              paddingHorizontal: 6,
+              borderRadius: 5,
+              gap: 3,
               cursor: 'pointer',
             }}
           >
-            <Icon name="stop" size={12} color={colors().danger} />
+            <Text
+              style={{
+                fontSize: 11.5,
+                color: colors().secondary,
+                maxWidth: 160,
+                numberOfLines: 1,
+                fontSmoothing: 'antialiased',
+              }}
+            >
+              {bot.spec().backend === 'api'
+                ? bot.spec().model || t('bot.chooseModel')
+                : bot.spec().agent}
+            </Text>
+            <Icon name="chevronDown" size={10} color={colors().muted} />
           </View>
-        </If>
-      </View>
-    </View>
+          <If when={bot.spec().backend === 'api'}>
+            <Popover
+              open={effortOpen()}
+              onOpenChange={(e) => effortOpen.set(e.open)}
+              placement="top"
+              popupStyle={{
+                ...card,
+                width: 132,
+                padding: 4,
+                gap: 2,
+                borderColor: colors().lineStrong,
+                boxShadow: colors().shadowMd,
+              }}
+              trigger={
+                <View
+                  role="button"
+                  testID="composer-effort-btn"
+                  accessibilityLabel={t('editor.reasoningEffort')}
+                  hoverStyle={{ backgroundColor: colors().hover }}
+                  style={{
+                    ...row,
+                    height: 24,
+                    paddingHorizontal: 6,
+                    borderRadius: 5,
+                    gap: 3,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 11.5,
+                      color: colors().secondary,
+                      fontSmoothing: 'antialiased',
+                    }}
+                  >
+                    {effortLabel()}
+                  </Text>
+                  <Icon name="chevronDown" size={10} color={colors().muted} />
+                </View>
+              }
+            >
+              <View style={{ gap: 2 }}>
+                <Each of={effortOptions} key={(opt) => opt.value || 'auto'}>
+                  {(opt) => (
+                    <Action
+                      size="xs"
+                      active={(bot.spec().effort || '') === opt().value}
+                      text={t(opt().labelKey)}
+                      on={() => {
+                        effortOpen.set(false);
+                        void bot.w.run(() =>
+                          bot.w.saveBot({ ...bot.spec(), effort: opt().value }, bot),
+                        );
+                      }}
+                    />
+                  )}
+                </Each>
+              </View>
+            </Popover>
+          </If>
+        </View>
+      }
+      rightControls={
+        <View style={{ ...row, gap: 6 }}>
+          <View
+            role="button"
+            testID="context-gauge-pill"
+            accessibilityLabel={t('telemetry.compactNow')}
+            onPress={() => bot.compactContext()}
+            hoverStyle={{ backgroundColor: colors().hover }}
+            style={{
+              ...row,
+              paddingHorizontal: 6,
+              paddingVertical: 3,
+              borderRadius: 6,
+              cursor: 'pointer',
+            }}
+          >
+            <Text
+              style={{
+                fontSize: 11,
+                fontWeight: 500,
+                fontVariant: ['tabular-nums'],
+                color:
+                  ctxPct() >= bot.w.v7Settings().chat.auto_compact_pct
+                    ? colors().amber
+                    : colors().muted,
+              }}
+            >
+              {t('telemetry.ctxGauge', { pct: ctxPct() })}
+            </Text>
+          </View>
+          <If when={bot.running() && bot.prompt().trim()}>
+            <Action
+              size="xs"
+              variant="subtle"
+              id="enqueue-inflight-btn"
+              text={t('inflight.enqueueBtn')}
+              on={() => bot.enqueuePrompt(bot.prompt(), 'follow_up')}
+            />
+          </If>
+        </View>
+      }
+    />
   );
 }

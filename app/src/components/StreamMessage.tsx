@@ -1,6 +1,6 @@
 import { AudioPlayer, cleanup, computed, signal, Scroll, Text, View, effect, Clipboard, Image } from 'nsh';
 import { source } from './Composer';
-import { colors } from '../theme';
+import { colors, isLightMode } from '../theme';
 import { appLocale, t } from '../i18n';
 import type { Tool, Workspace } from '../workspace';
 import { DiffView, Popover, TextView } from 'nsh/base';
@@ -9,6 +9,9 @@ import type { Detail, Draft } from '../workspace';
 import { Icon, type Glyph } from './icons';
 import { Action, card, row, wrap, label } from './kit';
 import { extractArtifactsFromText } from './ArtifactsPane';
+import { FluidReveal, StatusDot } from '../design/Primitives';
+import { monoFont } from '../design/tokens';
+import { CARET_PULSE, EASE_FLUID, MOTION_FAST, PULSE_ANIMATION, SPRING_TACTILE } from '../design/motion';
 
 const COMMAND_TOOL_KINDS = new Set([
   'execute',
@@ -56,13 +59,34 @@ export function extractCommandText(tool: Tool): string {
   if (tool.args) {
     try {
       const parsed = JSON.parse(tool.args) as Record<string, unknown>;
-      const cmd = parsed.command ?? parsed.cmd ?? parsed.script;
+      const cmd = parsed.CommandLine ?? parsed.command ?? parsed.cmd ?? parsed.script;
       if (typeof cmd === 'string' && cmd.trim()) return cmd.trim();
     } catch {
       /* Ignore partial or non-JSON args */
     }
   }
   return tool.name.replace(/^`|`$/g, '').trim();
+}
+
+function formatInlineCommand(tool: Tool): { inline: string; isMultiline: boolean } {
+  const raw = extractCommandText(tool);
+  const lines = raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length <= 1) {
+    const single = lines[0] ?? raw;
+    return {
+      inline: single.startsWith('$') ? single : '$ ' + single,
+      isMultiline: false,
+    };
+  }
+  const head = lines.slice(0, 3).join(' ; ');
+  const suffix = lines.length > 3 ? ` … (+${lines.length - 3})` : '';
+  return {
+    inline: (head.startsWith('$') ? head : '$ ' + head) + suffix,
+    isMultiline: true,
+  };
 }
 
 function tToolStatus(status: string): string {
@@ -228,6 +252,7 @@ type WorkspaceCtx = { nodeId: string; cwd: string; sshHostId?: string | null };
 function CommandToolCard(p: { tool: Tool; w?: Workspace; workspaceCtx?: WorkspaceCtx }) {
   const open = signal(false);
   const cmdText = () => extractCommandText(p.tool);
+  const cmdInfo = () => formatInlineCommand(p.tool);
   const statusColor = () =>
     isStatusFailed(p.tool.status)
       ? colors().danger
@@ -263,12 +288,9 @@ function CommandToolCard(p: { tool: Tool; w?: Workspace; workspaceCtx?: Workspac
     <View
       testID="tool-command-card"
       style={{
-        backgroundColor: '#121319',
-        borderWidth: 1,
-        borderColor: colors().line,
-        borderRadius: 9,
-        borderCurve: 'continuous',
-        overflow: 'hidden',
+        backgroundColor: 'transparent',
+        borderWidth: 0,
+        gap: 3,
       }}
     >
       <View
@@ -276,26 +298,43 @@ function CommandToolCard(p: { tool: Tool; w?: Workspace; workspaceCtx?: Workspac
         testID="tool-command-header"
         accessibilityLabel={cmdText()}
         onPress={() => open.set(!open())}
-        hoverStyle={{ backgroundColor: '#FFFFFF08' }}
+        hoverStyle={{ backgroundColor: colors().hover }}
         style={{
           ...row,
-          height: 30,
-          paddingHorizontal: 10,
-          gap: 7,
+          alignSelf: 'flex-start',
+          maxWidth: '100%',
+          minHeight: 23,
+          paddingHorizontal: 4,
+          paddingVertical: 2,
+          borderRadius: 6,
+          gap: 6,
           cursor: 'pointer',
         }}
       >
-        <Icon name="terminal" size={12.5} color={colors().jade} />
+        <View style={isStatusRunning(p.tool.status) ? PULSE_ANIMATION : undefined}>
+          <Icon name="terminal" size={12} color={colors().muted} />
+        </View>
         <Text
           style={{
             fontFamily: 'monospace',
             fontSize: 12,
-            color: colors().ink,
-            flex: 1,
+            color: colors().secondary,
+            flexShrink: 1,
             numberOfLines: 1,
+            fontSmoothing: 'antialiased',
           }}
         >
-          {cmdText().startsWith('$') ? cmdText() : '$ ' + cmdText()}
+          {cmdInfo().inline}
+        </Text>
+        <Text
+          style={{
+            fontSize: 11,
+            color: statusColor(),
+            fontWeight: 400,
+            flexShrink: 0,
+          }}
+        >
+          {tToolStatus(p.tool.status)}
         </Text>
         <If when={p.w && resolvedCtx() && linkedBlock()}>
           {(blk) => (
@@ -309,43 +348,78 @@ function CommandToolCard(p: { tool: Tool; w?: Workspace; workspaceCtx?: Workspac
                   p.w.openTerminalDrawer(ctx.nodeId, ctx.cwd, ctx.sshHostId, blk().block_id);
                 }
               }}
-              hoverStyle={{ backgroundColor: '#A78BFA28' }}
+              hoverStyle={{ backgroundColor: colors().hover }}
               style={{
-                paddingHorizontal: 6,
-                paddingVertical: 2,
-                borderRadius: 5,
-                backgroundColor: '#A78BFA18',
-                borderWidth: 1,
-                borderColor: '#A78BFA44',
+                paddingHorizontal: 3,
+                paddingVertical: 1,
+                borderRadius: 4,
                 cursor: 'pointer',
+                flexShrink: 0,
               }}
             >
-              <Text style={{ fontFamily: 'monospace', fontSize: 10.5, fontWeight: 600, color: '#A78BFA' }}>
-                {t('blocks.jumpCitation', { seq: blk().seq + 1 })}
+              <Text
+                style={{
+                  fontFamily: 'monospace',
+                  fontSize: 11,
+                  color: colors().muted,
+                }}
+              >
+                {'#' + (blk().seq + 1) + ' ↗'}
               </Text>
             </View>
           )}
         </If>
-        <Text style={{ fontSize: 11, color: statusColor(), fontWeight: 500 }}>
-          {tToolStatus(p.tool.status)}
-        </Text>
-        <Icon name={open() ? 'chevronDown' : 'chevronRight'} size={12} color={colors().muted} />
+        <View
+          style={{
+            transform: [{ rotate: open() ? '90deg' : '0deg' }],
+            transitionProperty: 'transform',
+            transitionTimingFunction: SPRING_TACTILE,
+          }}
+        >
+          <Icon name="chevronRight" size={11} color={colors().muted} />
+        </View>
       </View>
       <If when={open()}>
-        <Scroll
-          style={{
-            maxHeight: 220,
-            backgroundColor: '#0D0E13',
-            borderTopWidth: 1,
-            borderColor: colors().line,
-          }}
-          contentStyle={{ padding: 10 }}
-        >
+        <FluidReveal offsetY={-4}>
+          <Scroll
+            style={{
+              maxHeight: 220,
+              backgroundColor: colors().codeBg,
+              borderWidth: 1,
+              borderColor: colors().line,
+              borderRadius: 8,
+              borderCurve: 'continuous',
+              marginLeft: 18,
+              marginTop: 2,
+            }}
+            contentStyle={{ padding: 10, gap: 8 }}
+          >
+          <If when={cmdInfo().isMultiline && !!p.tool.preview}>
+            <View
+              selectable
+              style={{
+                borderBottomWidth: 1,
+                borderColor: colors().line,
+                paddingBottom: 8,
+              }}
+            >
+              <Text
+                style={{
+                  fontFamily: monoFont(),
+                  fontSize: 11.5,
+                  lineHeight: 17,
+                  color: colors().muted,
+                }}
+              >
+                {cmdText()}
+              </Text>
+            </View>
+          </If>
           <View selectable>
             <Text
               testID="tool-command-output"
               style={{
-                fontFamily: 'monospace',
+                fontFamily: monoFont(),
                 fontSize: 11.5,
                 lineHeight: 17,
                 color: colors().secondary,
@@ -355,6 +429,7 @@ function CommandToolCard(p: { tool: Tool; w?: Workspace; workspaceCtx?: Workspac
             </Text>
           </View>
         </Scroll>
+        </FluidReveal>
       </If>
       <If when={p.tool.diff}>{(diff) => <Patch patch={diff()} path={p.tool.path} />}</If>
     </View>
@@ -405,6 +480,117 @@ function QuietToolTrace(p: { tool: Tool }) {
         </If>
       </View>
       <If when={p.tool.diff}>{(diff) => <Patch patch={diff()} path={p.tool.path} />}</If>
+    </View>
+  );
+}
+
+function isCollapsibleQuietTool(tool: Tool): boolean {
+  if (isTerminalCommandTool(tool)) return false;
+  if (isStatusFailed(tool.status) || isStatusRunning(tool.status)) return false;
+  if (tool.diff) return false;
+  const k = (tool.kind || tool.name).trim().toLowerCase();
+  if (k === 'activate_tool_group' || k.startsWith('browser_') || k.startsWith('computer_')) {
+    return false;
+  }
+  return (
+    k === 'read' ||
+    k === 'read_file' ||
+    k === 'list' ||
+    k === 'list_files' ||
+    k === 'list_dir' ||
+    k.includes('search') ||
+    k.includes('grep') ||
+    k.includes('find') ||
+    k.includes('glob') ||
+    /^file\s+/i.test(tool.name.trim())
+  );
+}
+
+type ToolDisplayItem =
+  | { kind: 'single'; tool: Tool }
+  | { kind: 'group'; tools: Tool[] };
+
+function groupToolTraces(list: Tool[]): ToolDisplayItem[] {
+  const out: ToolDisplayItem[] = [];
+  let buf: Tool[] = [];
+  const flush = () => {
+    if (buf.length === 1) out.push({ kind: 'single', tool: buf[0] });
+    else if (buf.length >= 2) out.push({ kind: 'group', tools: buf });
+    buf = [];
+  };
+  for (const tItem of list) {
+    if (isCollapsibleQuietTool(tItem)) {
+      buf.push(tItem);
+    } else {
+      flush();
+      out.push({ kind: 'single', tool: tItem });
+    }
+  }
+  flush();
+  return out;
+}
+
+function QuietToolGroup(p: { tools: Tool[] }) {
+  const open = signal(false);
+  const summary = () => {
+    const n = p.tools.length;
+    const first = formatTraceLabel(p.tools[0]);
+    return t('chat.reviewedSteps', { count: n, first });
+  };
+  return (
+    <View style={{ gap: 3, minWidth: 0 }}>
+      <View
+        role="button"
+        testID="tool-trace-group"
+        accessibilityLabel={summary()}
+        onPress={() => open.set(!open())}
+        hoverStyle={{ backgroundColor: colors().hover }}
+        style={{
+          ...row,
+          minHeight: 24,
+          paddingHorizontal: 5,
+          paddingVertical: 2,
+          borderRadius: 6,
+          gap: 6,
+          cursor: 'pointer',
+        }}
+      >
+        <View
+          style={{
+            transform: [{ rotate: open() ? '90deg' : '0deg' }],
+            transitionProperty: 'transform',
+            transitionTimingFunction: SPRING_TACTILE,
+          }}
+        >
+          <Icon name="chevronRight" size={11} color={colors().muted} />
+        </View>
+        <Text
+          style={{
+            fontSize: 12,
+            color: colors().muted,
+            numberOfLines: 1,
+            flexShrink: 1,
+            fontSmoothing: 'antialiased',
+          }}
+        >
+          {summary()}
+        </Text>
+      </View>
+      <If when={open()}>
+        <FluidReveal
+          offsetY={-4}
+          style={{
+            paddingLeft: 14,
+            borderLeftWidth: 1,
+            borderColor: colors().line,
+            gap: 2,
+          }}
+        >
+          <Each of={p.tools} key="index">
+            {(item) => <QuietToolTrace tool={item()} />}
+          </Each>
+        </FluidReveal>
+      </If>
     </View>
   );
 }
@@ -470,6 +656,7 @@ export function StreamMessage(p: {
   };
   const expanded = signal<boolean | null>(null),
     usageOpen = signal(false),
+    hovered = signal(false),
     clock = signal(Date.now()),
     ttsPlaying = signal(false);
   let ttsPlayer: AudioPlayer | null = null;
@@ -538,20 +725,22 @@ export function StreamMessage(p: {
     detail()?.elapsed ?? (p.draft?.since ? Math.max(0, clock() - p.draft.since) : null);
   const open = () => expanded() ?? thinking();
 
+  const toolDisplayItems = () => groupToolTraces(tools());
+
   return (
     <View
+      onMouseEnter={() => hovered.set(true)}
+      onMouseLeave={() => hovered.set(false)}
       style={{
         gap: 8,
         minWidth: 0,
         alignSelf: user() ? 'flex-end' : 'stretch',
-        maxWidth: user() ? '84%' : '100%',
+        maxWidth: user() ? '78%' : '100%',
         backgroundColor: user() ? colors().userBubble : 'transparent',
-        borderWidth: user() ? 1 : 0,
-        borderColor: user() ? colors().line : 'transparent',
-        paddingHorizontal: user() ? 14 : 0,
-        paddingVertical: user() ? 10 : 2,
-        borderRadius: 14,
-        borderBottomRightRadius: user() ? 4 : 14,
+        borderWidth: 0,
+        paddingHorizontal: user() ? 13 : 0,
+        paddingVertical: user() ? 8 : 2,
+        borderRadius: 12,
         borderCurve: 'continuous',
       }}
     >
@@ -559,26 +748,6 @@ export function StreamMessage(p: {
         when={user()}
         else={
           <View style={{ gap: 8, minWidth: 0 }}>
-            <View style={{ ...row, gap: 6 }}>
-              <View
-                style={{
-                  width: 5,
-                  height: 5,
-                  borderRadius: 3,
-                  backgroundColor: colors().jade,
-                }}
-              />
-              <Text
-                style={{
-                  fontSize: 11.5,
-                  fontWeight: 600,
-                  color: colors().secondary,
-                  fontSmoothing: 'antialiased',
-                }}
-              >
-                {p.draft?.model || p.message?.model_tag || t('msg.assistant')}
-              </Text>
-            </View>
             <If when={reason()}>
               <View style={{ gap: 5, minWidth: 0 }}>
                 <View
@@ -589,10 +758,12 @@ export function StreamMessage(p: {
                   hoverStyle={{ opacity: 0.85 }}
                   style={{ ...row, gap: 5, paddingVertical: 2, cursor: 'pointer' }}
                 >
-                  <Icon name={open() ? 'chevronDown' : 'chevronRight'} size={12} color={colors().muted} />
+                  <View style={thinking() ? PULSE_ANIMATION : undefined}>
+                    <Icon name="sparkles" size={11.5} color={colors().muted} />
+                  </View>
                   <Text
                     style={{
-                      fontSize: 12.5,
+                      fontSize: 12,
                       fontWeight: 500,
                       color: colors().muted,
                       fontSmoothing: 'antialiased',
@@ -603,35 +774,59 @@ export function StreamMessage(p: {
                         ? ''
                         : ' · ' + t('msg.seconds', { sec: (elapsed()! / 1000).toFixed(1) }))}
                   </Text>
-                </View>
-                <If when={open()}>
                   <View
-                    selectable
                     style={{
-                      borderLeftWidth: 2,
-                      borderColor: colors().lineStrong,
-                      paddingLeft: 10,
-                      minWidth: 0,
+                      transform: [{ rotate: open() ? '90deg' : '0deg' }],
+                      transitionProperty: 'transform',
+                      transitionTimingFunction: SPRING_TACTILE,
                     }}
                   >
-                    <Text
+                    <Icon name="chevronRight" size={11} color={colors().muted} />
+                  </View>
+                </View>
+                <If when={open()}>
+                  <FluidReveal offsetY={-4}>
+                    <View
+                      selectable
                       style={{
-                        fontSize: 13,
-                        color: colors().secondary,
-                        lineHeight: 20,
-                        fontSmoothing: 'antialiased',
+                        borderLeftWidth: 1.5,
+                        borderColor: colors().line,
+                        paddingLeft: 10,
+                        minWidth: 0,
                       }}
                     >
-                      {reason()}
-                    </Text>
-                  </View>
+                      <Text
+                        style={{
+                          fontSize: 12.5,
+                          color: colors().muted,
+                          lineHeight: 19,
+                          fontSmoothing: 'antialiased',
+                        }}
+                      >
+                        {reason()}
+                      </Text>
+                    </View>
+                  </FluidReveal>
                 </If>
               </View>
             </If>
-            <If when={tools().length > 0}>
+            <If when={toolDisplayItems().length > 0}>
               <View style={{ gap: 4, minWidth: 0 }}>
-                <Each of={tools()} key="index">
-                  {(tool) => <ToolRow tool={tool()} w={p.w} workspaceCtx={p.workspaceCtx} />}
+                <Each of={toolDisplayItems()} key="index">
+                  {(entry) => (
+                    <If
+                      when={entry().kind === 'group'}
+                      else={
+                        <ToolRow
+                          tool={(entry() as { kind: 'single'; tool: Tool }).tool}
+                          w={p.w}
+                          workspaceCtx={p.workspaceCtx}
+                        />
+                      }
+                    >
+                      <QuietToolGroup tools={(entry() as { kind: 'group'; tools: Tool[] }).tools} />
+                    </If>
+                  )}
                 </Each>
               </View>
             </If>
@@ -643,12 +838,69 @@ export function StreamMessage(p: {
                 </If>
               }
             >
-              <View style={{ minWidth: 0 }}>
+              <View style={{ minWidth: 0, gap: 4 }}>
                 <TextView
                   selectable
                   markdown={answer()}
+                  options={{ streaming: !!p.draft && !p.completed }}
                   codeBlockActions={[{ id: 'copy', label: t('msg.copyCode') }]}
+                  styles={{
+                    root: {
+                      fontSize: 13.5,
+                      lineHeight: 22,
+                      color: isLightMode() ? colors().ink : '#E3E5ED',
+                      fontSmoothing: 'antialiased',
+                    },
+                    paragraph: {
+                      fontSize: 13.5,
+                      lineHeight: 22,
+                      color: isLightMode() ? colors().ink : '#E3E5ED',
+                      fontSmoothing: 'antialiased',
+                    },
+                    heading1: { fontSize: 17, lineHeight: 25, fontWeight: 600, color: colors().ink },
+                    heading2: { fontSize: 15.5, lineHeight: 23, fontWeight: 600, color: colors().ink },
+                    heading3: { fontSize: 14, lineHeight: 21, fontWeight: 600, color: colors().ink },
+                    strong: { fontWeight: 600, color: colors().ink },
+                    listItem: { fontSize: 13.5, lineHeight: 22 },
+                    listMarker: { color: colors().muted },
+                    code: {
+                      fontFamily: monoFont(),
+                      fontSize: 12,
+                      backgroundColor: colors().subtle,
+                      color: colors().ink,
+                      borderRadius: 4,
+                      paddingHorizontal: 4,
+                      paddingVertical: 1,
+                    },
+                    codeBlock: {
+                      backgroundColor: colors().codeBg,
+                      borderWidth: 1,
+                      borderColor: colors().line,
+                      borderRadius: 9,
+                    },
+                    codeBlockCode: {
+                      fontFamily: monoFont(),
+                      fontSize: 12,
+                      lineHeight: 18.5,
+                    },
+                    blockquote: {
+                      borderColor: colors().lineStrong,
+                      color: colors().secondary,
+                    },
+                    link: { color: colors().agentGlow },
+                  }}
                 />
+                <If when={p.draft && !p.completed && answer()}>
+                  <View
+                    style={{
+                      width: 6,
+                      height: 14,
+                      borderRadius: 1.5,
+                      backgroundColor: colors().secondary,
+                      ...CARET_PULSE,
+                    }}
+                  />
+                </If>
               </View>
             </If>
           </View>
@@ -674,8 +926,8 @@ export function StreamMessage(p: {
           <Text
             style={{
               color: colors().ink,
-              fontSize: 14.5,
-              lineHeight: 22,
+              fontSize: 13.5,
+              lineHeight: 20.5,
               fontSmoothing: 'antialiased',
             }}
           >
@@ -684,7 +936,18 @@ export function StreamMessage(p: {
         </View>
       </If>
       <If when={p.message}>
-        <View style={{ ...wrap, gap: 3, alignItems: 'center' }}>
+        <View
+          hoverStyle={{ opacity: 1 }}
+          style={{
+            ...wrap,
+            gap: 3,
+            alignItems: 'center',
+            opacity: hovered() || usageOpen() || ttsPlaying() ? 1 : 0,
+            transitionProperty: 'opacity',
+            transitionDuration: MOTION_FAST,
+            transitionTimingFunction: EASE_FLUID,
+          }}
+        >
           <If when={p.branch && p.branch.total > 1}>
             <View
               testID="branch-switcher"
@@ -777,6 +1040,18 @@ export function StreamMessage(p: {
               icon="studio"
               on={() => p.dispatch?.()}
             />
+          </If>
+          <If when={!user() && p.message?.model_tag}>
+            <Text
+              style={{
+                fontSize: 11,
+                color: colors().muted,
+                marginLeft: 4,
+                fontSmoothing: 'antialiased',
+              }}
+            >
+              {p.message!.model_tag}
+            </Text>
           </If>
           <If when={detail()?.duration !== undefined}>
             <Popover

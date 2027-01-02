@@ -165,7 +165,7 @@ export function InlineBlockAiPopover(props: {
     >
       {/* Header */}
       <View style={{ ...row, gap: 6 }}>
-        <Icon name="wand" size={14} color="#A78BFA" />
+        <Icon name="wand" size={14} color={colors().agentGlow} />
         <Text
           style={{
             fontFamily: 'monospace',

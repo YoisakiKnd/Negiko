@@ -14,7 +14,7 @@ function safeId(raw: string): string {
 function statusDotColor(status: MissionTask['status']): string {
   if (status === 'running' || status === 'verifying') return colors().jade;
   if (status === 'review') return colors().amber;
-  if (status === 'merged') return '#10B981';
+  if (status === 'merged') return colors().jade;
   if (status === 'failed') return colors().danger;
   return colors().muted;
 }

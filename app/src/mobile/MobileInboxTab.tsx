@@ -4,9 +4,13 @@ import { colors } from '../theme';
 import { t, tDecisionLabel } from '../i18n';
 import type { Decision, PendingApprovalSummary } from '../types';
 import type { Workspace } from '../workspace';
-import { Action, SectionBlock, label, row, wrap } from '../components/kit';
-import { Icon } from '../components/icons';
+import { Action, label, row } from '../components/kit';
+import { Icon, type Glyph } from '../components/icons';
 import { Patch } from '../components/StreamMessage';
+import { parseApprovalDisplay, summarizeApprovalOneLine } from '../chat/CleanApprovalCard';
+import { StatusDot } from '../design/Primitives';
+import { EASE_OUT_QUINT, MOTION_FAST, PRESS_SCALE } from '../design/motion';
+import { monoFont } from '../design/tokens';
 import { hapticImpact, hapticNotify, hapticSelection } from './haptics';
 
 export type UnifiedApprovalItem = PendingApprovalSummary & {
@@ -20,9 +24,12 @@ export function collectPendingApprovals(w: Workspace): UnifiedApprovalItem[] {
   const map = new Map<string, UnifiedApprovalItem>();
 
   for (const item of w.mobileApprovals()) {
-    map.set(item.request_id, item.kind === 'native_agent'
-      ? { ...item, source: 'native_agent', agentSessionId: item.session_id }
-      : { ...item, source: 'remote' });
+    map.set(
+      item.request_id,
+      item.kind === 'native_agent'
+        ? { ...item, source: 'native_agent', agentSessionId: item.session_id }
+        : { ...item, source: 'remote' },
+    );
   }
 
   for (const bot of w.bots()) {
@@ -55,7 +62,7 @@ export function collectPendingApprovals(w: Workspace): UnifiedApprovalItem[] {
         kind: 'acp',
         session_id: perm.session_id,
         request_id: perm.request_id,
-        title: `${pane.title()}: ${perm.title}`,
+        title: `${pane.title()}: ${summarizeApprovalOneLine(perm.title, perm.detail)}`,
         detail: perm.detail,
         options: perm.options,
         created_at_ms: Date.now(),
@@ -115,6 +122,13 @@ function findOptionId(options: Decision[], kind: 'allow_once' | 'deny'): string 
   return kind === 'allow_once' ? 'once' : 'deny';
 }
 
+function approvalGlyph(item: UnifiedApprovalItem, hasCommand: boolean): Glyph {
+  if (item.kind === 'ssh_auth' || item.source === 'ssh') return 'key';
+  if (looksLikeDiff(item.detail)) return 'fileText';
+  if (hasCommand || item.kind === 'native_agent') return 'terminal';
+  return 'shield';
+}
+
 export function MobileInboxTab(props: { w: Workspace }) {
   const { w } = props;
   const loading = signal(false);
@@ -151,11 +165,19 @@ export function MobileInboxTab(props: { w: Workspace }) {
           if (pane && req) w.studio.decide(pane, req, choiceId);
         } else if (item.source === 'native_agent' && item.agentSessionId) {
           const agent = w.agentStates().find((a) => a.agent_session_id === item.agentSessionId);
-          await w.mobileDecision('native_agent', item.session_id, item.request_id, decisionKind, agent?.nodeId);
+          await w.mobileDecision(
+            'native_agent',
+            item.session_id,
+            item.request_id,
+            decisionKind,
+            agent?.nodeId,
+          );
         } else {
           const choice =
             item.kind === 'ssh_auth'
-              ? decisionKind === 'deny' ? '__cancel__' : sshSecrets()[item.request_id] ?? ''
+              ? decisionKind === 'deny'
+                ? '__cancel__'
+                : sshSecrets()[item.request_id] ?? ''
               : choiceId;
           await w.mobileDecision(item.kind, item.session_id, item.request_id, choice);
         }
@@ -226,44 +248,69 @@ export function MobileInboxTab(props: { w: Workspace }) {
     return list.slice(0, 10);
   };
 
+  const hostName = () => w.activeMobileHost()?.display_name || w.pairedMobileCred()?.node_display_name || '';
+
   return (
     <View testID="mobile-page-inbox" style={{ flex: 1, minHeight: 0, backgroundColor: colors().canvas }}>
+      {/* Borderless subheader strip */}
       <View
         style={{
           ...row,
-          height: 48,
-          paddingHorizontal: 16,
-          borderBottomWidth: 1,
-          borderColor: colors().line,
+          paddingHorizontal: 18,
+          paddingTop: 2,
+          paddingBottom: 6,
+          justifyContent: 'space-between',
         }}
       >
-        <Icon name="inbox" size={16} color={colors().jade} />
-        <Text style={{ flex: 1, fontSize: 16, fontWeight: 700, color: colors().ink }}>
-          {t('mobile.inboxTitle')}
+        <Text
+          style={{
+            fontSize: 12,
+            fontWeight: 500,
+            color: colors().muted,
+            fontVariant: ['tabular-nums'],
+          }}
+        >
+          {t('mobile.pendingApprovals', { count: items().length })}
         </Text>
-        <Action
-          size="xs"
-          variant="subtle"
-          icon="refresh"
-          id="mobile-inbox-refresh"
-          text={loading() ? t('common.loading') : t('common.refresh')}
-          on={refresh}
-        />
+        <View
+          role="button"
+          testID="mobile-inbox-refresh"
+          accessibilityLabel={loading() ? t('common.loading') : t('common.refresh')}
+          onPress={refresh}
+          activeStyle={PRESS_SCALE}
+          style={{
+            width: 28,
+            height: 28,
+            alignItems: 'center',
+            justifyContent: 'center',
+            cursor: 'pointer',
+          }}
+        >
+          <Icon name="refresh" size={14} color={loading() ? colors().ink : colors().secondary} />
+        </View>
       </View>
 
-      <Scroll style={{ flex: 1 }} contentStyle={{ padding: 16, gap: 16, paddingBottom: 24 }}>
-        <SectionBlock
-          first
-          title={t('mobile.pendingApprovals', { count: items().length })}
-          gap={10}
-        >
+      <Scroll style={{ flex: 1 }} contentStyle={{ paddingHorizontal: 16, paddingTop: 4, paddingBottom: 20, gap: 18 }}>
+        <View style={{ gap: 11 }}>
           <If when={!items().length}>
-            <View style={{ paddingVertical: 20, gap: 6, alignItems: 'center' }}>
-              <Icon name="shield" size={22} color={colors().jade} />
+            <View
+              style={{
+                paddingVertical: 28,
+                paddingHorizontal: 16,
+                borderRadius: 16,
+                borderCurve: 'continuous',
+                backgroundColor: colors().card,
+                borderWidth: 1,
+                borderColor: colors().line,
+                gap: 6,
+                alignItems: 'center',
+              }}
+            >
+              <Icon name="shield" size={20} color={colors().muted} />
               <Text style={{ fontSize: 13.5, fontWeight: 600, color: colors().ink }}>
                 {t('mobile.inboxClear')}
               </Text>
-              <Text style={label}>
+              <Text style={{ fontSize: 12, color: colors().muted, textAlign: 'center' }}>
                 {resolvedCount() > 0
                   ? t('mobile.resolvedCount', { count: resolvedCount() })
                   : t('mobile.inboxClearHint')}
@@ -276,41 +323,151 @@ export function MobileInboxTab(props: { w: Workspace }) {
               const safeId = () => item().request_id.replace(/:/g, '-');
               const isSteerOpen = () => steerTargetId() === item().request_id;
               const isBusy = () => busyId() === item().request_id;
+              const parsed = () => parseApprovalDisplay(item().title, item().detail);
+              const allowId = () =>
+                item().source === 'native_agent' && item().agentSessionId
+                  ? 'native-agent-allow-' +
+                    item().agentSessionId!.replace(/[^a-zA-Z0-9._-]+/g, '-')
+                  : 'mobile-approve-once-' + safeId();
+              const denyId = () =>
+                item().source === 'native_agent' && item().agentSessionId
+                  ? 'native-agent-deny-' +
+                    item().agentSessionId!.replace(/[^a-zA-Z0-9._-]+/g, '-')
+                  : 'mobile-approve-deny-' + safeId();
+              const allowLabel = () =>
+                item().source === 'native_agent'
+                  ? t('nativeAgent.allow')
+                  : tDecisionLabel('Allow once');
+              const denyLabel = () =>
+                item().source === 'native_agent'
+                  ? t('nativeAgent.deny')
+                  : tDecisionLabel('Deny');
+              const subtitle = () => {
+                const p = parsed();
+                const parts: string[] = [];
+                if (hostName()) parts.push(hostName());
+                if (p.targetPath) parts.push(p.targetPath);
+                else if (item().source === 'ssh') parts.push('SSH');
+                else if (item().source === 'native_agent') parts.push('Agent');
+                else if (item().source === 'studio') parts.push('Studio');
+                else if (item().source === 'bot') parts.push('Bot');
+                return parts.join(' · ');
+              };
+
               return (
                 <View
                   testID={'mobile-approval-card-' + safeId()}
                   style={{
-                    paddingTop: 12,
-                    borderTopWidth: 1,
+                    padding: 14,
+                    borderRadius: 16,
+                    borderCurve: 'continuous',
+                    backgroundColor: colors().card,
+                    borderWidth: 1,
                     borderColor: colors().line,
-                    gap: 8,
+                    gap: 11,
                   }}
                 >
-                  <View style={{ ...row, gap: 6 }}>
-                    <Text
+                  {/* Quiet-luxury sticker-free header */}
+                  <View style={{ ...row, gap: 10 }}>
+                    <View
                       style={{
-                        fontSize: 10.5,
-                        fontWeight: 700,
-                        color: colors().amber,
-                        backgroundColor: colors().amberSoft,
-                        paddingHorizontal: 6,
-                        paddingVertical: 2,
-                        borderRadius: 5,
+                        width: 30,
+                        height: 30,
+                        borderRadius: 9,
+                        borderCurve: 'continuous',
+                        backgroundColor: colors().subtle,
+                        alignItems: 'center',
+                        justifyContent: 'center',
                       }}
                     >
-                      {item().kind.toUpperCase()}
-                    </Text>
-                    <Text style={{ flex: 1, fontSize: 13.5, fontWeight: 600, color: colors().ink }}>
-                      {item().title}
-                    </Text>
+                      <Icon
+                        name={approvalGlyph(item(), Boolean(parsed().command))}
+                        size={14}
+                        color={colors().secondary}
+                      />
+                    </View>
+                    <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                      <Text
+                        style={{
+                          fontSize: 13.5,
+                          fontWeight: 600,
+                          color: colors().ink,
+                          numberOfLines: 1,
+                        }}
+                      >
+                        {parsed().heading}
+                      </Text>
+                      <If when={subtitle()}>
+                        <Text
+                          style={{
+                            fontSize: 11,
+                            color: colors().muted,
+                            numberOfLines: 1,
+                          }}
+                        >
+                          {subtitle()}
+                        </Text>
+                      </If>
+                    </View>
+                    <StatusDot tone="pending" size={5.5} />
                   </View>
 
+                  {/* Recessed borderless code / diff well */}
                   <If
                     when={looksLikeDiff(item().detail)}
                     else={
-                      <Text style={{ fontSize: 12.5, color: colors().secondary, lineHeight: 18 }}>
-                        {item().detail}
-                      </Text>
+                      <If
+                        when={parsed().command}
+                        else={
+                          <If when={parsed().targetPath || parsed().note}>
+                            <Text style={{ fontSize: 12, color: colors().muted, lineHeight: 18 }}>
+                              {parsed().targetPath || parsed().note}
+                            </Text>
+                          </If>
+                        }
+                      >
+                        <View
+                          style={{
+                            backgroundColor: colors().codeBg,
+                            borderRadius: 11,
+                            borderCurve: 'continuous',
+                            overflow: 'hidden',
+                          }}
+                        >
+                          <Scroll
+                            style={{ maxHeight: 116 }}
+                            contentStyle={{
+                              paddingHorizontal: 11,
+                              paddingVertical: 9,
+                              flexDirection: 'row',
+                              alignItems: 'flex-start',
+                              gap: 6,
+                            }}
+                          >
+                            <Text
+                              style={{
+                                fontFamily: monoFont(),
+                                fontSize: 11.5,
+                                lineHeight: 17,
+                                color: colors().muted,
+                              }}
+                            >
+                              $
+                            </Text>
+                            <Text
+                              style={{
+                                flex: 1,
+                                fontFamily: monoFont(),
+                                fontSize: 11.5,
+                                lineHeight: 17,
+                                color: colors().secondary,
+                              }}
+                            >
+                              {parsed().command}
+                            </Text>
+                          </Scroll>
+                        </View>
+                      </If>
                     }
                   >
                     <Patch patch={item().detail} />
@@ -328,7 +485,8 @@ export function MobileInboxTab(props: { w: Workspace }) {
                       style={{
                         height: 36,
                         paddingHorizontal: 10,
-                        borderRadius: 8,
+                        borderRadius: 10,
+                        borderCurve: 'continuous',
                         borderWidth: 1,
                         borderColor: colors().lineStrong,
                         backgroundColor: colors().subtle,
@@ -339,54 +497,113 @@ export function MobileInboxTab(props: { w: Workspace }) {
                     />
                   </If>
 
-                  <View style={wrap}>
-                    <Action
-                      primary
-                      size="sm"
-                      id={
-                        item().source === 'native_agent' && item().agentSessionId
-                          ? 'native-agent-allow-' + item().agentSessionId!.replace(/[^a-zA-Z0-9._-]+/g, '-')
-                          : 'mobile-approve-once-' + safeId()
-                      }
+                  {/* Calm balanced action row: Deny | Primary Allow (flex: 1) | Steer */}
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
+                    <View
+                      role="button"
+                      testID={denyId()}
+                      accessibilityLabel={denyLabel()}
                       disabled={isBusy()}
-                      text={
-                        item().source === 'native_agent'
-                          ? t('nativeAgent.allow')
-                          : tDecisionLabel('Allow once')
-                      }
-                      on={() => decide(item(), 'allow_once')}
-                    />
-                    <Action
-                      danger
-                      size="sm"
-                      id={
-                        item().source === 'native_agent' && item().agentSessionId
-                          ? 'native-agent-deny-' + item().agentSessionId!.replace(/[^a-zA-Z0-9._-]+/g, '-')
-                          : 'mobile-approve-deny-' + safeId()
-                      }
+                      onPress={() => {
+                        if (!isBusy()) decide(item(), 'deny');
+                      }}
+                      hoverStyle={{ backgroundColor: colors().dangerSoft }}
+                      activeStyle={PRESS_SCALE}
+                      style={{
+                        height: 34,
+                        paddingHorizontal: 13,
+                        borderRadius: 10,
+                        borderCurve: 'continuous',
+                        backgroundColor: colors().subtle,
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        opacity: isBusy() ? 0.5 : 1,
+                        cursor: 'pointer',
+                        transitionProperty: 'colors, opacity, transform',
+                        transitionDuration: MOTION_FAST,
+                        transitionTimingFunction: EASE_OUT_QUINT,
+                      }}
+                    >
+                      <Text style={{ fontSize: 12.5, fontWeight: 500, color: colors().secondary }}>
+                        {denyLabel()}
+                      </Text>
+                    </View>
+
+                    <View
+                      role="button"
+                      testID={allowId()}
+                      accessibilityLabel={allowLabel()}
                       disabled={isBusy()}
-                      text={
-                        item().source === 'native_agent'
-                          ? t('nativeAgent.deny')
-                          : tDecisionLabel('Deny')
-                      }
-                      on={() => decide(item(), 'deny')}
-                    />
-                    <Action
-                      size="sm"
-                      variant="subtle"
-                      id={'mobile-approve-steer-' + safeId()}
-                      active={isSteerOpen()}
-                      text={t('mobile.steerBtn')}
-                      on={() => {
+                      onPress={() => {
+                        if (!isBusy()) decide(item(), 'allow_once');
+                      }}
+                      hoverStyle={{ backgroundColor: colors().accentHover }}
+                      activeStyle={PRESS_SCALE}
+                      style={{
+                        flex: 1,
+                        height: 34,
+                        paddingHorizontal: 14,
+                        borderRadius: 10,
+                        borderCurve: 'continuous',
+                        backgroundColor: colors().accent,
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        opacity: isBusy() ? 0.5 : 1,
+                        cursor: 'pointer',
+                        transitionProperty: 'colors, opacity, transform',
+                        transitionDuration: MOTION_FAST,
+                        transitionTimingFunction: EASE_OUT_QUINT,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 12.5,
+                          fontWeight: 600,
+                          color: colors().onAccent,
+                          numberOfLines: 1,
+                        }}
+                      >
+                        {allowLabel()}
+                      </Text>
+                    </View>
+
+                    <View
+                      role="button"
+                      testID={'mobile-approve-steer-' + safeId()}
+                      accessibilityLabel={t('mobile.steerBtn')}
+                      onPress={() => {
                         hapticSelection();
                         steerTargetId.set(isSteerOpen() ? '' : item().request_id);
                       }}
-                    />
+                      activeStyle={PRESS_SCALE}
+                      style={{
+                        height: 34,
+                        paddingHorizontal: 12,
+                        borderRadius: 10,
+                        borderCurve: 'continuous',
+                        backgroundColor: isSteerOpen() ? colors().activeRow : colors().subtle,
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        cursor: 'pointer',
+                        transitionProperty: 'colors, opacity, transform',
+                        transitionDuration: MOTION_FAST,
+                        transitionTimingFunction: EASE_OUT_QUINT,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 12.5,
+                          fontWeight: isSteerOpen() ? 600 : 500,
+                          color: isSteerOpen() ? colors().ink : colors().secondary,
+                        }}
+                      >
+                        {t('mobile.steerBtn')}
+                      </Text>
+                    </View>
                   </View>
 
                   <If when={isSteerOpen()}>
-                    <View style={{ ...row, gap: 6, paddingTop: 4 }}>
+                    <View style={{ ...row, gap: 6, paddingTop: 2 }}>
                       <Input
                         testID={'mobile-steer-input-' + safeId()}
                         value={steerText()}
@@ -397,9 +614,10 @@ export function MobileInboxTab(props: { w: Workspace }) {
                           flex: 1,
                           height: 34,
                           paddingHorizontal: 10,
-                          borderRadius: 8,
+                          borderRadius: 9,
+                          borderCurve: 'continuous',
                           borderWidth: 1,
-                          borderColor: colors().focusRing,
+                          borderColor: colors().lineStrong,
                           backgroundColor: colors().subtle,
                           color: colors().ink,
                           placeholderColor: colors().muted,
@@ -419,35 +637,70 @@ export function MobileInboxTab(props: { w: Workspace }) {
               );
             }}
           </Each>
-        </SectionBlock>
+        </View>
 
-        <SectionBlock title={t('mobile.recentFeed')} gap={4}>
+        {/* Quiet recent activity feed */}
+        <View style={{ gap: 6 }}>
+          <Text
+            style={{
+              fontSize: 11.5,
+              fontWeight: 600,
+              color: colors().muted,
+              paddingHorizontal: 2,
+            }}
+          >
+            {t('mobile.recentFeed')}
+          </Text>
           <If when={!digestItems().length}>
-            <Text style={{ ...label, paddingVertical: 10 }}>{t('mobile.feedEmpty')}</Text>
+            <Text style={{ ...label, paddingVertical: 8, paddingHorizontal: 2 }}>
+              {t('mobile.feedEmpty')}
+            </Text>
           </If>
-          <Each of={digestItems()} key={(d) => d.id}>
-            {(entry) => (
-              <View
-                style={{
-                  paddingVertical: 10,
-                  borderTopWidth: 1,
-                  borderColor: colors().line,
-                  gap: 3,
-                }}
-              >
-                <View style={{ ...row, gap: 6 }}>
-                  <Text style={{ fontSize: 10.5, color: colors().jade, fontWeight: 600 }}>
-                    {entry().kind.toUpperCase()}
-                  </Text>
-                  <Text style={{ flex: 1, fontSize: 13, fontWeight: 600, color: colors().ink, numberOfLines: 1 }}>
-                    {entry().title}
+          <View>
+            <Each of={digestItems()} key={(d) => d.id}>
+              {(entry) => (
+                <View
+                  style={{
+                    paddingVertical: 10,
+                    paddingHorizontal: 2,
+                    borderTopWidth: 1,
+                    borderColor: colors().line,
+                    gap: 3,
+                  }}
+                >
+                  <View style={{ ...row, gap: 7 }}>
+                    <StatusDot
+                      tone={entry().kind === 'pty' || entry().kind === 'acp' ? 'agent' : 'online'}
+                      size={5}
+                    />
+                    <Text
+                      style={{
+                        flex: 1,
+                        fontSize: 13,
+                        fontWeight: 600,
+                        color: colors().ink,
+                        numberOfLines: 1,
+                      }}
+                    >
+                      {entry().title}
+                    </Text>
+                  </View>
+                  <Text
+                    style={{
+                      fontSize: 12,
+                      color: colors().muted,
+                      lineHeight: 17,
+                      paddingLeft: 12,
+                      numberOfLines: 2,
+                    }}
+                  >
+                    {entry().detail}
                   </Text>
                 </View>
-                <Text style={{ ...label, numberOfLines: 2 }}>{entry().detail}</Text>
-              </View>
-            )}
-          </Each>
-        </SectionBlock>
+              )}
+            </Each>
+          </View>
+        </View>
       </Scroll>
     </View>
   );

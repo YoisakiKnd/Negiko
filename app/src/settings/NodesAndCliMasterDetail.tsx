@@ -14,7 +14,7 @@ import {
   type SshDaemonStatus,
   type SshHostProfile,
 } from '../types';
-import type { Workspace } from '../workspace';
+import type { SettingsCategory, Workspace } from '../workspace';
 import { Action, Field, Flag, SectionBlock, Segments, label, row, wrap } from '../components/kit';
 import {
   CapabilityTestCard,
@@ -133,7 +133,10 @@ export const CURATED_MCP_PRESETS: McpPreset[] = [
   },
 ];
 
-export function NodesAndCliMasterDetail(props: { w: Workspace }) {
+export function NodesAndCliMasterDetail(props: {
+  w: Workspace;
+  onNavigate?: (cat: SettingsCategory) => void;
+}) {
   const { w } = props;
   const targetNodeId = signal(w.nodes[0]?.node_id ?? w.info()?.node.node_id ?? '');
   const configState = signal<NodeConfig | null>(null);
@@ -334,7 +337,7 @@ export function NodesAndCliMasterDetail(props: { w: Workspace }) {
         title: a.label,
         subtitle: `CLI · ${a.driver === 'pi_rpc' ? 'Pi RPC' : 'ACP'} · ${a.id}`,
         icon: 'harness',
-        badgeColor: '#A78BFA',
+        badgeColor: colors().agentGlow,
         kindTag: 'cli',
         pinned: pinnedIds().includes('cli:' + a.id),
         disabled: disabledIds().includes('cli:' + a.id),
@@ -781,6 +784,41 @@ export function NodesAndCliMasterDetail(props: { w: Workspace }) {
       }}
       detailBody={
         <View style={{ gap: 10 }}>
+          <If when={props.onNavigate}>
+            <View
+              testID="nodes-cli-quick-links"
+              style={{
+                ...wrap,
+                paddingHorizontal: 11,
+                paddingVertical: 8,
+                borderRadius: 9,
+                borderWidth: 1,
+                borderColor: colors().line,
+                backgroundColor: colors().subtle,
+                gap: 8,
+              }}
+            >
+              <Text style={{ fontSize: 11.5, color: colors().muted }}>
+                {t('nodesCli.quickLinksHint')}
+              </Text>
+              <Action
+                size="xs"
+                variant="ghost"
+                icon="terminal"
+                id="nodes-cli-go-providers"
+                text={t('nodesCli.goProvidersCli')}
+                on={() => props.onNavigate?.('Providers')}
+              />
+              <Action
+                size="xs"
+                variant="ghost"
+                icon="layers"
+                id="nodes-cli-go-skills-mcp"
+                text={t('nodesCli.goSkillsMcp')}
+                on={() => props.onNavigate?.('Skills & MCP')}
+              />
+            </View>
+          </If>
           {/* Quick Mode Bar for fast switching & backward compatibility */}
           <View style={{ ...wrap, gap: 5 }}>
             <Action

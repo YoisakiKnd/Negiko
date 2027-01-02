@@ -402,3 +402,94 @@ fn provision_workspace_without_granting_profile_access() {
         [d.path().canonicalize().unwrap().join("workspaces")]
     );
 }
+
+#[test]
+fn terminal_mouse_reporting_alt_screen_and_app_cursor() {
+    let mut buf = TerminalBuffer::new(24, 80).unwrap();
+    assert!(!buf.is_alt_screen());
+    assert!(!buf.app_cursor());
+    assert!(!buf.mouse_reporting());
+    assert!(buf.encode_mouse("press".into(), 0, 2, 4, false, false, false).is_empty());
+
+    // Enter alternate screen (?1049h), enable DECCKM (?1h), enable SGR mouse (?1000h + ?1006h)
+    buf.process(b"\x1b[?1049h\x1b[?1h\x1b[?1000h\x1b[?1006h".to_vec());
+    assert!(buf.is_alt_screen());
+    assert!(buf.app_cursor());
+    assert!(buf.mouse_reporting());
+
+    let press = buf.encode_mouse("press".into(), 0, 2, 4, false, false, false);
+    assert_eq!(press, b"\x1b[<0;5;3M");
+    let release = buf.encode_mouse("release".into(), 0, 2, 4, false, false, false);
+    assert_eq!(release, b"\x1b[<0;5;3m");
+    let wheel_up = buf.encode_mouse("wheel_up".into(), 0, 2, 4, false, false, false);
+    assert_eq!(wheel_up, b"\x1b[<64;5;3M");
+    // Holding Shift bypasses mouse reporting for local selection
+    assert!(buf.encode_mouse("press".into(), 0, 2, 4, true, false, false).is_empty());
+
+    let meta: Value = serde_json::from_str(&buf.metadata().unwrap()).unwrap();
+    assert_eq!(meta["alt_screen"], true);
+    assert_eq!(meta["app_cursor"], true);
+    assert_eq!(meta["mouse_reporting"], true);
+}
+
+#[test]
+fn terminal_palette_cursor_scrollback_focus_and_kitty_keyboard_bridge() {
+    let mut buf = TerminalBuffer::new(4, 24).unwrap();
+    let meta =
+        |b: &TerminalBuffer| serde_json::from_str::<Value>(&b.metadata().unwrap()).unwrap();
+
+    // 1. Dynamic palette accepts hex colors and persists across clear/restore
+    let pal = json!({
+        "bg": "#F3F5F8",
+        "fg": "#111318",
+        "cursor": "#18181B",
+        "selection": "#CBD5E1",
+        "ansi": [
+            "#1E293B", "#DC2626", "#16A34A", "#CA8A04",
+            "#2563EB", "#9333EA", "#0891B2", "#475569",
+            "#64748B", "#EF4444", "#22C55E", "#EAB308",
+            "#3B82F6", "#A855F7", "#06B6D4", "#0F172A"
+        ]
+    });
+    buf.set_palette(pal.to_string()).unwrap();
+    assert!(buf.set_palette(r#"{"bg":"bad"}"#.to_owned()).is_err());
+    assert!(buf.set_palette(r##"{"bg":"#zzzzzz"}"##.to_owned()).is_err());
+
+    // 2. Cursor style + blink hide without polluting DECTCEM
+    buf.set_default_cursor_shape("bar".into());
+    assert_eq!(meta(&buf)["cursor_shape"], "bar");
+    buf.set_default_cursor_shape("underline".into());
+    assert_eq!(meta(&buf)["cursor_shape"], "underline");
+    assert_eq!(meta(&buf)["visible"], true);
+    buf.set_cursor_blink_hidden(true);
+    assert_eq!(meta(&buf)["visible"], false);
+    buf.set_cursor_blink_hidden(false);
+    assert_eq!(meta(&buf)["visible"], true);
+
+    // 3. Scrollback limit enforced and preserved across clear()
+    buf.set_scrollback_limit(3);
+    buf.process(b"1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n8".to_vec());
+    assert_eq!(meta(&buf)["scrollback_max"], 3);
+    buf.clear();
+    assert_eq!(meta(&buf)["cursor_shape"], "underline");
+    buf.process(b"a\r\nb\r\nc\r\nd\r\ne\r\nf\r\ng\r\nh".to_vec());
+    assert_eq!(meta(&buf)["scrollback_max"], 3);
+
+    // 4. DECSET 1004 focus events
+    assert!(!buf.focus_events());
+    assert_eq!(meta(&buf)["focus_events"], false);
+    buf.process(b"\x1b[?1004h".to_vec());
+    assert!(buf.focus_events());
+    assert_eq!(meta(&buf)["focus_events"], true);
+    buf.process(b"\x1b[?1004l".to_vec());
+    assert!(!buf.focus_events());
+
+    // 5. Kitty keyboard flags (CSI > 1 u / CSI < u)
+    assert_eq!(buf.keyboard_flags(), 0);
+    assert_eq!(meta(&buf)["keyboard_flags"], 0);
+    buf.process(b"\x1b[>1u".to_vec());
+    assert_eq!(buf.keyboard_flags(), 1);
+    assert_eq!(meta(&buf)["keyboard_flags"], 1);
+    buf.process(b"\x1b[<u".to_vec());
+    assert_eq!(buf.keyboard_flags(), 0);
+}

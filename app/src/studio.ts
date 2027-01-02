@@ -1,9 +1,11 @@
 import { signal, Storage } from 'nsh';
 import { t } from './i18n';
+import { summarizeApprovalOneLine } from './chat/CleanApprovalCard';
 import { inside, projectKey, type Project, type SavedStudio, type SessionInfo } from './sessions';
 import type { FileChip } from './resident';
 import { TerminalBuffer } from 'negiko-native';
-import type { Workspace, Draft } from './workspace';
+import { terminalPaletteJson } from './theme';
+import type { Workspace, Draft, TerminalCursorStyle } from './workspace';
 import type { BinaryPacket } from './Transport';
 import {
   uuid,
@@ -264,6 +266,8 @@ export class Turn {
   readonly locations = signal<Record<string, FileLocation[]>>({});
   readonly diffs = signal<Diff[]>([]);
   readonly done = signal(false);
+  readonly stopState = signal<string | null>(null);
+  readonly errorText = signal<string | null>(null);
   readonly savedPermissions = signal<SavedPermission[]>([]);
   stopReason?: string | null;
   startedAt = Date.now();
@@ -291,10 +295,16 @@ export class Turn {
       };
       if (item.locations?.length) locs[item.call_id] = item.locations;
     }
+    let stopReason = t.stop_reason ?? null;
+    let cleanText = t.text || '';
+    if (/(\r?\n)?Cancelled$/.test(cleanText)) {
+      cleanText = cleanText.replace(/(\r?\n)?Cancelled$/, '');
+      stopReason = 'cancelled';
+    }
     turn.data.set({
       model: t.model || agent,
       reason: t.thinking || '',
-      text: t.text || '',
+      text: cleanText,
       tools,
       usage: t.usage ?? undefined,
       duration: t.duration_ms ?? undefined,
@@ -309,7 +319,8 @@ export class Turn {
       })),
     );
     turn.savedPermissions.set(t.permissions ?? []);
-    turn.stopReason = t.stop_reason ?? null;
+    turn.stopReason = stopReason;
+    turn.stopState.set(stopReason);
     turn.done.set(true);
     return turn;
   }
@@ -387,6 +398,7 @@ export class Pane {
   ownerAgentSessionId?: string | null;
   shellIntegration?: 'none' | 'osc133';
   ptyPinned?: boolean;
+  standalonePty = false;
   readonly closing = signal(false);
   readonly unreadOutput = signal(false);
   readonly driver;
@@ -405,6 +417,10 @@ export class Pane {
   readonly directory = signal('');
   readonly preview = signal<{ path: string; text: string } | null>(null);
   readonly grid?: TerminalBuffer;
+  private gridDisposed = false;
+  private lastPaletteJson = '';
+  private lastCursorStyle: TerminalCursorStyle | null = null;
+  private lastScrollbackLimit: number | null = null;
   readonly revision = signal(0);
   readonly selection = signal<[Point, Point] | null>(null);
   // Tabs, sidebar and block history need only these stable fields. Cursor,
@@ -425,6 +441,8 @@ export class Pane {
     history: 0,
     zoom: 1,
     bracketed_paste: false,
+    focus_events: false,
+    keyboard_flags: 0,
     shell_cwd: null as string | null,
     last_exit_code: null as number | null,
     last_command_id: null as number | null,
@@ -462,7 +480,49 @@ export class Pane {
     this.historical = signal(historical);
     this.closed = signal(historical ? info.closedReason || 'History' : '');
     this.transcriptLoaded = !historical;
-    if (!historical && kind === 'pty') this.grid = new TerminalBuffer(24, 80);
+    if (!historical && kind === 'pty') {
+      this.grid = new TerminalBuffer(24, 80);
+      const pal = terminalPaletteJson();
+      this.grid.setPalette(pal);
+      this.lastPaletteJson = pal;
+      if (this.node === 'local' && !this.sshHostId) {
+        this.grid.setAllowLocalFiles(true);
+      }
+    }
+  }
+  disposeGrid() {
+    if (this.gridDisposed) return;
+    this.gridDisposed = true;
+    this.grid?.dispose();
+  }
+  syncTerminalConfig(
+    paletteJson: string,
+    cursorStyle: TerminalCursorStyle,
+    scrollbackLines: number,
+  ): boolean {
+    if (!this.grid || this.gridDisposed) return false;
+    try {
+      let changed = false;
+      if (this.lastPaletteJson !== paletteJson) {
+        this.grid.setPalette(paletteJson);
+        this.lastPaletteJson = paletteJson;
+        changed = true;
+      }
+      if (this.lastCursorStyle !== cursorStyle) {
+        this.grid.setDefaultCursorShape(cursorStyle);
+        this.lastCursorStyle = cursorStyle;
+        changed = true;
+      }
+      if (this.lastScrollbackLimit !== scrollbackLines) {
+        this.grid.setScrollbackLimit(scrollbackLines);
+        this.lastScrollbackLimit = scrollbackLines;
+        changed = true;
+      }
+      return changed;
+    } catch {
+      this.gridDisposed = true;
+      return false;
+    }
   }
   record(): SessionInfo {
     return {
@@ -559,16 +619,26 @@ export class Pane {
     this.onOutput = undefined;
   }
   paint() {
+    if (!this.grid || this.gridDisposed) return;
     // Synchronous user actions (scroll/search/resize) also publish any pending
     // output. Consume that frame here so it cannot paint a second time.
     const onOutput = this.onOutput;
     this.cancelOutput();
     const prev = this.screen();
-    const meta = JSON.parse(this.grid!.metadata());
+    let meta: any;
+    try {
+      meta = JSON.parse(this.grid.metadata());
+    } catch {
+      this.gridDisposed = true;
+      return;
+    }
     this.screen.set({ ...meta, scrollback: meta.scrollback_offset, history: meta.scrollback_max });
     const { shell_cwd, last_exit_code, zoom } = meta;
     if (shell_cwd !== prev.shell_cwd || last_exit_code !== prev.last_exit_code || zoom !== prev.zoom) {
       this.meta.set({ shell_cwd, last_exit_code, zoom });
+      if (shell_cwd !== prev.shell_cwd && this.standalonePty) {
+        this.changed?.();
+      }
     }
     if (!this.renamed && meta.title && meta.title !== this.metaTitle) {
       this.metaTitle = meta.title;
@@ -1566,16 +1636,40 @@ export class Studio {
     this.syncVisible();
     this.clearSnapshot(p);
     p.cancelOutput();
-    p.grid?.dispose();
+    p.disposeGrid();
   }
   close() {
     for (const stop of this.stops) stop();
     this.reset('Cloud');
     this.reset('Local');
   }
+  private findPtyPane(mode: Mode, sessionId: string, node?: string | null): Pane | undefined {
+    const studioHit = this.panes().find(
+      (p) => p.mode === mode && p.sessionId === sessionId && (!node || p.node === node),
+    );
+    if (studioHit) return studioHit;
+    const poolPane = this.w.terminalPool.get(sessionId)?.pane;
+    if (poolPane && poolPane.mode === mode && (!node || poolPane.node === node)) {
+      return poolPane;
+    }
+    return undefined;
+  }
   restartLocal() {
     this.lost('Local');
-    for (const p of this.panes()) if (p.mode === 'Local' && !p.closed()) p.finish('Node restarted');
+    const seen = new Set<Pane>();
+    for (const p of [...this.panes(), ...this.w.terminalPool.sessions().map((s) => s.pane)]) {
+      if (seen.has(p)) continue;
+      seen.add(p);
+      if (p.mode === 'Local' && !p.closed()) {
+        p.finish('Node restarted');
+        if (p.standalonePty) {
+          this.w.terminalPool.markClosed(p.sessionId, null);
+          this.clearSnapshot(p);
+          p.cancelOutput();
+          p.disposeGrid();
+        }
+      }
+    }
   }
   reset(mode: Mode) {
     if (this.timers.has(mode)) this.save(mode);
@@ -1584,6 +1678,9 @@ export class Studio {
     this.templates.update((list) => list.filter((tpl) => tpl.mode !== mode));
     if (this.filter() && (this.filter()!.node === 'local') === (mode === 'Local')) this.select(null);
     this.lost(mode);
+    for (const [id, pane] of this.snapshotIds) {
+      if (pane.mode === mode) this.snapshotIds.delete(id);
+    }
     this.w.terminalPool.reset(mode);
     for (const p of this.panes()) if (p.mode === mode) this.discard(p);
     for (const [id, p] of this.runs) if (p.mode === mode) this.runs.delete(id);
@@ -1616,11 +1713,15 @@ export class Studio {
     }
     for (const [id, pane] of this.snapshotIds)
       if (pane.mode === mode && !ids.includes(pane.node)) this.snapshotIds.delete(id);
-    for (const p of this.panes())
+    const seen = new Set<Pane>();
+    for (const p of [...this.panes(), ...this.w.terminalPool.sessions().map((s) => s.pane)]) {
+      if (seen.has(p)) continue;
+      seen.add(p);
       if (p.mode === mode && !p.closed() && ids.includes(p.node) && !old.includes(p.node)) {
         if (p.grid) this.snapshot(p);
-        this.refreshGit(p);
+        if (!p.standalonePty) this.refreshGit(p);
       }
+    }
   }
   request(node: string | null, payload: object, id: string = uuid()): Promise<Reply> {
     // A null target is a Hub model request, never a request to a paired node.
@@ -1760,15 +1861,23 @@ export class Studio {
       return;
     }
     if (p.op !== 'acp.event' && p.op !== 'acp.closed' && p.op !== 'pty.closed') return;
-    const pane = this.panes().find(
-      (item) => item.mode === mode && item.node === node && item.sessionId === p.session_id,
-    );
+    const pane =
+      p.op === 'pty.closed'
+        ? this.findPtyPane(mode, p.session_id, node)
+        : this.panes().find(
+            (item) => item.mode === mode && item.node === node && item.sessionId === p.session_id,
+          );
     if (!pane || pane.closed()) return;
     if (p.op === 'acp.event') this.agentEvent(pane, p.event);
     else {
       pane.finish(p.op === 'acp.closed' ? p.reason || 'Closed' : 'Exit ' + (p.exit_code ?? 'unknown'));
       if (p.op === 'pty.closed') {
         this.w.terminalPool.markClosed(p.session_id, p.exit_code ?? null);
+        if (pane.standalonePty) {
+          this.clearSnapshot(pane);
+          pane.cancelOutput();
+          pane.disposeGrid();
+        }
       }
     }
   }
@@ -1782,6 +1891,8 @@ export class Studio {
       focusInTerminal?: boolean;
       skipTerminalTab?: boolean;
       customTitle?: string | null;
+      args?: string[];
+      env?: Record<string, string>;
     },
   ): Promise<Pane> {
     const sshId = sshHostId?.trim() || null;
@@ -1790,17 +1901,30 @@ export class Studio {
       op: 'pty.open',
       cwd: launchCwd,
       program: sshId ? null : program.trim() || null,
-      args: [],
+      args: sshId ? [] : (opts?.args ?? []),
       rows: 24,
       cols: 80,
       shell_integration: null,
       ...(sshId ? { ssh_host_id: sshId } : {}),
+      ...(opts?.env && Object.keys(opts.env).length ? { env: opts.env } : {}),
     });
     if (reply.op !== 'pty.opened') throw Error('Unexpected launch response');
     const hostLabel = sshId ? this.sshHostLabel(node, sshId) : '';
     const title =
       opts?.customTitle ||
       (sshId ? `${hostLabel} · Tab ${++this.tab}` : 'Tab ' + ++this.tab);
+    const hydrated = this.w.terminalPool.get(reply.session_id)?.pane;
+    if (hydrated && hydrated.standalonePty && !hydrated.closed()) {
+      if (opts?.customTitle) {
+        hydrated.renamed = true;
+        hydrated.title.set(opts.customTitle);
+      }
+      this.w.terminalPool.registerPane(hydrated, undefined, {
+        skipTab: opts?.skipTerminalTab,
+        focusInTerminal: opts?.focusInTerminal,
+      });
+      return hydrated;
+    }
     const pane = new Pane(
       reply.session_id,
       node,
@@ -1813,25 +1937,14 @@ export class Studio {
         renamed: !!opts?.customTitle,
       },
     );
+    pane.standalonePty = true;
     pane.changed = () => {
-      if (pane.closed()) {
-        this.save(pane.mode);
-        this.persistRecord(pane);
-      } else {
-        this.schedule(pane.mode);
-      }
+      this.w.terminalPool.scheduleSave(pane.mode);
     };
-    this.panes.update((list) => [...list, pane]);
-    this.save(pane.mode);
-    this.persistRecord(pane);
-    this.refreshGit(pane);
     this.w.terminalPool.registerPane(pane, undefined, {
       skipTab: opts?.skipTerminalTab,
       focusInTerminal: opts?.focusInTerminal,
     });
-    if (opts?.focusInStudio) {
-      this.focus(pane);
-    }
     this.snapshot(pane);
     return pane;
   }
@@ -2252,6 +2365,13 @@ export class Studio {
   }
   end(p: Pane, force = false) {
     if (p.closed()) {
+      if (p.standalonePty && !this.panes().includes(p)) {
+        this.w.terminalPool.detachPane(p.sessionId);
+        this.clearSnapshot(p);
+        p.cancelOutput();
+        p.disposeGrid();
+        return;
+      }
       this.discard(p);
       this.save(p.mode);
       this.deleteRecord(p);
@@ -2266,9 +2386,18 @@ export class Studio {
       })
         .then(() => {
           setTimeout(() => {
-            if (!p.closed() && this.panes().includes(p)) {
+            const stillTracked =
+              this.panes().includes(p) || !!this.w.terminalPool.get(p.sessionId);
+            if (!p.closed() && stillTracked) {
               p.finish('Closed');
-              if (p.kind === 'pty') this.w.terminalPool.markClosed(p.sessionId, null);
+              if (p.kind === 'pty') {
+                this.w.terminalPool.markClosed(p.sessionId, null);
+                if (p.standalonePty) {
+                  this.clearSnapshot(p);
+                  p.cancelOutput();
+                  p.disposeGrid();
+                }
+              }
             }
           }, 1500);
         })
@@ -2344,17 +2473,18 @@ export class Studio {
     if (e.kind === 'permission_required') {
       if (e.session_id === p.sessionId && !p.permissions().some((r) => r.request_id === e.request_id)) {
         p.permissions.update((list) => [...list, e]);
+        const summary = summarizeApprovalOneLine(e.title, e.detail);
         this.w.pushNotification({
           kind: 'agent',
           title: t('toast.needsApproval', { name: p.title() }),
-          detail: e.title,
+          detail: summary,
           tone: 'warning',
           paneId: p.id,
         });
         if (unfocused) {
           this.w.pushToast({
             title: t('toast.needsApproval', { name: p.title() }),
-            detail: e.title,
+            detail: summary,
             tone: 'warning',
             actionLabel: t('toast.review'),
             onAction: () => {
@@ -2489,11 +2619,17 @@ export class Studio {
       case 'turn_completed': {
         const end =
           e.kind === 'error' ? e.message : e.stop_reason === 'cancelled' ? 'Cancelled' : 'Completed';
-        turn.stopReason = e.kind === 'error' ? 'error' : e.stop_reason;
+        if (e.kind === 'error') {
+          turn.stopReason = 'error';
+          turn.stopState.set('error');
+          turn.errorText.set(e.message);
+        } else {
+          turn.stopReason = e.stop_reason;
+          turn.stopState.set(e.stop_reason);
+        }
         turn.data.set({
           ...d,
-          text:
-            e.kind === 'error' || e.stop_reason === 'cancelled' ? d.text + '\n' + end : d.text,
+          text: d.text,
           usage: e.kind === 'turn_completed' ? (e.usage ?? d.usage) : d.usage,
           duration: Date.now() - turn.startedAt,
         });
@@ -2540,7 +2676,7 @@ export class Studio {
     return name.replace(/^`|`$/g, '').trim() || 'command';
   }
   private binary(mode: Mode, b: BinaryPacket) {
-    const p = this.panes().find((p) => p.mode === mode && p.sessionId === b.session_id);
+    const p = this.findPtyPane(mode, b.session_id);
     if (!p?.grid || p.closed()) return;
     try {
       if (b.kind === 3) {

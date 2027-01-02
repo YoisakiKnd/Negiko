@@ -129,10 +129,6 @@ export function initDesktopShell(w: Workspace): () => void {
               w.toggleQuakeTerminal();
             },
           },
-          {
-            label: t('desktop.menu.quickChat'),
-            onSelect: () => w.toggleQuickChat(),
-          },
           { type: 'separator' },
           { role: 'close' },
         ],
@@ -234,10 +230,6 @@ export function initDesktopShell(w: Workspace): () => void {
 
     const dockMenu: MenuItem[] = [
       {
-        label: t('desktop.menu.quickChat'),
-        onSelect: () => w.toggleQuickChat(),
-      },
-      {
         label: t('desktop.menu.newTerminal'),
         onSelect: () => {
           focusMainWindow();
@@ -265,16 +257,19 @@ export function initDesktopShell(w: Workspace): () => void {
 
     const trayRuns: TrayTitleRun[] =
       running > 0
-        ? [{ text: t('desktop.tray.busy', { count: running }), color: '#10B981' }]
+        ? [{ text: t('desktop.tray.busy', { count: running }), color: '#5EEAD4' }]
         : savedTokens >= 1000
           ? [{ text: `${t('desktop.tray.idle')} · ${(savedTokens / 1000).toFixed(1)}k` }]
           : [{ text: t('desktop.tray.idle') }];
 
     const trayMenu: MenuItem[] = [
       {
-        label: t('desktop.menu.quickChat'),
+        label: t('quake.title'),
         shortcut: 'alt+space',
-        onSelect: () => w.toggleQuickChat(),
+        onSelect: () => {
+          focusMainWindow();
+          w.toggleQuakeTerminal();
+        },
       },
       {
         label: t('desktop.menu.missionBoard'),

@@ -1,9 +1,11 @@
 import { platform, Scroll, signal, Text, View } from 'nsh';
 import { InputAccessoryView } from 'nsh/mobile';
-import { colors } from '../theme';
+import { colors, isLightMode, uiPrefs } from '../theme';
 import { t } from '../i18n';
 import type { Pane, Studio } from '../studio';
 import { row } from '../components/kit';
+import { EASE_OUT_QUINT, MOTION_FAST, PRESS_SCALE } from '../design/motion';
+import { monoFont } from '../design/tokens';
 import { hapticImpact, hapticSelection } from './haptics';
 
 function ctrlCode(ch: string): string {
@@ -16,6 +18,14 @@ export function MobileTerminalBar(props: { studio: Studio; pane: Pane }) {
   const { studio: s, pane: p } = props;
   const ctrlArmed = signal(false);
   const altArmed = signal(false);
+
+  const useLightBar = () => isLightMode() && uiPrefs().syncTerminalTheme;
+  const barBg = () => (useLightBar() ? colors().sidebar : colors().terminalBg);
+  const keyBg = () => (useLightBar() ? colors().card : '#1C1E24');
+  const keyActiveBg = () => (useLightBar() ? colors().activeRow : '#2A2D36');
+  const keyBorder = () => (useLightBar() ? colors().lineStrong : '#FFFFFF18');
+  const keyInk = () => (useLightBar() ? colors().ink : '#E8ECF4');
+  const keySecondary = () => (useLightBar() ? colors().secondary : '#A6AEBC');
 
   const sendRaw = (seq: string) => {
     hapticImpact('light');
@@ -34,7 +44,7 @@ export function MobileTerminalBar(props: { studio: Studio; pane: Pane }) {
     const grid = p.grid;
     if (!grid) return;
     hapticSelection();
-    const next = Math.min(2.2, Math.max(0.6, Math.round((p.meta().zoom + delta) * 10) / 10));
+    const next = Math.min(3.0, Math.max(0.55, Math.round((p.meta().zoom + delta) * 10) / 10));
     grid.setZoom(next);
     p.selection.set(null);
     p.paint();
@@ -65,45 +75,62 @@ export function MobileTerminalBar(props: { studio: Studio; pane: Pane }) {
       testID={k.id}
       accessibilityLabel={k.label}
       onPress={k.on}
-      activeStyle={{ opacity: 0.7 }}
+      activeStyle={PRESS_SCALE}
       style={{
-        height: 30,
-        minWidth: 34,
+        position: 'relative',
+        height: 31,
+        minWidth: 35,
         paddingHorizontal: 9,
         borderRadius: 7,
         borderCurve: 'continuous',
         borderWidth: 1,
-        borderColor: k.active
-          ? colors().accent
-          : k.danger
-            ? colors().danger
-            : k.accent
-              ? colors().focusRing
-              : colors().lineStrong,
+        borderColor: k.danger
+          ? colors().dangerSoft
+          : k.accent
+            ? useLightBar()
+              ? colors().lineStrong
+              : '#5EEAD430'
+            : keyBorder(),
         backgroundColor: k.active
-          ? colors().accent
+          ? keyActiveBg()
           : k.danger
             ? colors().dangerSoft
             : k.accent
-              ? colors().soft
-              : colors().card,
+              ? useLightBar()
+                ? colors().activeRow
+                : '#5EEAD41A'
+              : keyBg(),
         alignItems: 'center',
         justifyContent: 'center',
         cursor: 'pointer',
+        transitionProperty: 'colors, opacity, transform',
+        transitionDuration: MOTION_FAST,
+        transitionTimingFunction: EASE_OUT_QUINT,
       }}
     >
+      <If when={k.active}>
+        <View
+          style={{
+            position: 'absolute',
+            top: 4,
+            right: 4,
+            width: 4,
+            height: 4,
+            borderRadius: 2,
+            backgroundColor: colors().amber,
+          }}
+        />
+      </If>
       <Text
         style={{
-          fontFamily: 'monospace',
+          fontFamily: monoFont(),
           fontSize: 11.5,
-          fontWeight: k.active || k.accent || k.danger ? 700 : 600,
-          color: k.active
-            ? '#FFFFFF'
-            : k.danger
-              ? colors().danger
-              : k.accent
-                ? colors().jade
-                : colors().ink,
+          fontWeight: k.active || k.accent || k.danger ? 600 : 500,
+          color: k.danger
+            ? colors().danger
+            : k.active || k.accent
+              ? keyInk()
+              : keySecondary(),
         }}
       >
         {k.label}
@@ -115,8 +142,8 @@ export function MobileTerminalBar(props: { studio: Studio; pane: Pane }) {
     <Scroll
       horizontal
       style={{
-        height: 42,
-        backgroundColor: colors().sidebar,
+        height: 44,
+        backgroundColor: barBg(),
         borderTopWidth: 1,
         borderColor: colors().line,
       }}

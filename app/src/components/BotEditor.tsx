@@ -8,7 +8,7 @@ import { newBot, type BotSpec, type Resident } from '../resident';
 import { joinPath } from '../studio';
 import type { FileEntry } from '../types';
 
-const EXPERT_TEMPLATES = [
+export const EXPERT_TEMPLATES = [
   {
     id: 'architect',
     nameZh: '架构师',

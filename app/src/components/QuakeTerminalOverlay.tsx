@@ -1,17 +1,19 @@
 import { cleanup, keymap, Overlay, Scroll, Text, View } from 'nsh';
-import { colors, TERMINAL_BG } from '../theme';
+import { colors } from '../theme';
 import { t } from '../i18n';
 import { leaf } from '../sessions';
 import type { Workspace } from '../workspace';
 import { Icon } from './icons';
 import { Action, radii, row, typeScale } from './kit';
+import { useTitleBar } from './Chrome';
 import { TerminalPane } from './TerminalPane';
-import { QuickChatSurface } from './QuickChatModal';
+import { EASE_FLUID, MOTION_NORMAL, SPRING_SILKY, useEntered } from '../design/motion';
 
 export function QuakeTerminalOverlay(props: { w: Workspace }) {
   const { w } = props;
+  const tb = useTitleBar();
+  const entered = useEntered();
   const close = () => {
-    w.quakeQuickAskOpen.set(false);
     w.quakeTerminalOpen.set(false);
   };
 
@@ -19,15 +21,7 @@ export function QuakeTerminalOverlay(props: { w: Workspace }) {
   const activePane = () => w.terminalPool.focusedPane() ?? liveSessions()[0]?.pane ?? null;
 
   const stops = [
-    keymap.bind('escape', () => {
-      if (w.quakeQuickAskOpen()) w.quakeQuickAskOpen.set(false);
-      else close();
-    }),
-    keymap.bind('mod+k', () => {
-      const p = activePane();
-      if (p && w.terminalPool.selectedBlock(p.sessionId)) return;
-      w.quakeQuickAskOpen.update((v) => !v);
-    }),
+    keymap.bind('escape', close),
   ];
   cleanup(() => {
     for (const stop of stops) stop();
@@ -45,6 +39,10 @@ export function QuakeTerminalOverlay(props: { w: Workspace }) {
         backdropFilter: 'blur(4px)',
         justifyContent: 'flex-start',
         alignItems: 'stretch',
+        opacity: entered() ? 1 : 0,
+        transitionProperty: 'opacity',
+        transitionDuration: MOTION_NORMAL,
+        transitionTimingFunction: EASE_FLUID,
       }}
     >
       {/* Backdrop click closes */}
@@ -61,22 +59,27 @@ export function QuakeTerminalOverlay(props: { w: Workspace }) {
           height: '52%',
           minHeight: 300,
           maxHeight: 540,
-          backgroundColor: TERMINAL_BG,
+          backgroundColor: colors().terminalBg,
           borderBottomWidth: 1,
           borderColor: colors().lineStrong,
           boxShadow: colors().shadowLg,
           overflow: 'hidden',
+          opacity: entered() ? 1 : 0,
+          transform: [{ translateY: entered() ? 0 : -20 }],
+          transitionProperty: 'opacity, transform',
+          transitionTimingFunction: SPRING_SILKY,
         }}
       >
         {/* Quake Header */}
         <View
           style={{
             ...row,
-            height: 36,
-            paddingHorizontal: 12,
+            minHeight: Math.max(38, tb().height || 36),
+            paddingLeft: Math.max(12, (tb().left || 0) + 12),
+            paddingRight: Math.max(12, (tb().right || 0) + 12),
             borderBottomWidth: 1,
-            borderColor: '#FFFFFF0F',
-            backgroundColor: TERMINAL_BG,
+            borderColor: colors().line,
+            backgroundColor: colors().terminalBg,
             gap: 8,
           }}
         >
@@ -150,16 +153,6 @@ export function QuakeTerminalOverlay(props: { w: Workspace }) {
             <View style={{ flex: 1 }} />
           </If>
 
-          {/* Integrated ⌘K Quick Ask Toggle */}
-          <Action
-            size="xs"
-            variant={w.quakeQuickAskOpen() ? 'solid' : 'ghost'}
-            primary={w.quakeQuickAskOpen()}
-            icon="sparkles"
-            id="quake-quick-ask-btn"
-            text={t('quake.quickAsk')}
-            on={() => w.quakeQuickAskOpen.update((v) => !v)}
-          />
           <Action
             size="xs"
             compact
@@ -169,22 +162,6 @@ export function QuakeTerminalOverlay(props: { w: Workspace }) {
             on={close}
           />
         </View>
-
-        {/* Inline Quick Chat Bar (toggled by Quick Ask ⌘K) */}
-        <If when={w.quakeQuickAskOpen()}>
-          <View
-            style={{
-              paddingHorizontal: 14,
-              paddingVertical: 10,
-              borderBottomWidth: 1,
-              borderColor: colors().line,
-              backgroundColor: colors().canvas,
-              alignItems: 'center',
-            }}
-          >
-            <QuickChatSurface w={w} />
-          </View>
-        </If>
 
         {/* Live Shared Terminal Pane */}
         <View style={{ flex: 1, minHeight: 0 }}>

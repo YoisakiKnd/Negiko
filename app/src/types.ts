@@ -642,7 +642,45 @@ export type AgentDefinition = {
   label: string;
   command: string;
   args: string[];
+  tui_command?: string | null;
+  tui_args?: string[];
   env: Record<string, string>;
+};
+export type CliAccountKind = 'isolated_home' | 'api_key';
+export type CliAccountProfile = {
+  id: string;
+  cli_id: string;
+  label: string;
+  kind: CliAccountKind;
+  home_dir?: string | null;
+  has_api_key: boolean;
+  api_key_masked?: string | null;
+  base_url?: string | null;
+  extra_env?: Record<string, string>;
+  logged_in: boolean;
+  auth_summary?: string | null;
+  created_at_ms: number;
+};
+export type CliDefaultAccountStatus = {
+  cli_id: string;
+  logged_in: boolean;
+  auth_summary?: string | null;
+  active_profile_id?: string | null;
+};
+export type CliQuotaWindow = {
+  id: string;
+  label: string;
+  window_minutes: number;
+  remaining_percent: number;
+  resets_at_ms?: number | null;
+};
+export type CliQuotaEntry = {
+  cli_id: string;
+  label: string;
+  plan?: string | null;
+  account_summary?: string | null;
+  windows: CliQuotaWindow[];
+  updated_at_ms?: number | null;
 };
 export type RecipeDefinition = Omit<AgentDefinition, 'env' | 'driver'> & { run_in_pty: boolean };
 export type WorktreeInfo = {
@@ -969,6 +1007,15 @@ export type StudioOp =
   | { op: 'pty.block_output'; block: CommandBlock; output: string; truncated: boolean }
   | { op: 'pty.foreground_state'; session_id: string; foreground_program: string | null; live_cwd?: string | null }
   | { op: 'agent.native_catalog_state'; agents: NativeAgentCatalogEntry[] }
+  | {
+      op: 'cli.accounts_state';
+      defaults: CliDefaultAccountStatus[];
+      profiles: CliAccountProfile[];
+    }
+  | {
+      op: 'cli.quota_state';
+      entries: CliQuotaEntry[];
+    }
   | { op: 'agent.native_spawned'; agent_session_id: string; pty_session_id: string; cwd: string }
   | { op: 'agent.state'; info: AgentStateInfo }
   | { op: 'agent.states'; agents: AgentStateInfo[] }

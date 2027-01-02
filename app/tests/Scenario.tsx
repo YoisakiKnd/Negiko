@@ -235,6 +235,31 @@ const dial: Dial = async (url) => {
     },
   ];
   let secretsList = [{ name: 'OPENAI_API_KEY', hint: '••••••••', updated_at_ms: Date.now() }];
+  let cliProfiles: {
+    id: string;
+    cli_id: string;
+    label: string;
+    kind: 'isolated_home' | 'api_key';
+    home_dir?: string | null;
+    has_api_key: boolean;
+    api_key_masked?: string | null;
+    base_url?: string | null;
+    extra_env?: Record<string, string>;
+    logged_in: boolean;
+    auth_summary?: string | null;
+    created_at_ms: number;
+  }[] = [];
+  let cliActiveByCli: Record<string, string> = {};
+  const cliAccountsPayload = () => ({
+    op: 'cli.accounts_state',
+    defaults: [
+      { cli_id: 'codex', logged_in: true, auth_summary: 'OAuth · dev@example.com', active_profile_id: cliActiveByCli.codex ?? null },
+      { cli_id: 'claude', logged_in: true, auth_summary: 'Claude OAuth', active_profile_id: cliActiveByCli.claude ?? null },
+      { cli_id: 'gemini', logged_in: false, auth_summary: null, active_profile_id: cliActiveByCli.gemini ?? null },
+      { cli_id: 'pi', logged_in: false, auth_summary: null, active_profile_id: cliActiveByCli.pi ?? null },
+    ],
+    profiles: cliProfiles,
+  });
   let botRooms: Record<string, unknown>[] = [];
   let missionsList: Record<string, any>[] = [];
   let channelsList: Record<string, any>[] = [];
@@ -443,6 +468,7 @@ const dial: Dial = async (url) => {
       if (
         p.op.startsWith('acp.') ||
         p.op.startsWith('agent.') ||
+        p.op.startsWith('cli.') ||
         p.op.startsWith('pty.') ||
         p.op.startsWith('local.') ||
         p.op.startsWith('subagent.') ||
@@ -471,7 +497,7 @@ const dial: Dial = async (url) => {
         p.op === 'bot.computer_tool_call' ||
         p.op === 'bot.memory_tool_call'
       ) {
-        if (!localMode && /^(settings|skills|prompts|memory|search|cron|secrets|missions|channels|preview|voice)\.|^ssh[.]daemon_|^probe\.(?!active_ports$)/.test(p.op)) {
+        if (!localMode && /^(settings|skills|prompts|memory|search|cron|secrets|missions|channels|preview|voice|cli)\.|^ssh[.]daemon_|^probe\.(?!active_ports$)/.test(p.op)) {
           throw Error('Local-only operation sent to Hub: ' + p.op);
         }
         if (!localMode && target !== 'n1' && target !== 'cloud-server' && p.op !== 'ai.assist')
@@ -817,6 +843,98 @@ const dial: Dial = async (url) => {
           case 'probe.cli_agent':
             return reply({ op: 'probe.result', ok: true, latency_ms: 18, summary: 'CLI ready · v2.1.0',
               details: ['/usr/local/bin/' + p.agent_id, '2.1.0'] });
+          case 'cli.accounts_list':
+            return reply(cliAccountsPayload());
+          case 'cli.account_save': {
+            const cliId = String(p.cli_id || 'codex').toLowerCase();
+            const pid = String(p.profile_id || `slot-${cliProfiles.length + 1}`);
+            const kind = p.kind === 'api_key' ? 'api_key' : 'isolated_home';
+            const homeDir = kind === 'isolated_home' ? `/tmp/negiko/cli-accounts/${cliId}/${pid}` : null;
+            const entry = {
+              id: pid,
+              cli_id: cliId,
+              label: String(p.label || 'Account'),
+              kind: kind as 'isolated_home' | 'api_key',
+              home_dir: homeDir,
+              has_api_key: kind === 'api_key' && Boolean(p.api_key),
+              api_key_masked: kind === 'api_key' && p.api_key ? '••••••••' : null,
+              base_url: p.base_url || null,
+              extra_env: p.extra_env || {},
+              logged_in: Boolean(p.snapshot_from_default || (kind === 'api_key' && p.api_key)),
+              auth_summary: p.snapshot_from_default
+                ? 'OAuth · dev@example.com'
+                : kind === 'api_key'
+                  ? 'API Key'
+                  : null,
+              created_at_ms: Date.now(),
+            };
+            cliProfiles = [...cliProfiles.filter((x) => !(x.cli_id === cliId && x.id === pid)), entry];
+            return reply(cliAccountsPayload());
+          }
+          case 'cli.account_activate': {
+            const cliId = String(p.cli_id || 'codex').toLowerCase();
+            const pid = p.profile_id ? String(p.profile_id) : null;
+            if (!pid) {
+              delete cliActiveByCli[cliId];
+            } else {
+              cliActiveByCli[cliId] = pid;
+              const slot = cliProfiles.find((x) => x.cli_id === cliId && x.id === pid);
+              if (slot) {
+                const existing = agents.get(cliId) ?? {
+                  id: cliId,
+                  label: cliId,
+                  driver: 'acp',
+                  command: cliId,
+                  args: [],
+                  env: {},
+                };
+                const nextEnv = { ...(existing.env ?? {}) };
+                if (cliId === 'codex' && slot.home_dir) nextEnv.CODEX_HOME = slot.home_dir;
+                if (cliId === 'claude' && slot.home_dir) nextEnv.CLAUDE_CONFIG_DIR = slot.home_dir;
+                if (cliId === 'gemini' && slot.home_dir) nextEnv.GEMINI_CLI_HOME = slot.home_dir;
+                agents.set(cliId, { ...existing, env: nextEnv });
+              }
+            }
+            return reply(cliAccountsPayload());
+          }
+          case 'cli.account_remove': {
+            const cliId = String(p.cli_id || 'codex').toLowerCase();
+            const pid = String(p.profile_id || '');
+            cliProfiles = cliProfiles.filter((x) => !(x.cli_id === cliId && x.id === pid));
+            if (cliActiveByCli[cliId] === pid) delete cliActiveByCli[cliId];
+            return reply(cliAccountsPayload());
+          }
+          case 'cli.quota_probe': {
+            const now = Date.now();
+            return reply({
+              op: 'cli.quota_state',
+              entries: [
+                {
+                  cli_id: 'codex',
+                  label: 'Codex',
+                  plan: 'prolite',
+                  account_summary: 'dev@example.com',
+                  windows: [
+                    {
+                      id: 'primary',
+                      label: '5h',
+                      window_minutes: 300,
+                      remaining_percent: 71,
+                      resets_at_ms: now + 3 * 3600_000,
+                    },
+                    {
+                      id: 'secondary',
+                      label: '7d',
+                      window_minutes: 10080,
+                      remaining_percent: 47,
+                      resets_at_ms: now + 4 * 86_400_000,
+                    },
+                  ],
+                  updated_at_ms: now,
+                },
+              ],
+            });
+          }
           case 'probe.ssh_host':
             return reply({ op: 'probe.result', ok: true, latency_ms: 24, summary: 'SSH handshake ok (24ms)',
               details: ['Linux gpu-box 6.8.0 · SFTP ready'] });

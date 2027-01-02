@@ -4,17 +4,21 @@ export type Palette = {
   rail: string;
   sidebar: string;
   canvas: string;
+  windowBg: string;
   card: string;
   subtle: string;
   hover: string;
   activeRow: string;
   line: string;
   lineStrong: string;
+  canvasTopHighlight: string;
   focusRing: string;
   ink: string;
   secondary: string;
   muted: string;
   accent: string;
+  accentHover: string;
+  onAccent: string;
   jade: string;
   soft: string;
   userBubble: string;
@@ -22,12 +26,18 @@ export type Palette = {
   amberSoft: string;
   danger: string;
   dangerSoft: string;
+  agentGlow: string;
+  codeBg: string;
+  codeHeaderBg: string;
+  terminalBg: string;
   shadowSm: string;
   shadowMd: string;
   shadowLg: string;
 };
 
 export type ThemePresetId =
+  | 'negiko-titanium'
+  | 'titanium-light'
   | 'negiko-obsidian'
   | 'negiko-slate'
   | 'catppuccin-mocha'
@@ -48,32 +58,115 @@ export type ThemePreset = {
 };
 
 const darkShadows = {
-  shadowSm: '0 1px 3px rgba(0, 0, 0, 0.32)',
-  shadowMd: '0 8px 26px rgba(0, 0, 0, 0.42)',
-  shadowLg: '0 22px 56px rgba(0, 0, 0, 0.60)',
+  shadowSm: '0 1px 3px rgba(0, 0, 0, 0.34)',
+  shadowMd: '0 10px 28px rgba(0, 0, 0, 0.46)',
+  shadowLg: '0 24px 60px rgba(0, 0, 0, 0.64)',
 };
 
 const lightShadows = {
   shadowSm: '0 1px 2px rgba(15, 23, 42, 0.06)',
-  shadowMd: '0 8px 24px rgba(15, 23, 42, 0.10)',
-  shadowLg: '0 20px 48px rgba(15, 23, 42, 0.16)',
+  shadowMd: '0 8px 24px rgba(15, 23, 42, 0.09)',
+  shadowLg: '0 20px 48px rgba(15, 23, 42, 0.15)',
 };
 
-export const dark: Palette = {
+export function contrastInkForHex(hex: string): string {
+  const m = hex.trim().match(/^#([0-9a-fA-F]{6})/);
+  if (!m) return '#FFFFFF';
+  const r = parseInt(m[1].slice(0, 2), 16) / 255;
+  const g = parseInt(m[1].slice(2, 4), 16) / 255;
+  const b = parseInt(m[1].slice(4, 6), 16) / 255;
+  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  return lum > 0.46 ? '#0D0F12' : '#FFFFFF';
+}
+
+export const titaniumDark: Palette = {
+  rail: '#111216',
+  sidebar: '#111216',
+  canvas: '#17181D',
+  windowBg: '#0D0F12',
+  card: '#1C1E24',
+  subtle: '#15161B',
+  hover: '#FFFFFF0A',
+  activeRow: '#FFFFFF12',
+  line: '#FFFFFF0E',
+  lineStrong: '#FFFFFF18',
+  canvasTopHighlight: '#FFFFFF12',
+  focusRing: '#E2E8F044',
+  ink: '#F1F5F9',
+  secondary: '#9AA3B2',
+  muted: '#64748B',
+  accent: '#E2E8F0',
+  accentHover: '#F8FAFC',
+  onAccent: '#0D0F12',
+  jade: '#5EEAD4',
+  soft: '#FFFFFF12',
+  userBubble: '#22242C',
+  amber: '#FBBF24',
+  amberSoft: '#FBBF2418',
+  danger: '#F87171',
+  dangerSoft: '#F871711A',
+  agentGlow: '#93C5FD',
+  codeBg: '#131419',
+  codeHeaderBg: '#181A20',
+  terminalBg: '#141519',
+  ...darkShadows,
+};
+
+export const titaniumLight: Palette = {
+  rail: '#F3F4F7',
+  sidebar: '#F3F4F7',
+  canvas: '#FFFFFF',
+  windowBg: '#FFFFFF',
+  card: '#FFFFFF',
+  subtle: '#EAECEF',
+  hover: '#0F172A0B',
+  activeRow: '#0F172A12',
+  line: '#0F172A0E',
+  lineStrong: '#0F172A1A',
+  canvasTopHighlight: '#0F172A14',
+  focusRing: '#18181B38',
+  ink: '#111318',
+  secondary: '#4B5563',
+  muted: '#8B95A5',
+  accent: '#18181B',
+  accentHover: '#27272A',
+  onAccent: '#FFFFFF',
+  jade: '#0D9488',
+  soft: '#0F172A0D',
+  userBubble: '#F1F2F6',
+  amber: '#D97706',
+  amberSoft: '#D9770616',
+  danger: '#DC2626',
+  dangerSoft: '#DC262614',
+  agentGlow: '#3B82F6',
+  codeBg: '#F3F5F8',
+  codeHeaderBg: '#EAECEF',
+  terminalBg: '#141519',
+  ...lightShadows,
+};
+
+/** Legacy default export preserved for compatibility; defaults to Frosted Titanium dark. */
+export const dark: Palette = titaniumDark;
+
+const obsidianLegacy: Palette = {
   rail: '#090A0D',
   sidebar: '#0D0F13',
   canvas: '#101217',
+  windowBg: '#101217',
   card: '#15181F',
   subtle: '#181C24',
   hover: '#1E232D',
   activeRow: '#222834',
   line: '#FFFFFF14',
   lineStrong: '#FFFFFF24',
+  canvasTopHighlight: '#FFFFFF16',
   focusRing: '#34D39955',
   ink: '#ECEFF4',
   secondary: '#9AA2B1',
   muted: '#636B7A',
   accent: '#10B981',
+  accentHover: '#34D399',
+  onAccent: '#04140E',
   jade: '#34D399',
   soft: '#10B9811A',
   userBubble: '#1A202B',
@@ -81,41 +174,36 @@ export const dark: Palette = {
   amberSoft: '#F59E0B1A',
   danger: '#F87171',
   dangerSoft: '#EF44441A',
+  agentGlow: '#93C5FD',
+  codeBg: '#111418',
+  codeHeaderBg: '#161A20',
+  terminalBg: '#111418',
   ...darkShadows,
 };
 
-const light: Palette = {
-  rail: '#EBEEF3',
-  sidebar: '#F4F6F9',
-  canvas: '#FFFFFF',
-  card: '#FFFFFF',
-  subtle: '#F1F4F8',
-  hover: '#E8ECF2',
-  activeRow: '#DFE5EE',
-  line: '#0F172A14',
-  lineStrong: '#0F172A24',
-  focusRing: '#0D948844',
-  ink: '#0F172A',
-  secondary: '#475569',
-  muted: '#94A3B8',
-  accent: '#059669',
-  jade: '#0D9488',
-  soft: '#05966916',
-  userBubble: '#EEF2F7',
-  amber: '#D97706',
-  amberSoft: '#D9770616',
-  danger: '#DC2626',
-  dangerSoft: '#DC262614',
-  ...lightShadows,
-};
+const light: Palette = titaniumLight;
 
 export const THEMES: ThemePreset[] = [
+  {
+    id: 'negiko-titanium',
+    name: 'Negiko Titanium',
+    kind: 'dark',
+    swatches: ['#111216', '#17181D', '#E2E8F0', '#5EEAD4'],
+    palette: titaniumDark,
+  },
+  {
+    id: 'titanium-light',
+    name: 'Titanium Light',
+    kind: 'light',
+    swatches: ['#EEF0F4', '#FFFFFF', '#18181B', '#0D9488'],
+    palette: titaniumLight,
+  },
   {
     id: 'negiko-obsidian',
     name: 'Negiko Obsidian',
     kind: 'dark',
     swatches: ['#101217', '#15181F', '#10B981', '#ECEFF4'],
-    palette: dark,
+    palette: obsidianLegacy,
   },
   {
     id: 'negiko-slate',
@@ -123,19 +211,23 @@ export const THEMES: ThemePreset[] = [
     kind: 'dark',
     swatches: ['#11151C', '#18202C', '#38BDF8', '#E2E8F0'],
     palette: {
-      ...dark,
+      ...obsidianLegacy,
       rail: '#0C1016',
       sidebar: '#10151E',
       canvas: '#131923',
+      windowBg: '#131923',
       card: '#1A2230',
       subtle: '#161D29',
       hover: '#212B3B',
       activeRow: '#263246',
       focusRing: '#38BDF855',
       accent: '#0EA5E9',
+      accentHover: '#38BDF8',
+      onAccent: '#FFFFFF',
       jade: '#38BDF8',
       soft: '#38BDF81A',
       userBubble: '#1F2A3A',
+      agentGlow: '#93C5FD',
     },
   },
   {
@@ -144,10 +236,11 @@ export const THEMES: ThemePreset[] = [
     kind: 'dark',
     swatches: ['#1E1E2E', '#313244', '#CBA6F7', '#CDD6F4'],
     palette: {
-      ...dark,
+      ...obsidianLegacy,
       rail: '#11111B',
       sidebar: '#181825',
       canvas: '#1E1E2E',
+      windowBg: '#1E1E2E',
       card: '#242537',
       subtle: '#28293D',
       hover: '#313244',
@@ -157,11 +250,17 @@ export const THEMES: ThemePreset[] = [
       muted: '#6C7086',
       focusRing: '#CBA6F755',
       accent: '#CBA6F7',
+      accentHover: '#DEC3FA',
+      onAccent: '#11111B',
       jade: '#94E2D5',
       soft: '#CBA6F71C',
       userBubble: '#2B2C40',
       amber: '#F9E2AF',
       danger: '#F38BA8',
+      agentGlow: '#89B4FA',
+      codeBg: '#181825',
+      codeHeaderBg: '#202030',
+      terminalBg: '#181825',
     },
   },
   {
@@ -174,6 +273,7 @@ export const THEMES: ThemePreset[] = [
       rail: '#DCE0E8',
       sidebar: '#E6E9EF',
       canvas: '#EFF1F5',
+      windowBg: '#EFF1F5',
       card: '#FFFFFF',
       subtle: '#E8EBF2',
       hover: '#DDE1EA',
@@ -183,9 +283,14 @@ export const THEMES: ThemePreset[] = [
       muted: '#8C8FA1',
       focusRing: '#8839EF44',
       accent: '#8839EF',
+      accentHover: '#722ED1',
+      onAccent: '#FFFFFF',
       jade: '#179299',
       soft: '#8839EF16',
       userBubble: '#E4E7F0',
+      agentGlow: '#1E66F5',
+      codeBg: '#E6E9EF',
+      codeHeaderBg: '#DCE0E8',
     },
   },
   {
@@ -194,10 +299,11 @@ export const THEMES: ThemePreset[] = [
     kind: 'dark',
     swatches: ['#1A1B26', '#24283B', '#7AA2F7', '#C0CAF5'],
     palette: {
-      ...dark,
+      ...obsidianLegacy,
       rail: '#13141C',
       sidebar: '#16161E',
       canvas: '#1A1B26',
+      windowBg: '#1A1B26',
       card: '#212436',
       subtle: '#1F2335',
       hover: '#292E42',
@@ -207,11 +313,17 @@ export const THEMES: ThemePreset[] = [
       muted: '#565F89',
       focusRing: '#7AA2F755',
       accent: '#7AA2F7',
+      accentHover: '#96B5FA',
+      onAccent: '#13141C',
       jade: '#7DCFFF',
       soft: '#7AA2F71C',
       userBubble: '#262B41',
       amber: '#E0AF68',
       danger: '#F7768E',
+      agentGlow: '#7DCFFF',
+      codeBg: '#16161E',
+      codeHeaderBg: '#1E202E',
+      terminalBg: '#16161E',
     },
   },
   {
@@ -220,10 +332,11 @@ export const THEMES: ThemePreset[] = [
     kind: 'dark',
     swatches: ['#191724', '#1F1D2E', '#EBBCBA', '#E0DEF4'],
     palette: {
-      ...dark,
+      ...obsidianLegacy,
       rail: '#14121E',
       sidebar: '#171522',
       canvas: '#191724',
+      windowBg: '#191724',
       card: '#1F1D2E',
       subtle: '#232136',
       hover: '#2A273F',
@@ -233,11 +346,17 @@ export const THEMES: ThemePreset[] = [
       muted: '#6E6A86',
       focusRing: '#EBBCBA55',
       accent: '#EA9A97',
+      accentHover: '#F0B2B0',
+      onAccent: '#191724',
       jade: '#9CCFD8',
       soft: '#EBBCBA1C',
       userBubble: '#26233A',
       amber: '#F6C177',
       danger: '#EB6F92',
+      agentGlow: '#9CCFD8',
+      codeBg: '#151320',
+      codeHeaderBg: '#1C1A2A',
+      terminalBg: '#151320',
     },
   },
   {
@@ -246,10 +365,11 @@ export const THEMES: ThemePreset[] = [
     kind: 'dark',
     swatches: ['#2E3440', '#3B4252', '#88C0D0', '#ECEFF4'],
     palette: {
-      ...dark,
+      ...obsidianLegacy,
       rail: '#242933',
       sidebar: '#292E39',
       canvas: '#2E3440',
+      windowBg: '#2E3440',
       card: '#353C4A',
       subtle: '#3B4252',
       hover: '#434C5E',
@@ -259,11 +379,17 @@ export const THEMES: ThemePreset[] = [
       muted: '#8F9BB3',
       focusRing: '#88C0D055',
       accent: '#88C0D0',
+      accentHover: '#9FD0DF',
+      onAccent: '#242933',
       jade: '#8FBCBB',
       soft: '#88C0D01C',
       userBubble: '#3B4252',
       amber: '#EBCB8B',
       danger: '#BF616A',
+      agentGlow: '#81A1C1',
+      codeBg: '#272C36',
+      codeHeaderBg: '#303643',
+      terminalBg: '#272C36',
     },
   },
   {
@@ -272,10 +398,11 @@ export const THEMES: ThemePreset[] = [
     kind: 'dark',
     swatches: ['#282828', '#3C3836', '#FE8019', '#EBDBB2'],
     palette: {
-      ...dark,
+      ...obsidianLegacy,
       rail: '#1D2021',
       sidebar: '#222222',
       canvas: '#282828',
+      windowBg: '#282828',
       card: '#32302F',
       subtle: '#3C3836',
       hover: '#46413E',
@@ -285,11 +412,17 @@ export const THEMES: ThemePreset[] = [
       muted: '#928374',
       focusRing: '#FE801955',
       accent: '#FE8019',
+      accentHover: '#FF9844',
+      onAccent: '#1D2021',
       jade: '#8EC07C',
       soft: '#FE80191C',
       userBubble: '#3C3836',
       amber: '#FABD2F',
       danger: '#FB4934',
+      agentGlow: '#83A598',
+      codeBg: '#1D2021',
+      codeHeaderBg: '#282828',
+      terminalBg: '#1D2021',
     },
   },
   {
@@ -298,10 +431,11 @@ export const THEMES: ThemePreset[] = [
     kind: 'dark',
     swatches: ['#0D1117', '#161B22', '#2F81F7', '#E6EDF3'],
     palette: {
-      ...dark,
+      ...obsidianLegacy,
       rail: '#090C10',
       sidebar: '#0D1117',
       canvas: '#0D1117',
+      windowBg: '#0D1117',
       card: '#161B22',
       subtle: '#161B22',
       hover: '#21262D',
@@ -311,11 +445,17 @@ export const THEMES: ThemePreset[] = [
       muted: '#6E7681',
       focusRing: '#2F81F755',
       accent: '#2F81F7',
+      accentHover: '#58A6FF',
+      onAccent: '#FFFFFF',
       jade: '#3FB950',
       soft: '#2F81F71C',
       userBubble: '#1C222B',
       amber: '#D29922',
       danger: '#F85149',
+      agentGlow: '#58A6FF',
+      codeBg: '#0B0F14',
+      codeHeaderBg: '#131820',
+      terminalBg: '#0B0F14',
     },
   },
   {
@@ -328,6 +468,7 @@ export const THEMES: ThemePreset[] = [
       rail: '#E5DFCC',
       sidebar: '#EEE8D5',
       canvas: '#FDF6E3',
+      windowBg: '#FDF6E3',
       card: '#FAF3DF',
       subtle: '#F3ECD8',
       hover: '#E8E1CC',
@@ -337,11 +478,16 @@ export const THEMES: ThemePreset[] = [
       muted: '#93A1A1',
       focusRing: '#2AA19844',
       accent: '#2AA198',
+      accentHover: '#238B83',
+      onAccent: '#FFFFFF',
       jade: '#268BD2',
       soft: '#2AA19818',
       userBubble: '#EEE8D5',
       amber: '#B58900',
       danger: '#DC322F',
+      agentGlow: '#268BD2',
+      codeBg: '#EEE8D5',
+      codeHeaderBg: '#E5DFCC',
     },
   },
 ];
@@ -380,7 +526,7 @@ export const DEFAULT_UI_PREFS: UiAppearancePrefs = {
 };
 
 export const scheme = signal<Scheme>('dark');
-export const themePresetId = signal<ThemePresetId>('negiko-obsidian');
+export const themePresetId = signal<ThemePresetId>('negiko-titanium');
 export const customTheme = signal<CustomThemeOverrides>({});
 export const uiPrefs = signal<UiAppearancePrefs>({ ...DEFAULT_UI_PREFS });
 
@@ -397,12 +543,80 @@ export function chatMaxWidth(): number | undefined {
 export function cornerRadiusPx(base = 10): number {
   const style = uiPrefs().cornerRadius;
   if (style === 'sharp') return Math.max(4, Math.round(base * 0.6));
-  if (style === 'rounded') return Math.round(base * 1.4);
+  if (style === 'rounded') return Math.round(base * 1.35);
   return base;
 }
 
-/** Background painted by the native Negiko terminal renderer (negiko-term palette BG). */
-export const TERMINAL_BG = '#171B22';
+/** Default background painted by the native Negiko terminal renderer (Titanium dark). */
+export const TERMINAL_BG = '#111418';
+
+const TERMINAL_ANSI_DARK: readonly string[] = [
+  '#1A1D24',
+  '#F87171',
+  '#6EE7B7',
+  '#FBBF24',
+  '#93C5FD',
+  '#C4B5FD',
+  '#5EEAD4',
+  '#CBD5E1',
+  '#64748B',
+  '#FCA5A5',
+  '#A7F3D0',
+  '#FDE68A',
+  '#BFDBFE',
+  '#DDD6FE',
+  '#99F6E4',
+  '#F8FAFC',
+];
+
+const TERMINAL_ANSI_LIGHT: readonly string[] = [
+  '#1E293B',
+  '#DC2626',
+  '#15803D',
+  '#B45309',
+  '#1D4ED8',
+  '#7E22CE',
+  '#0E7490',
+  '#475569',
+  '#64748B',
+  '#EF4444',
+  '#16A34A',
+  '#D97706',
+  '#2563EB',
+  '#9333EA',
+  '#0891B2',
+  '#0F172A',
+];
+
+let terminalPaletteCache: {
+  palette: Palette;
+  light: boolean;
+  sync: boolean;
+  json: string;
+} | null = null;
+
+/**
+ * Serialized runtime GPU terminal palette synchronized with the active theme,
+ * light/dark mode, and `uiPrefs().syncTerminalTheme`.
+ */
+export function terminalPaletteJson(): string {
+  const pal = colors();
+  const light = isLightMode();
+  const sync = uiPrefs().syncTerminalTheme;
+  const cached = terminalPaletteCache;
+  if (cached && cached.palette === pal && cached.light === light && cached.sync === sync) {
+    return cached.json;
+  }
+  const useLightTerminal = light && sync;
+  const bg = pal.terminalBg;
+  const fg = useLightTerminal ? pal.ink : light ? '#E4E8F0' : pal.ink;
+  const cursor = useLightTerminal ? pal.accent : light ? '#E2E8F0' : pal.accent;
+  const selection = useLightTerminal ? '#CBD5E1' : '#2E3B4E';
+  const ansi = useLightTerminal ? TERMINAL_ANSI_LIGHT : TERMINAL_ANSI_DARK;
+  const json = JSON.stringify({ bg, fg, cursor, selection, ansi });
+  terminalPaletteCache = { palette: pal, light, sync, json };
+  return json;
+}
 
 /** Older builds stored the terminal theme under its pre-rename id. */
 function migratePresetId(id: string | null | undefined): string | null | undefined {
@@ -414,6 +628,7 @@ let paletteCache: {
   mode: Scheme;
   system: string;
   custom: CustomThemeOverrides;
+  syncTerminal: boolean;
   value: Palette;
 } | null = null;
 
@@ -427,70 +642,107 @@ export const colors = (): Palette => {
   const mode = scheme();
   const system = mode === 'system' ? colorScheme() : '';
   const custom = customTheme();
+  const syncTerminal = uiPrefs().syncTerminalTheme;
   const c = paletteCache;
-  if (c && c.preset === presetId && c.mode === mode && c.system === system && c.custom === custom) {
+  if (
+    c &&
+    c.preset === presetId &&
+    c.mode === mode &&
+    c.system === system &&
+    c.custom === custom &&
+    c.syncTerminal === syncTerminal
+  ) {
     return c.value;
   }
-  const value = buildPalette(presetId, mode, custom);
-  paletteCache = { preset: presetId, mode, system, custom, value };
+  const value = buildPalette(presetId, mode, custom, syncTerminal);
+  paletteCache = { preset: presetId, mode, system, custom, syncTerminal, value };
   return value;
 };
 
-function buildPalette(presetId: ThemePresetId, mode: Scheme, ov: CustomThemeOverrides): Palette {
+export function isLightMode(): boolean {
+  const mode = scheme();
+  if (mode === 'light') return true;
+  if (mode === 'system') return colorScheme() === 'light';
+  return false;
+}
+
+function buildPalette(
+  presetId: ThemePresetId,
+  mode: Scheme,
+  ov: CustomThemeOverrides,
+  syncTerminal: boolean,
+): Palette {
   const preset = THEMES.find((t) => t.id === presetId) ?? THEMES[0];
   let base: Palette;
+  let effectiveLight = false;
+
   if (mode === 'light') {
-    base = preset.kind === 'light' ? preset.palette : light;
+    base = preset.kind === 'light' ? preset.palette : titaniumLight;
+    effectiveLight = true;
   } else if (mode === 'system') {
     const sysLight = colorScheme() === 'light';
+    effectiveLight = sysLight;
     base = sysLight
       ? preset.kind === 'light'
         ? preset.palette
-        : light
+        : titaniumLight
       : preset.kind === 'dark'
         ? preset.palette
-        : dark;
+        : titaniumDark;
   } else if (mode === 'soft-dark') {
-    const src = preset.kind === 'dark' ? preset.palette : dark;
+    const src = preset.kind === 'dark' ? preset.palette : titaniumDark;
     base = {
       ...src,
-      rail: '#171920',
-      sidebar: '#1B1D26',
-      canvas: '#1F222C',
-      card: '#262A36',
-      subtle: '#232631',
-      hover: '#2D3140',
-      activeRow: '#333849',
+      rail: '#14171D',
+      sidebar: '#171B22',
+      canvas: '#1B1F27',
+      windowBg: preset.id === 'negiko-titanium' ? '#14171D' : '#1B1F27',
+      card: '#222731',
+      subtle: '#1F242D',
+      hover: '#FFFFFF0F',
+      activeRow: '#FFFFFF18',
+      codeBg: '#161A21',
+      codeHeaderBg: '#1C2029',
     };
   } else {
-    base = preset.kind === 'dark' ? preset.palette : preset.palette;
+    base = preset.kind === 'dark' ? preset.palette : titaniumDark;
   }
 
-  const accent = isValidHex(ov.accent) ? ov.accent.trim() : base.accent;
+  const customAccent = isValidHex(ov.accent) ? ov.accent.trim() : null;
+  const accent = customAccent ?? base.accent;
+  const accentHover = customAccent ?? base.accentHover;
+  const onAccent = customAccent ? contrastInkForHex(customAccent) : base.onAccent;
   const canvas = isValidHex(ov.canvas) ? ov.canvas.trim() : base.canvas;
   const card = isValidHex(ov.card) ? ov.card.trim() : base.card;
+  const windowBg = isValidHex(ov.canvas) ? ov.canvas.trim() : base.windowBg;
   const line =
     ov.borderContrast === 'high'
-      ? base.ink === dark.ink || preset.kind === 'dark'
-        ? '#FFFFFF28'
-        : '#00000028'
+      ? effectiveLight
+        ? '#00000028'
+        : '#FFFFFF28'
       : ov.borderContrast === 'subtle'
-        ? base.ink === dark.ink || preset.kind === 'dark'
-          ? '#FFFFFF0B'
-          : '#0000000B'
+        ? effectiveLight
+          ? '#0000000A'
+          : '#FFFFFF0A'
         : base.line;
+
+  const terminalBg = effectiveLight && syncTerminal ? base.codeBg : base.terminalBg;
 
   return {
     ...base,
     accent,
-    jade: isValidHex(ov.accent) ? ov.accent.trim() : base.jade,
-    focusRing: isValidHex(ov.accent) ? `${ov.accent.trim()}55` : base.focusRing,
-    soft: isValidHex(ov.accent) ? `${ov.accent.trim()}1A` : base.soft,
+    accentHover,
+    onAccent,
+    jade: customAccent ?? base.jade,
+    focusRing: customAccent ? `${customAccent}55` : base.focusRing,
+    soft: customAccent ? `${customAccent}1A` : base.soft,
     canvas,
+    windowBg,
     card,
     line,
+    terminalBg,
   };
-};
+}
 
 export function appearance(value: Scheme) {
   setColorScheme(value === 'soft-dark' ? 'dark' : value);
@@ -502,7 +754,8 @@ export function applyThemePreset(id: ThemePresetId) {
   const preset = THEMES.find((t) => t.id === id);
   if (!preset) return;
   themePresetId.set(id);
-  const nextScheme: Scheme = preset.kind === 'light' ? 'light' : scheme() === 'soft-dark' ? 'soft-dark' : 'dark';
+  const nextScheme: Scheme =
+    preset.kind === 'light' ? 'light' : scheme() === 'soft-dark' ? 'soft-dark' : 'dark';
   scheme.set(nextScheme);
   setColorScheme(preset.kind);
   void Storage.setItem('negiko.theme.preset', id);

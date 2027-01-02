@@ -14,6 +14,50 @@ use std::{
     },
 };
 
+fn parse_rgba(v: &Value) -> Result<[u8; 4], String> {
+    if let Some(s) = v.as_str() {
+        let Some(hex) = s.trim().strip_prefix('#') else {
+            return Err(format!("invalid hex color (expected #RGB/#RRGGBB/#RRGGBBAA): {s}"));
+        };
+        let bytes = match hex.len() {
+            3 => {
+                let r = u8::from_str_radix(&hex[0..1], 16).map_err(|e| e.to_string())?;
+                let g = u8::from_str_radix(&hex[1..2], 16).map_err(|e| e.to_string())?;
+                let b = u8::from_str_radix(&hex[2..3], 16).map_err(|e| e.to_string())?;
+                [r * 17, g * 17, b * 17, 255]
+            }
+            6 => {
+                let r = u8::from_str_radix(&hex[0..2], 16).map_err(|e| e.to_string())?;
+                let g = u8::from_str_radix(&hex[2..4], 16).map_err(|e| e.to_string())?;
+                let b = u8::from_str_radix(&hex[4..6], 16).map_err(|e| e.to_string())?;
+                [r, g, b, 255]
+            }
+            8 => {
+                let r = u8::from_str_radix(&hex[0..2], 16).map_err(|e| e.to_string())?;
+                let g = u8::from_str_radix(&hex[2..4], 16).map_err(|e| e.to_string())?;
+                let b = u8::from_str_radix(&hex[4..6], 16).map_err(|e| e.to_string())?;
+                let a = u8::from_str_radix(&hex[6..8], 16).map_err(|e| e.to_string())?;
+                [r, g, b, a]
+            }
+            _ => return Err(format!("invalid hex color: {s}")),
+        };
+        return Ok(bytes);
+    }
+    if let Some(arr) = v.as_array()
+        && (arr.len() == 3 || arr.len() == 4)
+    {
+        let chan = |idx: usize| -> Result<u8, String> {
+            let n = arr[idx]
+                .as_u64()
+                .ok_or_else(|| "color channel must be 0..=255".to_owned())?;
+            u8::try_from(n).map_err(|_| "color channel out of range".to_owned())
+        };
+        let a = if arr.len() == 4 { chan(3)? } else { 255 };
+        return Ok([chan(0)?, chan(1)?, chan(2)?, a]);
+    }
+    Err("expected #RRGGBB hex string or [r,g,b(,a)] array".to_owned())
+}
+
 type Grid = Mutex<ScreenState>;
 
 #[derive(JsObject)]
@@ -69,7 +113,13 @@ impl TerminalBuffer {
     }
     /// Feed raw PTY output.
     pub fn process(&mut self, bytes: Vec<u8>) {
-        self.screen().process(&bytes)
+        let mut s = self.screen();
+        s.process(&bytes);
+        let _ = s.take_response();
+    }
+    /// Allow Kitty `t=f` / `t=t` local file loading (only enabled for trusted local PTYs).
+    pub fn set_allow_local_files(&mut self, allow: bool) {
+        self.screen().set_allow_local_files(allow);
     }
     /// Change the visible grid dimensions with history reflow.
     pub fn resize(&mut self, rows: u16, cols: u16) -> Result<(), String> {
@@ -106,7 +156,57 @@ impl TerminalBuffer {
     pub fn set_zoom(&mut self, zoom: f32) {
         self.screen().set_zoom(zoom)
     }
-    /// Reset the grid and its scrollback without changing zoom or dimensions.
+    /// Swap the runtime GPU/VT terminal palette from a JSON object (`bg`/`background`, `fg`/`foreground`, `cursor`, `selection`, `ansi[16]`).
+    pub fn set_palette(&mut self, palette_json: String) -> Result<(), String> {
+        let v: Value = serde_json::from_str(&palette_json).map_err(error)?;
+        let obj = v
+            .as_object()
+            .ok_or_else(|| "palette must be a JSON object".to_owned())?;
+        let mut pal = *self.screen().palette();
+        if let Some(bg) = obj.get("bg").or_else(|| obj.get("background")) {
+            pal.bg = parse_rgba(bg)?;
+        }
+        if let Some(fg) = obj.get("fg").or_else(|| obj.get("foreground")) {
+            pal.fg = parse_rgba(fg)?;
+        }
+        if let Some(cursor) = obj.get("cursor") {
+            pal.cursor = parse_rgba(cursor)?;
+        }
+        if let Some(selection) = obj.get("selection") {
+            pal.selection = parse_rgba(selection)?;
+        }
+        if let Some(ansi) = obj.get("ansi") {
+            let list = ansi
+                .as_array()
+                .ok_or_else(|| "palette.ansi must be an array of 16 colors".to_owned())?;
+            if list.len() != 16 {
+                return Err(format!("palette.ansi must have 16 entries, got {}", list.len()));
+            }
+            for (idx, item) in list.iter().enumerate() {
+                pal.ansi[idx] = parse_rgba(item)?;
+            }
+        }
+        self.screen().set_palette(pal);
+        Ok(())
+    }
+    /// Set the default cursor shape (`block` | `bar` | `underline`) used when DECSCUSR is not overridden.
+    pub fn set_default_cursor_shape(&mut self, shape: String) {
+        let parsed = match shape.trim().to_ascii_lowercase().as_str() {
+            "bar" | "beam" => CursorShape::Bar,
+            "underline" => CursorShape::Underline,
+            _ => CursorShape::Block,
+        };
+        self.screen().set_default_cursor_shape(parsed);
+    }
+    /// Toggle visual cursor blink hide without mutating guest DECTCEM (?25h/?25l).
+    pub fn set_cursor_blink_hidden(&mut self, hidden: bool) {
+        self.screen().set_cursor_blink_hidden(hidden);
+    }
+    /// Set maximum retained scrollback history lines (preserved across clear/restore).
+    pub fn set_scrollback_limit(&mut self, lines: u32) {
+        self.screen().set_scrollback_limit(lines as usize);
+    }
+    /// Reset the grid and its scrollback without changing zoom, palette, cursor shape, scrollback limit, or dimensions.
     pub fn clear(&mut self) {
         self.screen().clear()
     }
@@ -119,6 +219,11 @@ impl TerminalBuffer {
         let mut next = ScreenSnapshot::decode(&bytes).map_err(error)?.into_state();
         let mut screen = self.screen();
         next.set_zoom(screen.zoom());
+        next.set_palette(*screen.palette());
+        next.set_default_cursor_shape(screen.default_cursor_shape());
+        next.set_cursor_blink_hidden(screen.cursor_blink_hidden());
+        next.set_scrollback_limit(screen.scrollback_limit());
+        next.set_allow_local_files(screen.allow_local_files());
         *screen = next;
         Ok(())
     }
@@ -163,6 +268,26 @@ impl TerminalBuffer {
     /// Whether the running program enabled bracketed paste mode (DECSET 2004).
     pub fn bracketed_paste(&self) -> bool {
         self.screen().bracketed_paste()
+    }
+    /// Whether the terminal is currently displaying the alternate screen buffer (DECSET 1049/47/1047).
+    pub fn is_alt_screen(&self) -> bool {
+        self.screen().is_alt_screen()
+    }
+    /// Whether DECCKM application cursor keys mode (DECSET 1) is enabled.
+    pub fn app_cursor(&self) -> bool {
+        self.screen().app_cursor()
+    }
+    /// Whether any VT/SGR mouse reporting mode (1000/1002/1003) is enabled.
+    pub fn mouse_reporting(&self) -> bool {
+        self.screen().mouse_reporting()
+    }
+    /// Whether DECSET 1004 focus in/out event reporting is enabled.
+    pub fn focus_events(&self) -> bool {
+        self.screen().focus_events()
+    }
+    /// Active Kitty keyboard protocol enhancement flags (CSI > flags u).
+    pub fn keyboard_flags(&self) -> u32 {
+        self.screen().keyboard_flags()
     }
     /// Encode a mouse event when mouse reporting is active (Shift bypasses reporting).
     #[allow(clippy::too_many_arguments)]
@@ -230,6 +355,11 @@ impl TerminalBuffer {
             "cursor_shape": shape,
             "visible": s.cursor_visible(),
             "bracketed_paste": s.bracketed_paste(),
+            "alt_screen": s.is_alt_screen(),
+            "app_cursor": s.app_cursor(),
+            "mouse_reporting": s.mouse_reporting(),
+            "focus_events": s.focus_events(),
+            "keyboard_flags": s.keyboard_flags(),
             "shell_cwd": s.shell_cwd(),
             "last_exit_code": s.last_exit_code(),
             "last_command_id": s.last_command_id(),

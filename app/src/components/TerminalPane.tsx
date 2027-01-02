@@ -1,4 +1,4 @@
-import { colors, TERMINAL_BG } from '../theme';
+import { colors, terminalPaletteJson } from '../theme';
 import { t } from '../i18n';
 import {
   Clipboard,
@@ -6,6 +6,7 @@ import {
   Text,
   View,
   signal,
+  effect,
   cleanup,
   keymap,
   openUrl,
@@ -45,6 +46,15 @@ const keys: Record<string, string> = {
   delete: '\x1b[3~',
   pageup: '\x1b[5~',
   pagedown: '\x1b[6~',
+};
+
+const appCursorKeys: Record<string, string> = {
+  up: '\x1bOA',
+  down: '\x1bOB',
+  right: '\x1bOC',
+  left: '\x1bOD',
+  home: '\x1bOH',
+  end: '\x1bOF',
 };
 
 type LinkHit = {
@@ -132,19 +142,83 @@ export function TerminalPane(props: {
   let input: InputRef | undefined,
     anchor: Point | undefined,
     unbind: (() => void) | undefined,
+    alive = true,
     focused = false,
     composing = false,
     modHeld = false,
+    mouseCaptured = false,
+    lastMouseCell: Point | null = null,
+    lastHoverCell: Point | null = null,
     lastClickAt = 0,
     lastClickCell: Point | null = null,
-    clickCount = 0;
+    clickCount = 0,
+    userZoom = 1,
+    lastAppliedZoom = p.screen().zoom || 1,
+    pinchBaseZoom: number | null = null,
+    pinchScale = 1,
+    blinkTimer: number | undefined,
+    blinkHidden = false;
 
+  function setBlinkHidden(next: boolean, shouldPaint = true) {
+    if (blinkHidden === next) return;
+    blinkHidden = next;
+    grid.setCursorBlinkHidden(next);
+    if (shouldPaint && alive) p.paint();
+  }
+  function stopBlink(shouldPaint = true) {
+    clearInterval(blinkTimer);
+    blinkTimer = undefined;
+    setBlinkHidden(false, shouldPaint);
+  }
+  function resetBlink(deferPaint = false) {
+    clearInterval(blinkTimer);
+    blinkTimer = undefined;
+    if (blinkHidden) {
+      blinkHidden = false;
+      grid.setCursorBlinkHidden(false);
+      if (alive) {
+        if (deferPaint) {
+          queueMicrotask(() => {
+            if (alive) p.paint();
+          });
+        } else {
+          p.paint();
+        }
+      }
+    }
+    if (alive && focused && s.w.terminalPrefs().cursorBlink) {
+      blinkTimer = setInterval(() => {
+        if (!alive || !focused || !s.w.terminalPrefs().cursorBlink) {
+          stopBlink();
+          return;
+        }
+        setBlinkHidden(!blinkHidden);
+      }, 530);
+    }
+  }
+  function sendModifiedKey(kind: 'shift+enter' | 'alt+enter' | 'shift+tab') {
+    if (composing) return;
+    resetBlink();
+    if (kind === 'shift+enter') {
+      s.type(p, grid.keyboardFlags() > 0 ? '\x1b[13;2u' : '\n');
+    } else if (kind === 'alt+enter') {
+      s.type(p, grid.keyboardFlags() > 0 ? '\x1b[13;3u' : '\x1b\r');
+    } else {
+      s.type(p, '\x1b[Z');
+    }
+  }
   function special(stroke: string) {
     if (stroke === 'tab' && ghostCmd()) {
       acceptGhostCommand();
       return;
     }
-    if (!composing && keys[stroke]) s.type(p, keys[stroke]);
+    if (!composing) {
+      const seq = (grid.appCursor() && appCursorKeys[stroke]) || keys[stroke];
+      if (seq) {
+        resetBlink();
+        s.type(p, seq);
+      }
+    }
   }
   function blur() {
     unbind?.();
@@ -209,6 +283,9 @@ export function TerminalPane(props: {
     // only for this focused input. Leave Compose and OS paste to the IME.
     const bindings: Record<string, () => void> = {};
     for (const k of Object.keys(keys)) bindings[k] = () => special(k);
+    bindings['shift+enter'] = () => sendModifiedKey('shift+enter');
+    bindings['alt+enter'] = () => sendModifiedKey('alt+enter');
+    bindings['shift+tab'] = () => sendModifiedKey('shift+tab');
     bindings['shift+pageup'] = () => scroll(p.screen().size[0]);
     bindings['shift+pagedown'] = () => scroll(-p.screen().size[0]);
     bindings['mod+='] = bindings['mod+shift+='] = () => zoom(1);
@@ -234,14 +311,53 @@ export function TerminalPane(props: {
   }
   let reset: number | undefined;
   cleanup(() => {
+    alive = false;
     clearTimeout(reset);
+    stopBlink(false);
     blur();
+  });
+  effect(() => {
+    const pal = terminalPaletteJson();
+    const prefs = s.w.terminalPrefs();
+    const configChanged = p.syncTerminalConfig(pal, prefs.cursorStyle, prefs.scrollbackLines);
+    const nextZoom = Math.max(0.55, Math.min(3.0, ((prefs.fontSize || 13) / 13) * userZoom));
+    const zoomChanged = Math.abs(nextZoom - lastAppliedZoom) > 0.001;
+    if (zoomChanged) {
+      grid.setZoom(nextZoom);
+      lastAppliedZoom = nextZoom;
+    }
+    if (configChanged || zoomChanged) {
+      queueMicrotask(() => {
+        if (!alive) return;
+        p.paint();
+        if (zoomChanged && width > 0 && height > 0) {
+          layout(width, height);
+        }
+      });
+    }
+  });
+  effect(() => {
+    const shouldBlink = s.w.terminalPrefs().cursorBlink;
+    if (!focused || !shouldBlink) {
+      clearInterval(blinkTimer);
+      blinkTimer = undefined;
+      if (blinkHidden) {
+        blinkHidden = false;
+        grid.setCursorBlinkHidden(false);
+        queueMicrotask(() => {
+          if (alive) p.paint();
+        });
+      }
+    } else {
+      resetBlink(true);
+    }
   });
   // A single platform tick can contain several cumulative edits before the
   // controlled value is flushed. Forward only the newly committed suffix.
   function commit(text: string) {
     const prior = edit();
     edit.set(text);
+    resetBlink();
     s.type(p, text.startsWith(prior) ? text.slice(prior.length) : text);
     clearTimeout(reset);
     reset = setTimeout(() => edit.set(''), 50);
@@ -262,11 +378,17 @@ export function TerminalPane(props: {
     p.paint();
     input?.focus();
   }
-  function zoom(step: number) {
-    grid.setZoom(step ? Math.round(p.screen().zoom * 10 + step) / 10 : 1);
+  function applyZoom() {
+    const next = Math.max(0.55, Math.min(3.0, ((s.w.terminalPrefs().fontSize || 13) / 13) * userZoom));
+    grid.setZoom(next);
+    lastAppliedZoom = next;
     p.selection.set(null);
     p.paint();
     layout(width, height);
+  }
+  function zoom(step: number) {
+    userZoom = step ? Math.max(0.5, Math.min(2.5, Math.round(userZoom * 10 + step) / 10)) : 1;
+    applyZoom();
   }
   function layout(w: number, h: number) {
     width = w;
@@ -344,7 +466,7 @@ export function TerminalPane(props: {
   };
 
   return (
-    <View style={{ flex: 1, minHeight: 0, backgroundColor: TERMINAL_BG }}>
+    <View style={{ flex: 1, minHeight: 0, backgroundColor: colors().terminalBg }}>
       <ContextMenu
         open={menuOpen()}
         onOpenChange={(e) => menuOpen.set(e.open)}
@@ -361,7 +483,7 @@ export function TerminalPane(props: {
             style={{
               flex: 1,
               minHeight: 0,
-              backgroundColor: TERMINAL_BG,
+              backgroundColor: colors().terminalBg,
               paddingHorizontal: 10,
               paddingVertical: 6,
               borderWidth: dragOver() ? 1 : 0,
@@ -373,7 +495,7 @@ export function TerminalPane(props: {
               style={{
                 flex: 1,
                 minHeight: 0,
-                backgroundColor: TERMINAL_BG,
+                backgroundColor: colors().terminalBg,
                 overflow: 'hidden',
               }}
               onFileDragEnter={() => dragOver.set(true)}
@@ -384,12 +506,107 @@ export function TerminalPane(props: {
                 if (text) handlePaste(text + ' ');
               }}
               onLayout={(e) => layout(e.bounds.size.width, e.bounds.size.height)}
+              onPinch={(e) => {
+                if (e.phase === 'start' || pinchBaseZoom === null) {
+                  pinchBaseZoom = userZoom;
+                  pinchScale = 1;
+                }
+                if (e.delta !== 0) {
+                  pinchScale = Math.max(0.25, Math.min(4, pinchScale * (1 + e.delta)));
+                  userZoom = Math.max(0.5, Math.min(2.5, pinchBaseZoom * pinchScale));
+                  applyZoom();
+                }
+                if (e.phase === 'end') {
+                  pinchBaseZoom = null;
+                  pinchScale = 1;
+                }
+              }}
               onWheel={(e) => {
                 remainder -=
                   e.deltaMode === 'lines' ? e.delta.y * 3 : e.delta.y / p.screen().cell[1];
                 const rows = Math.trunc(remainder);
                 remainder -= rows;
+                if (!rows) return;
+                if (!e.modifiers.shift && grid.mouseReporting()) {
+                  const pt = grid.cellAt(e.position.x, e.position.y) as Point;
+                  const one = grid.encodeMouse(
+                    rows > 0 ? 'wheel_up' : 'wheel_down',
+                    0,
+                    pt[0],
+                    pt[1],
+                    false,
+                    !!e.modifiers.alt,
+                    !!e.modifiers.control,
+                  );
+                  if (one.length > 0) {
+                    const count = Math.min(12, Math.abs(rows));
+                    const merged = new Uint8Array(one.length * count);
+                    for (let i = 0; i < count; i++) merged.set(one, i * one.length);
+                    s.typeBytes(p, merged);
+                  }
+                  return;
+                }
+                if (!e.modifiers.shift && grid.isAltScreen()) {
+                  const arrow =
+                    rows > 0
+                      ? grid.appCursor()
+                        ? '\x1bOA'
+                        : '\x1b[A'
+                      : grid.appCursor()
+                        ? '\x1bOB'
+                        : '\x1b[B';
+                  s.type(p, arrow.repeat(Math.min(8, Math.abs(rows))));
+                  return;
+                }
                 scroll(rows);
+              }}
+              onMouseMove={(e) => {
+                if (mouseCaptured || e.modifiers.shift || !grid.mouseReporting()) return;
+                const pt = grid.cellAt(e.position.x, e.position.y) as Point;
+                if (lastHoverCell && lastHoverCell[0] === pt[0] && lastHoverCell[1] === pt[1]) {
+                  return;
+                }
+                lastHoverCell = pt;
+                const bytes = grid.encodeMouse(
+                  'move',
+                  255,
+                  pt[0],
+                  pt[1],
+                  false,
+                  !!e.modifiers.alt,
+                  !!e.modifiers.control,
+                );
+                if (bytes.length > 0) s.typeBytes(p, new Uint8Array(bytes));
+              }}
+              onAuxClick={(e) => {
+                if (e.button !== 'middle' || e.modifiers.shift || !grid.mouseReporting()) return;
+                focusThisPane();
+                input?.focus();
+                const pt = grid.cellAt(e.position.x, e.position.y) as Point;
+                const down = grid.encodeMouse(
+                  'press',
+                  1,
+                  pt[0],
+                  pt[1],
+                  false,
+                  !!e.modifiers.alt,
+                  !!e.modifiers.control,
+                );
+                const up = grid.encodeMouse(
+                  'release',
+                  1,
+                  pt[0],
+                  pt[1],
+                  false,
+                  !!e.modifiers.alt,
+                  !!e.modifiers.control,
+                );
+                if (down.length > 0 || up.length > 0) {
+                  const merged = new Uint8Array(down.length + up.length);
+                  merged.set(down, 0);
+                  merged.set(up, down.length);
+                  s.typeBytes(p, merged);
+                }
               }}
               onPress={() => input?.focus()}
               onStartShouldSetResponder={() => true}
@@ -399,6 +616,23 @@ export function TerminalPane(props: {
                 const pt = point(e);
                 if (modHeld && tryOpenLink(pt)) {
                   anchor = undefined;
+                  return true;
+                }
+                if (!e.modifiers.shift && grid.mouseReporting()) {
+                  mouseCaptured = true;
+                  lastMouseCell = pt;
+                  anchor = undefined;
+                  p.selection.set(null);
+                  const bytes = grid.encodeMouse(
+                    'press',
+                    0,
+                    pt[0],
+                    pt[1],
+                    false,
+                    !!e.modifiers.alt,
+                    !!e.modifiers.control,
+                  );
+                  if (bytes.length > 0) s.typeBytes(p, new Uint8Array(bytes));
                   return true;
                 }
                 const now = Date.now();
@@ -430,13 +664,55 @@ export function TerminalPane(props: {
                 p.selection.set(null);
                 return true;
               }}
-              onResponderMove={move}
+              onResponderMove={(e) => {
+                if (mouseCaptured) {
+                  const pt = point(e);
+                  if (
+                    !lastMouseCell ||
+                    lastMouseCell[0] !== pt[0] ||
+                    lastMouseCell[1] !== pt[1]
+                  ) {
+                    lastMouseCell = pt;
+                    const bytes = grid.encodeMouse(
+                      'move',
+                      0,
+                      pt[0],
+                      pt[1],
+                      !!e.modifiers.shift,
+                      !!e.modifiers.alt,
+                      !!e.modifiers.control,
+                    );
+                    if (bytes.length > 0) s.typeBytes(p, new Uint8Array(bytes));
+                  }
+                  return;
+                }
+                move(e);
+              }}
               onResponderRelease={(e) => {
+                if (mouseCaptured) {
+                  mouseCaptured = false;
+                  lastMouseCell = null;
+                  const pt = point(e);
+                  const bytes = grid.encodeMouse(
+                    'release',
+                    0,
+                    pt[0],
+                    pt[1],
+                    !!e.modifiers.shift,
+                    !!e.modifiers.alt,
+                    !!e.modifiers.control,
+                  );
+                  if (bytes.length > 0) s.typeBytes(p, new Uint8Array(bytes));
+                  queueMicrotask(() => input?.focus());
+                  return;
+                }
                 if (anchor && p.selection()) move(e);
                 anchor = undefined;
                 queueMicrotask(() => input?.focus());
               }}
               onResponderTerminate={() => {
+                mouseCaptured = false;
+                lastMouseCell = null;
                 anchor = undefined;
               }}
             >
@@ -461,14 +737,24 @@ export function TerminalPane(props: {
                 pasteBehavior="report"
                 onPaste={(e) => handlePaste(e.text)}
                 onFocus={() => {
+                  const wasFocused = focused;
                   focused = true;
                   focusThisPane();
                   bind();
+                  resetBlink();
+                  if (!wasFocused && grid.focusEvents()) {
+                    s.type(p, '\x1b[I');
+                  }
                 }}
                 onBlur={() => {
+                  const wasFocused = focused;
                   focused = false;
                   modHeld = false;
                   blur();
+                  stopBlink();
+                  if (wasFocused && grid.focusEvents()) {
+                    s.type(p, '\x1b[O');
+                  }
                 }}
                 onCompositionChange={(e) => {
                   composing = e.composing;
@@ -490,6 +776,18 @@ export function TerminalPane(props: {
                       cancelPendingPaste();
                       return;
                     }
+                  }
+                  if (k === 'enter' && e.modifiers.shift) {
+                    sendModifiedKey('shift+enter');
+                    return;
+                  }
+                  if (k === 'enter' && e.modifiers.alt) {
+                    sendModifiedKey('alt+enter');
+                    return;
+                  }
+                  if (k === 'tab' && e.modifiers.shift) {
+                    sendModifiedKey('shift+tab');
+                    return;
                   }
                   special(e.modifiers.control ? 'ctrl+' + k : k);
                 }}
@@ -792,7 +1090,7 @@ export function TerminalPane(props: {
             backgroundColor: colors().sidebar,
           }}
         >
-          <Icon name="wand" size={12.5} color="#A78BFA" />
+          <Icon name="wand" size={12.5} color={colors().agentGlow} />
           <Text
             style={{
               fontFamily: 'monospace',

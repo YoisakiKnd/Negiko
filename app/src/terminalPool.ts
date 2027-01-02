@@ -1,4 +1,4 @@
-import { signal, type Signal } from 'nsh';
+import { signal, Storage, type Signal } from 'nsh';
 import {
   Pane,
   pruneLeaf,
@@ -7,10 +7,43 @@ import {
   treeContains,
   updateRatioInTree,
   type SplitAxis,
+  type SplitNode,
   type StudioTab,
 } from './studio';
 import { uuid, type CommandBlock, type Mode, type PtySessionInfo } from './types';
 import type { Workspace } from './workspace';
+
+type SavedTerminalLeaf = {
+  kind: 'leaf';
+  node: string;
+  cwd: string;
+  sshHostId?: string | null;
+  title?: string | null;
+  renamed?: boolean;
+};
+
+type SavedTerminalNode =
+  | SavedTerminalLeaf
+  | {
+      kind: 'split';
+      id: string;
+      axis: SplitAxis;
+      ratio: number;
+      first: SavedTerminalNode;
+      second: SavedTerminalNode;
+    };
+
+type SavedTerminalTab = {
+  customTitle: string | null;
+  pinned: boolean;
+  active: boolean;
+  tree: SavedTerminalNode;
+};
+
+type SavedTerminalState = {
+  version: 1;
+  tabs: SavedTerminalTab[];
+};
 
 export type TerminalSessionEntry = {
   sessionId: string;
@@ -56,8 +89,257 @@ export class TerminalPool {
   readonly inlineAiBlock = signal<{ sessionId: string; block: CommandBlock } | null>(null);
   private readonly mirrorOutputs = new Map<string, string>();
   private activationSeq = 0;
+  private readonly loadedModes = new Set<Mode>();
+  private readonly restoringModes = new Set<Mode>();
+  private readonly restoredNodes = new Set<string>();
+  private readonly restoringNodes = new Set<string>();
+  private readonly savedCache = new Map<Mode, SavedTerminalTab[]>();
+  private readonly saveTimers = new Map<Mode, number>();
+  private resetting = false;
 
   constructor(readonly w: Workspace) {}
+
+  private storageKey(mode: Mode): string | null {
+    if (mode === 'Local') return 'negiko.terminal.tabs.local';
+    const acct = this.w.account();
+    if (!acct) return null;
+    return 'negiko.terminal.tabs.cloud.' + encodeURIComponent(this.w.origin()) + '.' + acct.id;
+  }
+
+  private serializeTree(mode: Mode, node: SplitNode): SavedTerminalNode | null {
+    if (node.kind === 'leaf') {
+      const entry = this.get(node.paneId);
+      const pane = entry?.pane ?? this.paneBySessionId(node.paneId);
+      if (!pane || pane.mode !== mode || !pane.standalonePty || pane.closed()) return null;
+      const ptyKind = entry?.kind ?? pane.ptyKind ?? 'shell';
+      if (ptyKind !== 'shell') return null;
+      return {
+        kind: 'leaf',
+        node: pane.node,
+        cwd: pane.meta().shell_cwd || entry?.cwd || pane.cwd,
+        sshHostId: pane.sshHostId ?? null,
+        title: pane.renamed ? pane.title() : null,
+        renamed: pane.renamed || undefined,
+      };
+    }
+    const first = this.serializeTree(mode, node.first);
+    const second = this.serializeTree(mode, node.second);
+    if (!first && !second) return null;
+    if (!first) return second;
+    if (!second) return first;
+    return {
+      kind: 'split',
+      id: node.id,
+      axis: node.axis,
+      ratio: node.ratio,
+      first,
+      second,
+    };
+  }
+
+  private serializeMode(mode: Mode): SavedTerminalTab[] {
+    const activeId = this.activeTabId();
+    const out: SavedTerminalTab[] = [];
+    for (const tab of this.tabs()) {
+      const tree = this.serializeTree(mode, tab.tree);
+      if (!tree) continue;
+      out.push({
+        customTitle: tab.customTitle,
+        pinned: tab.pinned,
+        active: tab.id === activeId,
+        tree,
+      });
+    }
+    return out;
+  }
+
+  private saveNow(mode: Mode) {
+    if (this.resetting || this.restoringModes.has(mode)) return;
+    const key = this.storageKey(mode);
+    if (!key) return;
+    const pending = this.saveTimers.get(mode);
+    if (pending !== undefined) {
+      clearTimeout(pending);
+      this.saveTimers.delete(mode);
+    }
+    const tabs = this.serializeMode(mode);
+    if (tabs.length === 0 && !this.loadedModes.has(mode)) return;
+    this.savedCache.set(mode, tabs);
+    const payload: SavedTerminalState = { version: 1, tabs };
+    void Storage.setItem(key, JSON.stringify(payload));
+  }
+
+  scheduleSave(mode: Mode, immediate = false) {
+    if (this.resetting || this.restoringModes.has(mode)) return;
+    if (immediate) {
+      this.saveNow(mode);
+      return;
+    }
+    const existing = this.saveTimers.get(mode);
+    if (existing !== undefined) clearTimeout(existing);
+    this.saveTimers.set(
+      mode,
+      setTimeout(() => {
+        this.saveTimers.delete(mode);
+        this.saveNow(mode);
+      }, 200),
+    );
+  }
+
+  private saveAllLoadedModes(immediate = false) {
+    for (const mode of ['Local', 'Cloud'] as const) {
+      if (this.loadedModes.has(mode)) this.scheduleSave(mode, immediate);
+    }
+  }
+
+  private savedNodeLeaves(node: SavedTerminalNode): SavedTerminalLeaf[] {
+    if (node.kind === 'leaf') return [node];
+    return [...this.savedNodeLeaves(node.first), ...this.savedNodeLeaves(node.second)];
+  }
+
+  private hasLiveStandaloneShellOnNode(nodeId: string): boolean {
+    for (const tab of this.tabs()) {
+      for (const sid of splitLeaves(tab.tree)) {
+        const entry = this.get(sid);
+        const pane = entry?.pane;
+        if (
+          pane &&
+          pane.standalonePty &&
+          pane.node === nodeId &&
+          !pane.closed() &&
+          (entry.kind === 'shell' || pane.ptyKind === 'shell')
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private async respawnSavedNode(
+    node: SavedTerminalNode,
+    targetNodeId: string,
+  ): Promise<SplitNode | null> {
+    if (node.kind === 'leaf') {
+      if (node.node !== targetNodeId && !this.w.studio.online().includes(node.node)) return null;
+      if (node.node !== targetNodeId) return null;
+      try {
+        const pane = await this.w.studio.openSharedPty(
+          node.node,
+          node.cwd,
+          '',
+          node.sshHostId ?? null,
+          {
+            focusInStudio: false,
+            focusInTerminal: false,
+            skipTerminalTab: true,
+            customTitle: node.renamed && node.title ? node.title : null,
+          },
+        );
+        return { kind: 'leaf', paneId: pane.sessionId };
+      } catch {
+        return null;
+      }
+    }
+    const first = await this.respawnSavedNode(node.first, targetNodeId);
+    const second = await this.respawnSavedNode(node.second, targetNodeId);
+    if (!first && !second) return null;
+    if (!first) return second;
+    if (!second) return first;
+    return {
+      kind: 'split',
+      id: node.id || uuid(),
+      axis: node.axis,
+      ratio: typeof node.ratio === 'number' && node.ratio > 0.1 && node.ratio < 0.9 ? node.ratio : 0.5,
+      first,
+      second,
+    };
+  }
+
+  private async restoreSavedTabsForNode(nodeId: string) {
+    if (this.restoredNodes.has(nodeId) || this.restoringNodes.has(nodeId)) return;
+    const mode: Mode = nodeId === 'local' ? 'Local' : 'Cloud';
+    const key = this.storageKey(mode);
+    if (!key) return;
+    this.restoringNodes.add(nodeId);
+    this.restoringModes.add(mode);
+    let restoredAny = false;
+    try {
+      let savedTabs = this.savedCache.get(mode);
+      if (savedTabs === undefined) {
+        savedTabs = [];
+        try {
+          const raw = await Storage.getItem(key);
+          if (raw) {
+            const parsed = JSON.parse(raw) as Partial<SavedTerminalState>;
+            if (Array.isArray(parsed?.tabs)) {
+              savedTabs = parsed.tabs;
+            }
+          }
+        } catch {
+          savedTabs = [];
+        }
+        this.savedCache.set(mode, savedTabs);
+      }
+      this.loadedModes.add(mode);
+
+      if (!savedTabs.length || this.hasLiveStandaloneShellOnNode(nodeId)) {
+        this.restoredNodes.add(nodeId);
+        return;
+      }
+
+      const matching = savedTabs.filter((tab) =>
+        this.savedNodeLeaves(tab.tree).some((leaf) => leaf.node === nodeId),
+      );
+      if (!matching.length) {
+        this.restoredNodes.add(nodeId);
+        return;
+      }
+
+      let preferredActiveTabId: string | null = null;
+      let preferredFocusedSid: string | null = null;
+      for (const savedTab of matching) {
+        if (!this.w.studio.online().includes(nodeId)) break;
+        const tree = await this.respawnSavedNode(savedTab.tree, nodeId);
+        if (!tree) continue;
+        const leaves = splitLeaves(tree);
+        if (!leaves.length) continue;
+        const firstSid = leaves[0];
+        if (savedTab.pinned) {
+          for (const sid of leaves) {
+            const p = this.paneBySessionId(sid);
+            if (p) p.ptyPinned = true;
+            this.entries().get(sid)?.update((item) => ({ ...item, pinned: true }));
+          }
+        }
+        const tab: StudioTab = {
+          id: uuid(),
+          customTitle: savedTab.customTitle ?? null,
+          pinned: !!savedTab.pinned,
+          tree,
+          focusedPaneId: firstSid,
+          zoomedPaneId: null,
+          lastActiveAt: this.nextStamp(),
+        };
+        this.tabs.update((list) => [...list, tab]);
+        restoredAny = true;
+        if (savedTab.active || !preferredActiveTabId) {
+          preferredActiveTabId = tab.id;
+          preferredFocusedSid = firstSid;
+        }
+      }
+
+      if (preferredActiveTabId && (!this.activeTabId() || this.w.appMode() === 'terminal')) {
+        this.activeTabId.set(preferredActiveTabId);
+        if (preferredFocusedSid) this.focusedSessionId.set(preferredFocusedSid);
+      }
+      this.restoredNodes.add(nodeId);
+    } finally {
+      this.restoringNodes.delete(nodeId);
+      this.restoringModes.delete(mode);
+      if (restoredAny) this.saveNow(mode);
+    }
+  }
 
   private workspaceKey(nodeId: string, cwd: string): string {
     return `${nodeId}|${cwd.replace(/[\\/]+$/, '') || '/'}`;
@@ -336,6 +618,7 @@ export class TerminalPool {
     return this.w.studio.openSharedPty(nodeId, cwd, '', normSsh, {
       focusInStudio: false,
       focusInTerminal: false,
+      skipTerminalTab: true,
     });
   }
 
@@ -420,6 +703,10 @@ export class TerminalPool {
     pane.ptyPinned = entry.pinned;
 
     if (existing) {
+      if (existing.pane !== pane && existing.pane.standalonePty) {
+        existing.pane.cancelOutput();
+        existing.pane.disposeGrid();
+      }
       const keys = Object.keys(entry) as (keyof TerminalSessionEntry)[];
       if (keys.some((key) => existing[key] !== entry[key])) this.entries().get(sid)!.set(entry);
     } else {
@@ -442,6 +729,10 @@ export class TerminalPool {
         if (opts?.focusInTerminal || !this.activeTabId() || this.w.appMode() === 'terminal') {
           this.activeTabId.set(tab.id);
           this.focusedSessionId.set(sid);
+        }
+        if (pane.standalonePty) {
+          this.loadedModes.add(pane.mode);
+          this.scheduleSave(pane.mode, true);
         }
       } else if (opts?.focusInTerminal) {
         this.focusPane(pane);
@@ -492,8 +783,11 @@ export class TerminalPool {
       );
       this.activeTabId.set(existingTab.id);
     }
-    this.w.studio.focused.set(pane);
+    if (this.w.studio.panes().includes(pane)) {
+      this.w.studio.focused.set(pane);
+    }
     this.w.studio.selectedNode.set(pane.node);
+    if (pane.standalonePty) this.scheduleSave(pane.mode);
   }
 
   activateTab(tabId: string) {
@@ -508,8 +802,11 @@ export class TerminalPool {
     if (target) {
       target.unreadOutput.set(false);
       this.focusedSessionId.set(target.sessionId);
-      this.w.studio.focused.set(target);
+      if (this.w.studio.panes().includes(target)) {
+        this.w.studio.focused.set(target);
+      }
       this.w.studio.selectedNode.set(target.node);
+      if (target.standalonePty) this.scheduleSave(target.mode, true);
     }
   }
 
@@ -521,12 +818,14 @@ export class TerminalPool {
         t.id === active.id ? { ...t, tree: updateRatioInTree(t.tree, splitId, ratio) } : t,
       ),
     );
+    this.saveAllLoadedModes(false);
   }
 
   /**
    * Detach a pane from Daily Terminal tabs WITHOUT closing its PTY session.
    */
   detachPane(sessionId: string) {
+    const detachedPane = this.paneBySessionId(sessionId);
     const nextTabs: StudioTab[] = [];
     for (const tab of this.tabs()) {
       const pruned = pruneLeaf(tab.tree, sessionId);
@@ -549,6 +848,9 @@ export class TerminalPool {
       const active = this.activeTab();
       const nextSid = active ? active.focusedPaneId : null;
       this.focusedSessionId.set(nextSid);
+    }
+    if (detachedPane?.standalonePty) {
+      this.scheduleSave(detachedPane.mode, true);
     }
   }
 
@@ -593,6 +895,7 @@ export class TerminalPool {
         this.activeTabId.set(next?.id ?? null);
         this.focusedSessionId.set(next?.focusedPaneId ?? null);
       }
+      this.saveAllLoadedModes(true);
     };
     if (!force) {
       const livePtys = panes.filter(
@@ -688,7 +991,13 @@ export class TerminalPool {
       );
       this.activeTabId.set(hostTab.id);
       this.focusedSessionId.set(pane.sessionId);
-      this.w.studio.focused.set(pane);
+      if (this.w.studio.panes().includes(pane)) {
+        this.w.studio.focused.set(pane);
+      }
+      if (pane.standalonePty) {
+        this.loadedModes.add(pane.mode);
+        this.scheduleSave(pane.mode, true);
+      }
     } else {
       this.registerPane(pane, undefined, { focusInTerminal: true });
     }
@@ -709,6 +1018,9 @@ export class TerminalPool {
       );
     }
     this.entries().get(sessionId)?.update((item) => ({ ...item, ...patch }));
+    if (entry.pane.standalonePty) {
+      this.scheduleSave(entry.pane.mode, true);
+    }
     const payload: Record<string, unknown> = { op: 'pty.set_meta', session_id: sessionId };
     if (patch.title !== undefined) payload.title = patch.title;
     if (patch.pinned !== undefined) payload.pinned = patch.pinned;
@@ -729,6 +1041,10 @@ export class TerminalPool {
       if (info.exited && !existingPane.closed()) {
         existingPane.finish('Exit ' + (info.exit_code ?? 'unknown'));
         this.markClosed(info.session_id, info.exit_code ?? null);
+        if (existingPane.standalonePty) {
+          existingPane.cancelOutput();
+          existingPane.disposeGrid();
+        }
       }
       return;
     }
@@ -749,7 +1065,14 @@ export class TerminalPool {
     pane.ownerAgentSessionId = info.owner_agent_session_id ?? null;
     pane.shellIntegration = info.shell_integration;
     pane.ptyPinned = info.pinned;
-    this.w.studio.attachHydratedPty(pane, info);
+    if (info.kind === 'shell') {
+      pane.standalonePty = true;
+      pane.changed = () => this.scheduleSave(pane.mode);
+      this.registerPane(pane, info);
+      this.w.studio.snapshot(pane);
+    } else {
+      this.w.studio.attachHydratedPty(pane, info);
+    }
   }
 
   async syncFromNode(nodeId: string) {
@@ -764,6 +1087,7 @@ export class TerminalPool {
     } catch {
       /* Older nodes return unknown-op error; fall back gracefully. */
     }
+    await this.restoreSavedTabsForNode(nodeId);
   }
 
   handleSessionUpdated(nodeId: string, info: PtySessionInfo) {
@@ -777,22 +1101,42 @@ export class TerminalPool {
   }
 
   reset(mode: Mode) {
-    for (const [id, { nodeId }] of this.pendingSessions) {
-      if ((nodeId === 'local') === (mode === 'Local')) this.pendingSessions.delete(id);
+    this.resetting = true;
+    try {
+      const pendingTimer = this.saveTimers.get(mode);
+      if (pendingTimer !== undefined) {
+        clearTimeout(pendingTimer);
+        this.saveTimers.delete(mode);
+      }
+      this.loadedModes.delete(mode);
+      this.restoringModes.delete(mode);
+      this.savedCache.delete(mode);
+      for (const nodeId of [...this.restoredNodes]) {
+        if ((nodeId === 'local') === (mode === 'Local')) this.restoredNodes.delete(nodeId);
+      }
+      for (const nodeId of [...this.restoringNodes]) {
+        if ((nodeId === 'local') === (mode === 'Local')) this.restoringNodes.delete(nodeId);
+      }
+      for (const [id, { nodeId }] of this.pendingSessions) {
+        if ((nodeId === 'local') === (mode === 'Local')) this.pendingSessions.delete(id);
+      }
+      const removedSessions = this.sessions().filter((s) => (s.node === 'local') === (mode === 'Local'));
+      if (!removedSessions.length) return;
+      const next = new Map(this.entries());
+      for (const sess of removedSessions) {
+        const sid = sess.sessionId;
+        next.delete(sid);
+        this.blocks.delete(sid);
+        this.pendingBlocks.delete(sid);
+        this.detachPane(sid);
+        if (sess.pane.standalonePty) {
+          sess.pane.cancelOutput();
+          sess.pane.disposeGrid();
+        }
+      }
+      this.entries.set(next);
+    } finally {
+      this.resetting = false;
     }
-    const removed = new Set(
-      this.sessions()
-        .filter((s) => (s.node === 'local') === (mode === 'Local'))
-        .map((s) => s.sessionId),
-    );
-    if (!removed.size) return;
-    const next = new Map(this.entries());
-    for (const sid of removed) {
-      next.delete(sid);
-      this.blocks.delete(sid);
-      this.pendingBlocks.delete(sid);
-      this.detachPane(sid);
-    }
-    this.entries.set(next);
   }
 }

@@ -19,7 +19,7 @@ function formatDuration(b: CommandBlock): string {
 function statusColor(b: CommandBlock): string {
   if (b.exit_code != null && b.exit_code !== 0) return colors().danger;
   if (b.finished_at_ms == null && b.exit_code == null) return colors().amber;
-  if (b.source === 'agent_pty' || b.source === 'agent_mirror') return '#A78BFA';
+  if (b.source === 'agent_pty' || b.source === 'agent_mirror') return colors().agentGlow;
   return colors().jade;
 }
 
@@ -217,7 +217,7 @@ export function CommandBlocksPanel(props: {
                       {item().command || '—'}
                     </Text>
                     <If when={isMirror()}>
-                      <Text style={{ fontSize: 10.5, color: '#A78BFA' }}>{t('blocks.mirrorBadge')}</Text>
+                      <Text style={{ fontSize: 10.5, color: colors().agentGlow }}>{t('blocks.mirrorBadge')}</Text>
                     </If>
                     <Text
                       style={{

@@ -1,11 +1,21 @@
-import { effect, signal, Text, View } from 'nsh';
-import { colors, TERMINAL_BG } from '../theme';
+import { effect, signal, Storage, Text, View } from 'nsh';
+import { colors } from '../theme';
 import { t } from '../i18n';
 import { leaf } from '../sessions';
 import type { Workspace } from '../workspace';
 import { Icon } from './icons';
 import { Action, row, typeScale } from './kit';
 import { TerminalPane } from './TerminalPane';
+import { EASE_FLUID, MOTION_FAST } from '../design/motion';
+
+const TERMINAL_DRAWER_HEIGHT_KEY = 'negiko.drawer.terminal.height';
+const MIN_DRAWER_HEIGHT = 150;
+const MAX_DRAWER_HEIGHT = 560;
+const DEFAULT_DRAWER_HEIGHT = 276;
+
+function clampDrawerHeight(h: number): number {
+  return Math.max(MIN_DRAWER_HEIGHT, Math.min(MAX_DRAWER_HEIGHT, Math.round(h)));
+}
 
 export function TerminalDrawer(props: {
   w: Workspace;
@@ -17,6 +27,29 @@ export function TerminalDrawer(props: {
   const { w, onClose } = props;
   const sessionId = signal<string | null>(w.terminalDrawerSessionId());
   const loading = signal(false);
+  const drawerHeight = signal(DEFAULT_DRAWER_HEIGHT);
+  const dragging = signal(false);
+  const handleHovered = signal(false);
+
+  let dragStartY = 0;
+  let dragStartHeight = DEFAULT_DRAWER_HEIGHT;
+  let saveTimer: ReturnType<typeof setTimeout> | undefined;
+
+  queueMicrotask(() => {
+    void Storage.getItem(TERMINAL_DRAWER_HEIGHT_KEY)
+      .then((raw) => {
+        const n = raw ? Number(raw) : NaN;
+        if (Number.isFinite(n)) drawerHeight.set(clampDrawerHeight(n));
+      })
+      .catch(() => {});
+  });
+
+  const persistHeight = (h: number) => {
+    if (saveTimer) clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+      void Storage.setItem(TERMINAL_DRAWER_HEIGHT_KEY, String(clampDrawerHeight(h)));
+    }, 150);
+  };
 
   effect(() => {
     const node = props.nodeId;
@@ -40,7 +73,9 @@ export function TerminalDrawer(props: {
         if (!stale) loading.set(false);
       }
     });
-    return () => { stale = true; };
+    return () => {
+      stale = true;
+    };
   });
 
   const activePane = () => {
@@ -52,17 +87,78 @@ export function TerminalDrawer(props: {
     return w.terminalPool.focusedPane();
   };
 
+  const handleActive = () => dragging() || handleHovered();
+
   return (
     <View
       testID="workspace-terminal-drawer"
       style={{
-        height: 276,
-        minHeight: 180,
-        borderTopWidth: 1,
-        borderColor: colors().lineStrong,
-        backgroundColor: TERMINAL_BG,
+        height: drawerHeight(),
+        minHeight: MIN_DRAWER_HEIGHT,
+        maxHeight: MAX_DRAWER_HEIGHT,
+        backgroundColor: colors().terminalBg,
+        position: 'relative',
       }}
     >
+      {/* Top-edge vertical drag handle */}
+      <View
+        testID="terminal-drawer-resize-handle"
+        onMouseEnter={() => handleHovered.set(true)}
+        onMouseLeave={() => handleHovered.set(false)}
+        onStartShouldSetResponder={() => true}
+        onResponderGrant={(e) => {
+          dragStartY = e.pageY;
+          dragStartHeight = drawerHeight();
+          dragging.set(true);
+        }}
+        onResponderMove={(e) => {
+          if (!dragging()) return;
+          const next = clampDrawerHeight(dragStartHeight + (dragStartY - e.pageY));
+          drawerHeight.set(next);
+        }}
+        onResponderRelease={() => {
+          if (!dragging()) return;
+          dragging.set(false);
+          persistHeight(drawerHeight());
+        }}
+        onResponderTerminate={() => {
+          if (!dragging()) return;
+          dragging.set(false);
+          persistHeight(drawerHeight());
+        }}
+        style={{
+          height: 6,
+          width: '100%',
+          cursor: 'row-resize',
+          alignItems: 'center',
+          justifyContent: 'center',
+          position: 'relative',
+          flexShrink: 0,
+        }}
+      >
+        <View
+          style={{
+            width: '100%',
+            height: handleActive() ? 2 : 1,
+            backgroundColor: handleActive() ? colors().agentGlow : colors().lineStrong,
+            transitionProperty: 'colors',
+            transitionDuration: MOTION_FAST,
+            transitionTimingFunction: EASE_FLUID,
+          }}
+        />
+        <If when={handleActive()}>
+          <View
+            style={{
+              position: 'absolute',
+              width: 28,
+              height: 3,
+              borderRadius: 2,
+              backgroundColor: colors().agentGlow,
+            }}
+          />
+        </If>
+      </View>
+
       {/* Drawer Header */}
       <View
         style={{
@@ -70,8 +166,8 @@ export function TerminalDrawer(props: {
           height: 30,
           paddingHorizontal: 12,
           borderBottomWidth: 1,
-          borderColor: '#FFFFFF0F',
-          backgroundColor: TERMINAL_BG,
+          borderColor: colors().line,
+          backgroundColor: colors().terminalBg,
           gap: 8,
         }}
       >
