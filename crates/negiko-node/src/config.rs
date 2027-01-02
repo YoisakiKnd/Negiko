@@ -117,7 +117,7 @@ pub fn enriched_path() -> std::ffi::OsString {
     std::env::join_paths(dirs).unwrap_or_else(|_| original.unwrap_or_default())
 }
 
-fn presets() -> BTreeMap<String, AgentConfig> {
+pub(crate) fn presets() -> BTreeMap<String, AgentConfig> {
     let path = enriched_path();
     let mut agents = BTreeMap::from([(
         "pi".into(),

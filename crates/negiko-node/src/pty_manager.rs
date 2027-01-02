@@ -46,7 +46,7 @@ fn configure_pty_env(cmd: &mut CommandBuilder) {
 
 const CHUNK: usize = 8192;
 const OUTPUT_WINDOW: usize = 1024 * 1024;
-struct Input(Vec<u8>, tokio::sync::oneshot::Sender<std::io::Result<()>>);
+struct Input(Vec<u8>, Option<tokio::sync::oneshot::Sender<std::io::Result<()>>>);
 struct Session {
     shared: bool,
     #[cfg(unix)]
@@ -258,6 +258,7 @@ impl PtyManager {
         if let Some(capture) = &self.capture {
             info.session_id = capture.id;
         }
+        let allow_local_files = launch.ssh.is_none();
         let shell = self.shell.clone();
         self.spawn(
             move || {
@@ -285,6 +286,7 @@ impl PtyManager {
             id,
             launch.recipe,
             info,
+            allow_local_files,
         )
         .await
     }
@@ -339,6 +341,7 @@ impl PtyManager {
             id,
             None,
             info,
+            false,
         )
         .await
     }
@@ -349,6 +352,7 @@ impl PtyManager {
         id: String,
         recipe: Option<Uuid>,
         info: PtySessionInfo,
+        allow_local_files: bool,
     ) -> Result<Uuid> {
         let pool = self.pool.clone();
         let recent = Arc::downgrade(&self.recent);
@@ -356,11 +360,14 @@ impl PtyManager {
         let bus = self.bus.clone();
         tokio::task::spawn_blocking(move || {
             let (rows, cols) = size;
-            let screen = Arc::new(Mutex::new(ScreenState::new(rows, cols)?));
+            let mut init_screen = ScreenState::new(rows, cols)?;
+            init_screen.set_allow_local_files(allow_local_files);
+            let screen = Arc::new(Mutex::new(init_screen));
             let pair = native_pty_system().openpty(PtySize {
                 rows,
                 cols,
-                ..Default::default()
+                pixel_width: cols.saturating_mul(9),
+                pixel_height: rows.saturating_mul(20),
             })?;
             let mut reader = pair.master.try_clone_reader()?;
             let mut writer = pair.master.take_writer()?;
@@ -377,15 +384,18 @@ impl PtyManager {
             let scanner = Arc::new(Mutex::new(scan));
             let tap = tokio::sync::broadcast::channel(OUTPUT_WINDOW / CHUNK).0;
             // Blocking PTY writes must never pin a Tokio blocking-pool worker
-            // during shutdown. At most one active and one pending input frame.
-            let (input, queue) = std::sync::mpsc::sync_channel::<Input>(1);
+            // during shutdown. Buffered so terminal query replies never stall output.
+            let (input, queue) = std::sync::mpsc::sync_channel::<Input>(64);
+            let reply_writer = input.clone();
             std::thread::spawn(move || {
                 for Input(data, reply) in queue {
-                    if reply.is_closed() {
+                    if reply.as_ref().is_some_and(|tx| tx.is_closed()) {
                         continue;
                     }
                     let result = writer.write_all(&data).and_then(|_| writer.flush());
-                    let _ = reply.send(result);
+                    if let Some(reply) = reply {
+                        let _ = reply.send(result);
+                    }
                 }
             });
             let session = Session {
@@ -469,6 +479,10 @@ impl PtyManager {
                     {
                         let mut state = screen.lock().unwrap();
                         state.process(&data);
+                        let resp = state.take_response();
+                        if !resp.is_empty() {
+                            let _ = reply_writer.try_send(Input(resp, None));
+                        }
                         events.send(Packet::binary(FrameKind::PtyStdout, session_id, &data));
                     }
                     if data.len() >= CHUNK {
@@ -622,7 +636,7 @@ impl PtyManager {
         let (reply, done) = tokio::sync::oneshot::channel();
         session
             .writer
-            .try_send(Input(bytes.to_vec(), reply))
+            .try_send(Input(bytes.to_vec(), Some(reply)))
             .map_err(|_| anyhow::anyhow!("PTY input busy or closed"))?;
         tokio::time::timeout(Duration::from_millis(500), done)
             .await
@@ -637,7 +651,8 @@ impl PtyManager {
         if let Err(err) = session.master.lock().unwrap().resize(PtySize {
             rows,
             cols,
-            ..Default::default()
+            pixel_width: cols.saturating_mul(9),
+            pixel_height: rows.saturating_mul(20),
         }) {
             state.resize(old.0, old.1)?;
             return Err(err);

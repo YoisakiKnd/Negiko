@@ -436,6 +436,7 @@ fn shell(dir: &TempDir) -> Op {
         rows: 10,
         cols: 60,
         ssh_host_id: None,
+        env: Default::default(),
     }
 }
 #[cfg(unix)]
@@ -584,6 +585,7 @@ async fn sandbox_git_and_local_only() {
                 rows: 20,
                 cols: 80,
                 ssh_host_id: None,
+                env: Default::default(),
             },
         ] {
             assert!(matches!(execute(&mut ws, payload).await, Op::Error { .. }));

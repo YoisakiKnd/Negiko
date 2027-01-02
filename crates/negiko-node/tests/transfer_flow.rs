@@ -376,6 +376,7 @@ async fn pty_flood_live_cwd_and_stalled_input() {
             rows: 16,
             cols: 80,
             ssh_host_id: None,
+            env: Default::default(),
         },
     )
     .await

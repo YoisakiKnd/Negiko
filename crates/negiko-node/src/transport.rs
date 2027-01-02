@@ -441,6 +441,7 @@ mod tests {
                     args: vec!["-c".into(), "printf live; exec /bin/cat".into()],
                     ssh_host_id: None,
                     shell_integration: None,
+                    env: Default::default(),
                 };
                 let Packet::Control(reply) = node.request(origin, frame(open)).await else {
                     panic!()

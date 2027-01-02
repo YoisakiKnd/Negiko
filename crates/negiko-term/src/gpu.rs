@@ -292,7 +292,7 @@ impl Renderer {
         let image_layout = image_pipeline.get_bind_group_layout(0);
         let image_sampler = device.create_sampler(&SamplerDescriptor {
             label: Some("Negiko Kitty sampler"),
-            mag_filter: FilterMode::Nearest,
+            mag_filter: FilterMode::Linear,
             min_filter: FilterMode::Linear,
             ..Default::default()
         });

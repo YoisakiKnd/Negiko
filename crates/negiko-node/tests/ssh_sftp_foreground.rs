@@ -269,6 +269,7 @@ async fn pty_foreground_query_distinguishes_idle_shell_from_running_job() {
             rows: 16,
             cols: 80,
             ssh_host_id: None,
+            env: Default::default(),
         },
     )
     .await;

@@ -228,6 +228,9 @@ pub struct ScreenState {
     last_graphics_rev: u64,
     zoom: f32,
     palette: TerminalPalette,
+    default_cursor_shape: CursorShape,
+    cursor_blink_hidden: bool,
+    scrollback_limit: usize,
 }
 
 fn validate(rows: u16, cols: u16) -> Result<(), ScreenError> {
@@ -377,6 +380,9 @@ impl ScreenState {
             last_graphics_rev: 0,
             zoom: 1.,
             palette,
+            default_cursor_shape: CursorShape::Block,
+            cursor_blink_hidden: false,
+            scrollback_limit: HISTORY,
         })
     }
 
@@ -415,11 +421,48 @@ impl ScreenState {
     }
 
     pub fn cursor_visible(&self) -> bool {
-        self.scrollback_offset() == 0 && self.term.modes().cursor_visible
+        self.scrollback_offset() == 0
+            && self.term.modes().cursor_visible
+            && !self.cursor_blink_hidden
     }
 
     pub fn cursor_shape(&self) -> CursorShape {
         self.term.cursor_shape()
+    }
+
+    pub fn default_cursor_shape(&self) -> CursorShape {
+        self.default_cursor_shape
+    }
+
+    pub fn set_default_cursor_shape(&mut self, shape: CursorShape) {
+        if self.default_cursor_shape != shape {
+            self.default_cursor_shape = shape;
+            self.term.set_default_cursor_shape(shape);
+            let row = self.cursor_position().0.min(self.size().0.saturating_sub(1));
+            self.dirty.insert(row);
+        }
+    }
+
+    pub fn cursor_blink_hidden(&self) -> bool {
+        self.cursor_blink_hidden
+    }
+
+    pub fn set_cursor_blink_hidden(&mut self, hidden: bool) {
+        if self.cursor_blink_hidden != hidden {
+            self.cursor_blink_hidden = hidden;
+            let row = self.cursor_position().0.min(self.size().0.saturating_sub(1));
+            self.dirty.insert(row);
+        }
+    }
+
+    pub fn scrollback_limit(&self) -> usize {
+        self.scrollback_limit
+    }
+
+    pub fn set_scrollback_limit(&mut self, limit: usize) {
+        self.scrollback_limit = limit;
+        self.term.set_scrollback_limit(limit);
+        self.dirty.extend(0..self.size().0);
     }
 
     pub fn scrollback_offset(&self) -> usize {
@@ -472,7 +515,7 @@ impl ScreenState {
         let zoom = if zoom.is_nan() {
             1.
         } else {
-            zoom.clamp(0.70, 2.20)
+            zoom.clamp(0.55, 3.0)
         };
         if self.zoom != zoom {
             self.zoom = zoom;
@@ -485,12 +528,15 @@ impl ScreenState {
 
     pub fn clear(&mut self) {
         let (rows, cols) = self.size();
+        let allow_local_files = self.term.graphics.allow_local_files();
         if let Ok(mut next) = term::Terminal::try_new(usize::from(cols), usize::from(rows)) {
-            next.set_scrollback_limit(HISTORY);
+            next.set_scrollback_limit(self.scrollback_limit);
             let cw = (9.0 * self.zoom).round().max(1.0) as u32;
             let ch = (20.0 * self.zoom).round().max(1.0) as u32;
             next.set_cell_pixels(cw, ch);
             next.set_palette(self.palette.vt());
+            next.set_default_cursor_shape(self.default_cursor_shape);
+            next.graphics.set_allow_local_files(allow_local_files);
             next.shell.next_seq = self.term.shell.next_seq;
             self.term = next;
         }
@@ -523,8 +569,6 @@ impl ScreenState {
         if let Some(title) = self.term.take_title() {
             self.title = title;
         }
-        // Discard responses not routed back to PTY directly (caller can use take_response if desired).
-        let _ = self.term.take_response();
         self.term.prune_links();
         if !self.term.is_alt_screen() {
             self.term.shell.prune(self.term.text_bounds().0);
@@ -823,8 +867,28 @@ impl ScreenState {
         }
     }
 
+    pub fn is_alt_screen(&self) -> bool {
+        self.term.is_alt_screen()
+    }
+
+    pub fn app_cursor(&self) -> bool {
+        self.term.modes().app_cursor
+    }
+
+    pub fn focus_events(&self) -> bool {
+        self.term.modes().focus_events
+    }
+
+    pub fn keyboard_flags(&self) -> u32 {
+        self.term.keyboard_flags()
+    }
+
     pub fn mouse_mode(&self) -> MouseMode {
         self.term.modes().mouse
+    }
+
+    pub fn mouse_reporting(&self) -> bool {
+        self.term.modes().mouse != MouseMode::Off
     }
 
     pub fn encode_mouse(
@@ -878,6 +942,20 @@ impl ScreenState {
     }
 
     // ---- Kitty Inline Graphics ----
+
+    /// Drain pending terminal query responses (DA1, CSI 14t/16t, OSC 10/11, Kitty graphics OK/ERR)
+    /// to write back to the PTY stdin.
+    pub fn take_response(&mut self) -> Vec<u8> {
+        self.term.take_response()
+    }
+
+    pub fn set_allow_local_files(&mut self, allow: bool) {
+        self.term.graphics.set_allow_local_files(allow);
+    }
+
+    pub fn allow_local_files(&self) -> bool {
+        self.term.graphics.allow_local_files()
+    }
 
     pub fn graphics_revision(&self) -> u64 {
         self.term.graphics.revision
@@ -1315,14 +1393,14 @@ mod tests {
         s.process(b"y\r\n");
         assert_eq!(s.scrollback_offset(), 5000);
         s.set_zoom(9.);
-        assert_eq!(s.zoom(), 2.2);
+        assert_eq!(s.zoom(), 3.0);
         s.set_zoom(0.);
-        assert_eq!(s.zoom(), 0.7);
+        assert_eq!(s.zoom(), 0.55);
         s.clear();
         assert_eq!(s.scrollback_max(), 0);
         assert_eq!(s.scrollback_offset(), 0);
         assert_eq!(s.contents(), "");
-        assert_eq!(s.zoom(), 0.7);
+        assert_eq!(s.zoom(), 0.55);
         assert_eq!(s.dirty_rows().len(), 3);
     }
 
@@ -1465,5 +1543,182 @@ mod tests {
         // Delete all placements
         s.process(b"\x1b_Ga=d,d=A\x1b\\");
         assert!(s.visible_placements().is_empty());
+    }
+
+    fn test_base64_encode(bytes: &[u8]) -> String {
+        const TABLE: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+        for chunk in bytes.chunks(3) {
+            let b0 = chunk[0];
+            let b1 = *chunk.get(1).unwrap_or(&0);
+            let b2 = *chunk.get(2).unwrap_or(&0);
+            out.push(TABLE[(b0 >> 2) as usize] as char);
+            out.push(TABLE[(((b0 & 3) << 4) | (b1 >> 4)) as usize] as char);
+            if chunk.len() > 1 {
+                out.push(TABLE[(((b1 & 15) << 2) | (b2 >> 6)) as usize] as char);
+            } else {
+                out.push('=');
+            }
+            if chunk.len() > 2 {
+                out.push(TABLE[(b2 & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+        out
+    }
+
+    fn make_test_jpeg(w: u32, h: u32) -> Vec<u8> {
+        let img = ::image::RgbaImage::from_fn(w, h, |x, y| {
+            ::image::Rgba([
+                ((x * 13 + y * 7) % 256) as u8,
+                ((x * 5 + y * 19) % 256) as u8,
+                ((x * 29 + y * 3) % 256) as u8,
+                255,
+            ])
+        });
+        let rgb = ::image::DynamicImage::ImageRgba8(img).to_rgb8();
+        let mut buf = Vec::new();
+        rgb.write_to(&mut std::io::Cursor::new(&mut buf), ::image::ImageFormat::Jpeg)
+            .unwrap();
+        buf
+    }
+
+    #[test]
+    fn kitty_query_response_large_single_packet_jpeg_and_local_temp_file() {
+        let mut s = ScreenState::new(12, 40).unwrap();
+
+        // 1. Kitty query `a=q` must produce `\x1b_Gi=31;OK\x1b\\` in take_response()
+        s.process(b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\");
+        assert_eq!(s.take_response(), b"\x1b_Gi=31;OK\x1b\\");
+        assert!(s.take_response().is_empty());
+
+        // 2. Unchunked single-packet > 5KB (64x64 RGBA = 16384 bytes -> >21KB base64)
+        let raw_rgba = vec![0x22, 0x88, 0xcc, 0xff].repeat(64 * 64);
+        let b64 = test_base64_encode(&raw_rgba);
+        assert!(b64.len() > 20_000);
+        let seq = format!("\x1b_Ga=T,f=32,s=64,v=64,i=42,c=8,r=3;{b64}\x1b\\");
+        s.process(seq.as_bytes());
+        assert_eq!(s.take_response(), b"\x1b_Gi=42;OK\x1b\\");
+        let placements = s.visible_placements();
+        assert_eq!(placements.len(), 1);
+        assert_eq!(placements[0].image_width, 64);
+        assert_eq!(placements[0].image_height, 64);
+
+        // 3. JPEG image via Kitty f=100
+        let jpeg = make_test_jpeg(48, 36);
+        let jpeg_b64 = test_base64_encode(&jpeg);
+        let jpeg_seq = format!("\x1b_Ga=T,f=100,i=43,c=6,r=2;{jpeg_b64}\x1b\\");
+        s.process(jpeg_seq.as_bytes());
+        assert_eq!(s.take_response(), b"\x1b_Gi=43;OK\x1b\\");
+        assert_eq!(s.visible_placements().len(), 2);
+
+        // 4. Local temp file `t=t`: rejected when allow_local_files == false, succeeds + cleans up when true
+        let temp_path = std::env::temp_dir().join(format!(
+            "negiko-tty-graphics-protocol-test-{}.jpg",
+            std::process::id()
+        ));
+        std::fs::write(&temp_path, &jpeg).unwrap();
+        let path_b64 = test_base64_encode(temp_path.to_str().unwrap().as_bytes());
+        let file_seq = format!("\x1b_Ga=T,t=t,f=100,i=44,c=5,r=2;{path_b64}\x1b\\");
+
+        // Disabled by default -> ENOTSUP, file untouched
+        s.process(file_seq.as_bytes());
+        let denied = String::from_utf8(s.take_response()).unwrap();
+        assert!(denied.contains("ENOTSUP"), "unexpected reply: {denied}");
+        assert!(temp_path.exists());
+
+        // Enabled for local trusted PTY -> OK, placement added, temp file removed
+        s.set_allow_local_files(true);
+        s.process(file_seq.as_bytes());
+        assert_eq!(s.take_response(), b"\x1b_Gi=44;OK\x1b\\");
+        assert_eq!(s.visible_placements().len(), 3);
+        assert!(!temp_path.exists());
+    }
+
+    #[test]
+    fn iterm2_osc_1337_inline_image_over_4kb_decodes_and_advances_cursor() {
+        let mut s = ScreenState::new(12, 40).unwrap();
+        // High-entropy 128x96 JPEG comfortably exceeds the 4 KiB standard OSC limit
+        let jpeg = make_test_jpeg(128, 96);
+        let b64 = test_base64_encode(&jpeg);
+        assert!(b64.len() > 4096, "expected >4KB base64, got {}", b64.len());
+
+        let before = s.cursor_position();
+        let osc = format!("\x1b]1337;File=inline=1;width=10;height=3:{b64}\x07");
+        s.process(osc.as_bytes());
+
+        let placements = s.visible_placements();
+        assert_eq!(placements.len(), 1);
+        assert_eq!(placements[0].image_width, 128);
+        assert_eq!(placements[0].image_height, 96);
+        assert_eq!(placements[0].cols, 10);
+        assert_eq!(placements[0].rows, 3);
+        let after = s.cursor_position();
+        assert!(
+            after.0 > before.0,
+            "cursor row should advance: before={before:?} after={after:?}"
+        );
+    }
+
+    #[test]
+    fn palette_cursor_blink_scrollback_focus_and_kitty_keyboard_flags() {
+        let mut s = ScreenState::new(4, 24).unwrap();
+
+        // 1. set_palette persists across clear()
+        let custom = TerminalPalette::catppuccin_latte();
+        s.clear_dirty();
+        s.set_palette(custom);
+        assert_eq!(s.palette(), &custom);
+        assert_eq!(s.dirty_rows().len(), 4);
+
+        // 2. set_default_cursor_shape + set_cursor_blink_hidden without polluting DECTCEM
+        s.clear_dirty();
+        s.set_default_cursor_shape(CursorShape::Bar);
+        assert_eq!(s.cursor_shape(), CursorShape::Bar);
+        assert!(s.dirty_rows().contains(&0));
+        s.clear_dirty();
+        assert!(s.cursor_visible());
+        s.set_cursor_blink_hidden(true);
+        assert!(!s.cursor_visible());
+        assert!(s.dirty_rows().contains(&0));
+        // Snapshot still encodes visible cursor because DECTCEM (?25h) was not turned off
+        let restored = ScreenSnapshot::decode(&s.encode_snapshot())
+            .unwrap()
+            .into_state();
+        assert!(restored.cursor_visible());
+        s.set_cursor_blink_hidden(false);
+        assert!(s.cursor_visible());
+        // Guest DECTCEM ?25l still hides cursor even when blink is shown
+        s.process(b"\x1b[?25l");
+        assert!(!s.cursor_visible());
+        s.process(b"\x1b[?25h");
+        assert!(s.cursor_visible());
+
+        // 3. set_scrollback_limit persists across clear()
+        s.set_scrollback_limit(2);
+        s.process(b"l1\r\nl2\r\nl3\r\nl4\r\nl5\r\nl6\r\nl7");
+        assert_eq!(s.scrollback_max(), 2);
+        s.clear();
+        assert_eq!(s.palette(), &custom);
+        assert_eq!(s.cursor_shape(), CursorShape::Bar);
+        assert_eq!(s.scrollback_limit(), 2);
+        s.process(b"a\r\nb\r\nc\r\nd\r\ne\r\nf\r\ng");
+        assert_eq!(s.scrollback_max(), 2);
+
+        // 4. DECSET 1004 focus events
+        assert!(!s.focus_events());
+        s.process(b"\x1b[?1004h");
+        assert!(s.focus_events());
+        s.process(b"\x1b[?1004l");
+        assert!(!s.focus_events());
+
+        // 5. Kitty keyboard protocol flags stack (CSI > 1 u / CSI < u)
+        assert_eq!(s.keyboard_flags(), 0);
+        s.process(b"\x1b[>1u");
+        assert_eq!(s.keyboard_flags(), 1);
+        s.process(b"\x1b[<u");
+        assert_eq!(s.keyboard_flags(), 0);
     }
 }

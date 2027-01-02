@@ -15,6 +15,7 @@ pub mod ssh;
 mod acp_terminal;
 mod askpass;
 mod channels;
+mod cli_accounts;
 mod cli_host;
 pub mod cron_scheduler;
 mod definitions;
@@ -209,6 +210,7 @@ struct Core {
     transfers: sftp::SftpTransferService,
     savings: Arc<savings::Savings>,
     config: NodeConfig,
+    cli_accounts: Mutex<cli_accounts::CliAccountsStore>,
     definitions: Mutex<config::Definitions>,
     catalog_changed: watch::Sender<()>,
     policy: watch::Sender<Policy>,
@@ -320,8 +322,11 @@ impl NodeHandle {
         };
         let intel = settings_store::Intelligence::new(&config)?;
         let ptys = PtyManager::new(bus.clone(), intel.shell.clone());
+        let cli_accounts =
+            cli_accounts::CliAccountsStore::load(config.paths.as_ref().map(|p| p.directory.as_path()))?;
         let node = Self(Arc::new(Core {
             cloud_workspace,
+            cli_accounts: Mutex::new(cli_accounts),
             mobile: Mutex::new(mobile_pairing::Mobile::load(&config)?),
             mcp: mcp::Clients::new(intel.vault.clone()),
             missions: missions::Missions::load(&config)?,
@@ -843,6 +848,14 @@ impl NodeHandle {
             | Op::AgentNativeSpawn { .. }
             | Op::AgentStateList
             | Op::AgentNativeDecide { .. } => self.native_request(origin, id, op).await?,
+            Op::CliAccountsList
+            | Op::CliAccountSave { .. }
+            | Op::CliAccountActivate { .. }
+            | Op::CliAccountRemove { .. }
+            | Op::CliQuotaProbe => {
+                ensure!(origin == Origin::Local, "CLI accounts are local only");
+                self.cli_accounts_request(op)?
+            }
             Op::PtyOpen {
                 cwd,
                 program,
@@ -851,7 +864,17 @@ impl NodeHandle {
                 cols,
                 ssh_host_id,
                 shell_integration,
+                env,
             } => {
+                for (k, v) in &env {
+                    ensure!(
+                        !k.is_empty()
+                            && !k.contains(['=', '\0'])
+                            && !k.chars().any(char::is_control)
+                            && !v.contains('\0'),
+                        "invalid pty environment variable"
+                    );
+                }
                 if let Some(ssh_id) = ssh_host_id {
                     let profile = self.resolve_ssh_host(&ssh_id)?;
                     if origin == Origin::Hub {
@@ -902,6 +925,7 @@ impl NodeHandle {
                             id.into(),
                             pty_manager::PtyOpenOptions {
                                 shell_integration,
+                                extra_env: env.into_iter().collect(),
                                 ..Default::default()
                             },
                         )

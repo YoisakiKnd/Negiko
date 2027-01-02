@@ -142,6 +142,7 @@ async fn run() {
             rows: 16,
             cols: 80,
             ssh_host_id: None,
+            env: Default::default(),
         },
     )
     .await;

@@ -627,6 +627,7 @@ async fn binary_terminal_and_snapshot_use_remote_scope() -> Result<()> {
         rows: 12,
         cols: 48,
         ssh_host_id: None,
+        env: Default::default(),
     };
     let Op::PtyOpened {
         session_id: private,

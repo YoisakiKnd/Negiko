@@ -1,5 +1,9 @@
-//! Kitty 静态图像：直接传输、分块、查询、普通/Unicode 放置；不读客户端指定文件。
-//! 协议 https://sw.kovidgoyal.net/kitty/graphics-protocol/
+//! Kitty 静态图像 + iTerm2 OSC 1337 内联图像：
+//! 支持直接传输、分块、大单包流式解码、多格式（PNG/JPEG/GIF/WebP/BMP）、查询、普通/Unicode 放置；
+//! 本地可信会话可选开启 `t=f` / `t=t` 文件读取（远程 SSH / Cloud 沙箱默认严格关闭）。
+//! 协议：
+//! - https://sw.kovidgoyal.net/kitty/graphics-protocol/
+//! - https://iterm2.com/documentation-images.html
 mod control;
 mod placeholder;
 use crate::{
@@ -9,11 +13,12 @@ use crate::{
 };
 use control::Control;
 pub use placeholder::{PLACEHOLDER, Placeholder};
-use std::{fmt::Write, sync::Arc, time::Duration};
+use std::{fmt::Write, io::Cursor, sync::Arc, time::Duration};
 
 pub const MAX_BYTES: usize = 16 * 1024 * 1024;
 const MAX_PIXELS: usize = 4 * 1024 * 1024;
-const MAX_PACKET: usize = 5120;
+/// Upper bound for a single APC packet (covers up to 16 MiB base64 payload + header).
+const MAX_PACKET: usize = 24 * 1024 * 1024;
 const IMAGE_COUNT: usize = 16;
 const PLACEMENT_COUNT: usize = 32;
 struct Stored {
@@ -108,6 +113,7 @@ pub struct Graphics {
     meta: Option<Lease>,
     bad: bool,
     active: bool,
+    allow_local_files: bool,
     pub revision: u64,
     next_id: u32,
     underline_colors: [Option<crate::term::Color>; 256],
@@ -123,10 +129,17 @@ impl Graphics {
             meta: None,
             bad: false,
             active: false,
+            allow_local_files: false,
             revision: 0,
             next_id: 1,
             underline_colors: [None; 256],
         }
+    }
+    pub fn set_allow_local_files(&mut self, allow: bool) {
+        self.allow_local_files = allow;
+    }
+    pub fn allow_local_files(&self) -> bool {
+        self.allow_local_files
     }
     /// Cell.marks low 17 bits remain the mark id; high 15 bits reference this immutable table.
     /// No slot reuse: history can never be retargeted to a newer placement color.
@@ -209,7 +222,7 @@ impl Graphics {
                     return;
                 };
                 let mut packet = Tracked::new(Vec::new(), memory);
-                if packet.reserve_capacity(MAX_PACKET).is_none() {
+                if packet.reserve_capacity(512).is_none() {
                     self.bad = true;
                     return;
                 }
@@ -219,16 +232,27 @@ impl Graphics {
         if self.bad {
             return;
         }
+        if matches!(b, b'\r' | b'\n') {
+            return;
+        }
         if !(0x20..=0x7e).contains(&b) {
             self.bad = true;
             return;
         }
         if let Some(packet) = &mut self.packet {
-            if packet.len() < MAX_PACKET {
-                packet.data.push(b);
-            } else {
+            let next_len = packet.len() + 1;
+            if next_len > MAX_PACKET {
                 self.bad = true;
+                return;
             }
+            if next_len > packet.data.capacity() {
+                let target = next_len.next_power_of_two().min(MAX_PACKET);
+                if packet.reserve_capacity(target).is_none() {
+                    self.bad = true;
+                    return;
+                }
+            }
+            packet.data.push(b);
         }
     }
     pub fn end(
@@ -254,7 +278,10 @@ impl Graphics {
             self.pending = None;
             Reply::new(c, "EINVAL:malformed APC")
         };
-        self.packet = Some(packet);
+        // Release oversized single-shot packet buffers promptly back to Budget.
+        if packet.data.capacity() <= 8192 {
+            self.packet = Some(packet);
+        }
         Some(result)
     }
     fn command(
@@ -291,8 +318,10 @@ impl Graphics {
                 }
                 return reply;
             }
+            let transport_ok = c.transport == b'd'
+                || (self.allow_local_files && matches!(c.transport, b'f' | b't'));
             if !matches!(c.action, b't' | b'T' | b'q')
-                || c.transport != b'd'
+                || !transport_ok
                 || !matches!(c.format, 24 | 32 | 100)
                 || !matches!(c.compression, 0 | b'z')
                 || (c.format == 100 && c.compression != 0)
@@ -314,36 +343,19 @@ impl Graphics {
                 started: Instant::now(),
             }
         };
-        let mut decoded = [0u8; 3072];
-        let decoded = match decode_base64(payload, &mut decoded) {
-            Some(v) => v,
-            None => return Reply::new(transfer.control, "EINVAL:base64"),
-        };
-        if transfer.padded && !decoded.0.is_empty() {
-            return Reply::new(transfer.control, "EINVAL:trailing data");
+        if let Err(err) = decode_base64_into(payload, &mut transfer.data, &mut transfer.padded, MAX_BYTES) {
+            return Reply::new(transfer.control, err);
         }
-        transfer.padded |= decoded.1;
-        let Some(size) = transfer
-            .data
-            .len()
-            .checked_add(decoded.0.len())
-            .filter(|n| *n <= MAX_BYTES)
-        else {
-            return Reply::new(transfer.control, "E2BIG:payload");
-        };
-        if transfer
-            .data
-            .reserve_capacity(size.next_power_of_two().min(MAX_BYTES))
-            .is_none()
-        {
-            return Reply::new(transfer.control, "ENOMEM");
-        }
-        transfer.data.data.extend_from_slice(decoded.0);
         if c.more {
             self.pending = Some(transfer);
             return Reply::new(Control { quiet: 2, ..c }, "OK");
         }
         let c = transfer.control;
+        if matches!(c.transport, b'f' | b't') {
+            if let Err(err) = self.load_local_file(&mut transfer) {
+                return Reply::new(c, err);
+            }
+        }
         let _scope = Scope::enter(self.pool.clone());
         let image = match self.decode(transfer) {
             Ok(image) => image,
@@ -353,67 +365,11 @@ impl Graphics {
             return Reply::new(c, "OK");
         }
         let mut c = c;
-        if c.id == 0 {
-            while self.images.iter().flatten().any(|i| i.id == self.next_id) {
-                self.next_id = self.next_id.wrapping_add(1).max(1);
-            }
-            c.id = self.next_id;
-            self.next_id = self.next_id.wrapping_add(1).max(1);
-        }
-        let new_bytes = image.allocated_bytes();
-        if new_bytes > MAX_BYTES {
-            return Reply::new(c, "ENOSPC:image quota");
-        }
-        loop {
-            let used = self
-                .images
-                .iter()
-                .flatten()
-                .filter(|s| s.id != c.id)
-                .map(|s| s.image.allocated_bytes())
-                .sum::<usize>();
-            let slot = self
-                .images
-                .iter()
-                .position(|s| s.as_ref().is_some_and(|s| s.id == c.id))
-                .or_else(|| self.images.iter().position(Option::is_none));
-            if used + new_bytes <= MAX_BYTES && slot.is_some() {
-                break;
-            }
-            let oldest = self
-                .images
-                .iter()
-                .enumerate()
-                .filter_map(|(i, s)| s.as_ref().filter(|s| s.id != c.id).map(|s| (i, s.used)))
-                .min_by_key(|v| v.1)
-                .map(|v| v.0);
-            let Some(oldest) = oldest else {
-                return Reply::new(c, "ENOSPC:image quota");
-            };
-            let id = self.images[oldest].take().unwrap().id;
-            for p in &mut self.placements {
-                if p.is_some_and(|p| p.image == id) {
-                    *p = None;
-                }
-            }
-        }
-        let slot = self
-            .images
-            .iter()
-            .position(|s| s.as_ref().is_some_and(|s| s.id == c.id))
-            .or_else(|| self.images.iter().position(Option::is_none))
-            .unwrap();
-        for p in &mut self.placements {
-            if p.is_some_and(|p| p.image == c.id) {
-                *p = None;
-            }
-        }
-        self.revision = self.revision.wrapping_add(1);
-        self.images[slot] = Some(Stored {
-            id: c.id,
-            image,
-            used: self.revision,
-        });
+        let id = match self.store_image(c.id, image) {
+            Ok(id) => id,
+            Err(err) => return Reply::new(c, err),
+        };
+        c.id = id;
         let mut reply = Reply::new(c, "OK");
         if c.action == b'T' {
             match self.place(c, line, column, alternate, cell) {
@@ -423,17 +379,161 @@ impl Graphics {
         }
         reply
     }
-    fn decode(&self, mut transfer: Transfer) -> Result<Image, &'static str> {
-        let c = transfer.control;
-        if c.format == 100 {
-            let bytes = &transfer.data;
-            if bytes.len() < 24 {
-                return Err("EINVAL:PNG header");
+    #[cfg(not(target_arch = "wasm32"))]
+    fn load_local_file(&self, transfer: &mut Transfer) -> Result<(), &'static str> {
+        if !self.allow_local_files {
+            return Err("ENOTSUP:local files disabled");
+        }
+        let path_str = std::str::from_utf8(&transfer.data).map_err(|_| "EINVAL:path")?;
+        let path = std::path::PathBuf::from(path_str);
+        let meta = std::fs::metadata(&path).map_err(|_| "ENOENT:file")?;
+        if !meta.is_file() {
+            return Err("EINVAL:not a regular file");
+        }
+        let len = meta.len();
+        if len > MAX_BYTES as u64 {
+            return Err("E2BIG:file");
+        }
+        let mut memory = self
+            .pool
+            .lease(Kind::Image, len as usize)
+            .map_err(|_| "ENOMEM")?;
+        let bytes = std::fs::read(&path).map_err(|_| "EIO:read file")?;
+        if bytes.len() > MAX_BYTES {
+            return Err("E2BIG:file");
+        }
+        memory.resize(bytes.capacity()).map_err(|_| "ENOMEM")?;
+        let is_temp = transfer.control.transport == b't';
+        transfer.data = Tracked::new(bytes, memory);
+        if is_temp {
+            let file_name_ok = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.contains("tty-graphics-protocol"));
+            if file_name_ok {
+                let temp_dir = std::env::temp_dir();
+                let in_temp = path.starts_with(&temp_dir)
+                    || (path
+                        .canonicalize()
+                        .ok()
+                        .zip(temp_dir.canonicalize().ok())
+                        .is_some_and(|(p, t)| p.starts_with(t)));
+                if in_temp {
+                    let _ = std::fs::remove_file(&path);
+                }
             }
+        }
+        Ok(())
+    }
+    #[cfg(target_arch = "wasm32")]
+    fn load_local_file(&self, _transfer: &mut Transfer) -> Result<(), &'static str> {
+        Err("ENOTSUP:local files unavailable")
+    }
+    fn store_image(&mut self, requested_id: u32, image: Image) -> Result<u32, &'static str> {
+        let mut id = requested_id;
+        if id == 0 {
+            while self.images.iter().flatten().any(|i| i.id == self.next_id) {
+                self.next_id = self.next_id.wrapping_add(1).max(1);
+            }
+            id = self.next_id;
+            self.next_id = self.next_id.wrapping_add(1).max(1);
+        }
+        let new_bytes = image.allocated_bytes();
+        if new_bytes > MAX_BYTES {
+            return Err("ENOSPC:image quota");
+        }
+        loop {
+            let used = self
+                .images
+                .iter()
+                .flatten()
+                .filter(|s| s.id != id)
+                .map(|s| s.image.allocated_bytes())
+                .sum::<usize>();
+            let slot = self
+                .images
+                .iter()
+                .position(|s| s.as_ref().is_some_and(|s| s.id == id))
+                .or_else(|| self.images.iter().position(Option::is_none));
+            if used + new_bytes <= MAX_BYTES && slot.is_some() {
+                break;
+            }
+            let oldest = self
+                .images
+                .iter()
+                .enumerate()
+                .filter_map(|(i, s)| s.as_ref().filter(|s| s.id != id).map(|s| (i, s.used)))
+                .min_by_key(|v| v.1)
+                .map(|v| v.0);
+            let Some(oldest) = oldest else {
+                return Err("ENOSPC:image quota");
+            };
+            let evicted = self.images[oldest].take().unwrap().id;
+            for p in &mut self.placements {
+                if p.is_some_and(|p| p.image == evicted) {
+                    *p = None;
+                }
+            }
+        }
+        let slot = self
+            .images
+            .iter()
+            .position(|s| s.as_ref().is_some_and(|s| s.id == id))
+            .or_else(|| self.images.iter().position(Option::is_none))
+            .unwrap();
+        for p in &mut self.placements {
+            if p.is_some_and(|p| p.image == id) {
+                *p = None;
+            }
+        }
+        self.revision = self.revision.wrapping_add(1);
+        self.images[slot] = Some(Stored {
+            id,
+            image,
+            used: self.revision,
+        });
+        Ok(id)
+    }
+    fn decode_encoded_image(&self, bytes: &[u8]) -> Result<Image, &'static str> {
+        if bytes.starts_with(b"\x89PNG\r\n\x1a\n") && bytes.len() >= 24 {
             let w = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
             let h = u32::from_be_bytes(bytes[20..24].try_into().unwrap());
             pixel_bytes(w, h, 4).ok_or("E2BIG:PNG dimensions")?;
-            return crate::image::png::decode(bytes).map_err(|_| "EINVAL:PNG");
+            if let Ok(img) = crate::image::png::decode(bytes) {
+                return Ok(img);
+            }
+        }
+        let probed = ::image::ImageReader::new(Cursor::new(bytes))
+            .with_guessed_format()
+            .map_err(|_| "EINVAL:image")?;
+        let (w, h) = probed.into_dimensions().map_err(|_| "EINVAL:image header")?;
+        let rgba_len = pixel_bytes(w, h, 4).ok_or("E2BIG:image dimensions")?;
+        let mut memory = self
+            .pool
+            .lease(Kind::Image, rgba_len)
+            .map_err(|_| "ENOMEM")?;
+        let decoded = ::image::ImageReader::new(Cursor::new(bytes))
+            .with_guessed_format()
+            .map_err(|_| "EINVAL:image")?
+            .decode()
+            .map_err(|_| "EINVAL:image decode")?;
+        let rgba = decoded.to_rgba8();
+        let (dw, dh) = rgba.dimensions();
+        if dw != w || dh != h {
+            pixel_bytes(dw, dh, 4).ok_or("E2BIG:image dimensions")?;
+        }
+        let raw = rgba.into_raw();
+        memory.resize(raw.capacity()).map_err(|_| "ENOMEM")?;
+        Ok(Image::from_rgba(
+            dw as usize,
+            dh as usize,
+            Tracked::new(raw, memory),
+        ))
+    }
+    fn decode(&self, mut transfer: Transfer) -> Result<Image, &'static str> {
+        let c = transfer.control;
+        if c.format == 100 {
+            return self.decode_encoded_image(&transfer.data);
         }
         let size = pixel_bytes(c.width, c.height, if c.format == 24 { 3 } else { 4 })
             .ok_or("E2BIG:dimensions")?;
@@ -463,6 +563,120 @@ impl Graphics {
                 .extend_from_slice(&[pixel[0], pixel[1], pixel[2], 255]);
         }
         Ok(Image::from_rgba(c.width as usize, c.height as usize, rgba))
+    }
+    /// Handle iTerm2 `OSC 1337;File=[params]:<base64>` inline images (`imgcat`, `wezterm imgcat`, `chafa -f iterm`).
+    pub fn iterm2_file(
+        &mut self,
+        arg: &[u8],
+        line: u64,
+        column: usize,
+        alternate: bool,
+        cell: (u32, u32),
+        term_size: (usize, usize),
+    ) -> Option<(usize, usize)> {
+        if self.meta.is_none() {
+            self.meta = Some(
+                self.pool
+                    .lease(Kind::Image, std::mem::size_of::<Self>())
+                    .ok()?,
+            );
+        }
+        let (params_bytes, b64_bytes) = arg.split_once_byte(b':');
+        if b64_bytes.is_empty() {
+            return None;
+        }
+        let mut inline = false;
+        let mut preserve_aspect = true;
+        let mut width_spec: Option<&str> = None;
+        let mut height_spec: Option<&str> = None;
+        for part in params_bytes.split(|&b| b == b';') {
+            if part.is_empty() {
+                continue;
+            }
+            let (k, v) = part.split_once_byte(b'=');
+            let Ok(v_str) = std::str::from_utf8(v) else {
+                continue;
+            };
+            let v_str = v_str.trim();
+            match k {
+                b"inline" => inline = v_str == "1",
+                b"preserveAspectRatio" => preserve_aspect = v_str != "0",
+                b"width" => width_spec = Some(v_str),
+                b"height" => height_spec = Some(v_str),
+                _ => {}
+            }
+        }
+        if !inline {
+            return None;
+        }
+        let memory = self.pool.lease(Kind::Image, 0).ok()?;
+        let mut raw = Tracked::new(Vec::new(), memory);
+        let mut padded = false;
+        decode_base64_into(b64_bytes, &mut raw, &mut padded, MAX_BYTES).ok()?;
+        let _scope = Scope::enter(self.pool.clone());
+        let image = self.decode_encoded_image(&raw).ok()?;
+        drop(raw);
+
+        let cell_w = cell.0.max(1);
+        let cell_h = cell.1.max(1);
+        let term_cols = term_size.0.max(1);
+        let term_rows = term_size.1.max(1);
+        let max_cols = term_cols.saturating_sub(column).max(1) as u32;
+        let img_w = image.width.max(1) as u32;
+        let img_h = image.height.max(1) as u32;
+        let nat_cols = img_w.div_ceil(cell_w).max(1);
+        let nat_rows = img_h.div_ceil(cell_h).max(1);
+
+        let w_req = width_spec.and_then(|s| parse_iterm_dim(s, cell_w, term_cols));
+        let h_req = height_spec.and_then(|s| parse_iterm_dim(s, cell_h, term_rows));
+
+        let (mut cols, mut rows) = match (w_req, h_req) {
+            (Some(wc), Some(hc)) => (wc, hc),
+            (Some(wc), None) => {
+                let hc = if preserve_aspect {
+                    ((wc as u64 * cell_w as u64 * img_h as u64)
+                        .div_ceil((img_w as u64 * cell_h as u64).max(1)) as u32)
+                        .max(1)
+                } else {
+                    nat_rows
+                };
+                (wc, hc)
+            }
+            (None, Some(hc)) => {
+                let wc = if preserve_aspect {
+                    ((hc as u64 * cell_h as u64 * img_w as u64)
+                        .div_ceil((img_h as u64 * cell_w as u64).max(1)) as u32)
+                        .max(1)
+                } else {
+                    nat_cols
+                };
+                (wc, hc)
+            }
+            (None, None) => {
+                if nat_cols > max_cols && preserve_aspect {
+                    let hc = ((max_cols as u64 * cell_w as u64 * img_h as u64)
+                        .div_ceil((img_w as u64 * cell_h as u64).max(1)) as u32)
+                        .max(1);
+                    (max_cols, hc)
+                } else {
+                    (nat_cols.min(max_cols), nat_rows)
+                }
+            }
+        };
+        cols = cols.clamp(1, 4096);
+        rows = rows.clamp(1, 2048);
+
+        let id = self.store_image(0, image).ok()?;
+        let ctrl = Control {
+            action: b'T',
+            id,
+            columns: cols,
+            rows,
+            ..Control::default()
+        };
+        self.place(ctrl, line, column, alternate, cell)
+            .ok()
+            .flatten()
     }
     fn place(
         &mut self,
@@ -637,6 +851,22 @@ impl Graphics {
         self.revision = self.revision.wrapping_add(1);
     }
 }
+fn parse_iterm_dim(spec: &str, cell_px: u32, term_cells: usize) -> Option<u32> {
+    let s = spec.trim();
+    if s.is_empty() || s.eq_ignore_ascii_case("auto") {
+        return None;
+    }
+    if let Some(px) = s.strip_suffix("px") {
+        let n = px.trim().parse::<u32>().ok()?;
+        return Some(n.div_ceil(cell_px.max(1)).max(1));
+    }
+    if let Some(pct) = s.strip_suffix('%') {
+        let n = pct.trim().parse::<u32>().ok()?;
+        return Some(((term_cells as u32).saturating_mul(n)).div_ceil(100).max(1));
+    }
+    let n = s.parse::<u32>().ok()?;
+    Some(n.max(1))
+}
 fn pixel_bytes(w: u32, h: u32, channels: usize) -> Option<usize> {
     let pixels = (w as usize).checked_mul(h as usize)?;
     if w == 0 || h == 0 || w > 16384 || h > 16384 || pixels > MAX_PIXELS {
@@ -654,55 +884,126 @@ impl SplitByte for [u8] {
             .map_or((self, &[]), |i| (&self[..i], &self[i + 1..]))
     }
 }
-fn decode_base64<'a>(bytes: &[u8], out: &'a mut [u8; 3072]) -> Option<(&'a [u8], bool)> {
-    if bytes.len() > 4096 || !bytes.len().is_multiple_of(4) {
-        return None;
+fn decode_base64_into(
+    bytes: &[u8],
+    out: &mut Tracked<Vec<u8>>,
+    padded: &mut bool,
+    max_bytes: usize,
+) -> Result<(), &'static str> {
+    let value = |b: u8| match b {
+        b'A'..=b'Z' => Some(b - b'A'),
+        b'a'..=b'z' => Some(b - b'a' + 26),
+        b'0'..=b'9' => Some(b - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    };
+
+    let estimated = (bytes.len() / 4 + 1) * 3;
+    let target_cap = out.len().saturating_add(estimated).min(max_bytes);
+    if target_cap > out.data.capacity()
+        && out
+            .reserve_capacity(target_cap.next_power_of_two().min(max_bytes))
+            .is_none()
+    {
+        return Err("ENOMEM");
     }
-    let mut n = 0;
-    let mut padded = false;
-    for chunk in bytes.as_chunks::<4>().0 {
-        if padded {
-            return None;
+
+    let mut quad = [0u8; 4];
+    let mut qlen = 0usize;
+    let mut scratch = [0u8; 3072];
+    let mut slen = 0usize;
+
+    let flush = |scratch: &[u8],
+                 slen: &mut usize,
+                 out: &mut Tracked<Vec<u8>>|
+     -> Result<(), &'static str> {
+        if *slen == 0 {
+            return Ok(());
         }
-        let value = |b| match b {
-            b'A'..=b'Z' => Some(b - b'A'),
-            b'a'..=b'z' => Some(b - b'a' + 26),
-            b'0'..=b'9' => Some(b - b'0' + 52),
-            b'+' => Some(62),
-            b'/' => Some(63),
-            _ => None,
-        };
-        let (a, b) = (value(chunk[0])?, value(chunk[1])?);
-        let c = if chunk[2] == b'=' {
-            0
-        } else {
-            value(chunk[2])?
-        };
-        let d = if chunk[3] == b'=' {
-            0
-        } else {
-            value(chunk[3])?
-        };
-        out[n] = (a << 2) | (b >> 4);
-        n += 1;
-        if chunk[2] == b'=' {
-            if chunk[3] != b'=' || b & 15 != 0 {
-                return None;
-            }
-            padded = true;
-        } else {
-            out[n] = (b << 4) | (c >> 2);
-            n += 1;
-            if chunk[3] == b'=' {
-                if c & 3 != 0 {
-                    return None;
-                }
-                padded = true;
+        let next = out
+            .len()
+            .checked_add(*slen)
+            .filter(|n| *n <= max_bytes)
+            .ok_or("E2BIG:payload")?;
+        if next > out.data.capacity()
+            && out
+                .reserve_capacity(next.next_power_of_two().min(max_bytes))
+                .is_none()
+        {
+            return Err("ENOMEM");
+        }
+        out.data.extend_from_slice(&scratch[..*slen]);
+        *slen = 0;
+        Ok(())
+    };
+
+    for &b in bytes {
+        if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
+            continue;
+        }
+        if *padded {
+            return Err("EINVAL:trailing data");
+        }
+        quad[qlen] = b;
+        qlen += 1;
+        if qlen == 4 {
+            let a = value(quad[0]).ok_or("EINVAL:base64")?;
+            let b = value(quad[1]).ok_or("EINVAL:base64")?;
+            let c = if quad[2] == b'=' {
+                0
             } else {
-                out[n] = (c << 6) | d;
-                n += 1;
+                value(quad[2]).ok_or("EINVAL:base64")?
+            };
+            let d = if quad[3] == b'=' {
+                0
+            } else {
+                value(quad[3]).ok_or("EINVAL:base64")?
+            };
+            if slen + 3 > scratch.len() {
+                flush(&scratch, &mut slen, out)?;
             }
+            scratch[slen] = (a << 2) | (b >> 4);
+            slen += 1;
+            if quad[2] == b'=' {
+                if quad[3] != b'=' || b & 15 != 0 {
+                    return Err("EINVAL:base64");
+                }
+                *padded = true;
+            } else {
+                scratch[slen] = (b << 4) | (c >> 2);
+                slen += 1;
+                if quad[3] == b'=' {
+                    if c & 3 != 0 {
+                        return Err("EINVAL:base64");
+                    }
+                    *padded = true;
+                } else {
+                    scratch[slen] = (c << 6) | d;
+                    slen += 1;
+                }
+            }
+            qlen = 0;
         }
     }
-    Some((&out[..n], padded))
+    if qlen != 0 {
+        if qlen == 1 {
+            return Err("EINVAL:base64");
+        }
+        if slen + 3 > scratch.len() {
+            flush(&scratch, &mut slen, out)?;
+        }
+        let a = value(quad[0]).ok_or("EINVAL:base64")?;
+        let b = value(quad[1]).ok_or("EINVAL:base64")?;
+        scratch[slen] = (a << 2) | (b >> 4);
+        slen += 1;
+        if qlen == 3 {
+            let c = value(quad[2]).ok_or("EINVAL:base64")?;
+            scratch[slen] = (b << 4) | (c >> 2);
+            slen += 1;
+        }
+        *padded = true;
+    }
+    flush(&scratch, &mut slen, out)?;
+    Ok(())
 }

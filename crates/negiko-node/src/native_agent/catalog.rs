@@ -11,6 +11,7 @@ pub struct Tui {
     pub label: String,
     pub command: String,
     pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
 }
 
 impl Tui {
@@ -47,6 +48,7 @@ pub fn definitions(custom: impl IntoIterator<Item = Tui>) -> BTreeMap<String, Tu
         label: label.into(),
         command: command.into(),
         args: vec![],
+        env: BTreeMap::new(),
     });
     builtins
         .into_iter()

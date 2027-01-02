@@ -650,6 +650,8 @@ pub enum ControlOp {
         ssh_host_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         shell_integration: Option<bool>,
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        env: std::collections::BTreeMap<String, String>,
     },
     #[serde(rename = "pty.opened")]
     PtyOpened { session_id: Uuid },
@@ -1325,6 +1327,46 @@ pub enum ControlOp {
     AgentStates { agents: Vec<AgentStateInfo> },
     #[serde(rename = "agent.native_decide")]
     AgentNativeDecide { agent_session_id: Uuid, allow: bool },
+    #[serde(rename = "cli.accounts_list")]
+    CliAccountsList,
+    #[serde(rename = "cli.accounts_state")]
+    CliAccountsState {
+        defaults: Vec<crate::CliDefaultAccountStatus>,
+        profiles: Vec<crate::CliAccountProfile>,
+    },
+    #[serde(rename = "cli.account_save")]
+    CliAccountSave {
+        cli_id: String,
+        #[serde(default)]
+        profile_id: Option<String>,
+        label: String,
+        kind: crate::CliAccountKind,
+        #[serde(default)]
+        api_key: Option<String>,
+        #[serde(default)]
+        base_url: Option<String>,
+        #[serde(default)]
+        extra_env: std::collections::BTreeMap<String, String>,
+        #[serde(default)]
+        snapshot_from_default: bool,
+    },
+    #[serde(rename = "cli.account_activate")]
+    CliAccountActivate {
+        cli_id: String,
+        #[serde(default)]
+        profile_id: Option<String>,
+    },
+    #[serde(rename = "cli.account_remove")]
+    CliAccountRemove {
+        cli_id: String,
+        profile_id: String,
+    },
+    #[serde(rename = "cli.quota_probe")]
+    CliQuotaProbe,
+    #[serde(rename = "cli.quota_state")]
+    CliQuotaState {
+        entries: Vec<crate::CliQuotaEntry>,
+    },
     #[serde(rename = "ack")]
     Ack,
     #[serde(rename = "error")]

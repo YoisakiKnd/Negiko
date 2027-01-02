@@ -32,6 +32,7 @@ async fn pty_sets_negiko_terminal_env_and_scrubs_outer_terminal_vars() {
                     rows: 24,
                     cols: 120,
                     ssh_host_id: None,
+                    env: Default::default(),
                 },
             },
         )

@@ -2187,6 +2187,37 @@ impl Perform for Terminal {
                 };
                 self.shell.marker(parts, point);
             }
+            [b"1337", rest @ ..] if !rest.is_empty() => {
+                let total_len: usize =
+                    rest.iter().map(|p| p.len()).sum::<usize>() + rest.len().saturating_sub(1);
+                let mut joined = Vec::with_capacity(total_len);
+                for (i, part) in rest.iter().enumerate() {
+                    if i > 0 {
+                        joined.push(b';');
+                    }
+                    joined.extend_from_slice(part);
+                }
+                if let Some(arg) = joined.strip_prefix(b"File=") {
+                    let line = self
+                        .line_id(0)
+                        .saturating_add(self.display_offset as u64)
+                        .saturating_add(self.cursor.row as u64);
+                    if let Some((rows, columns)) = self.graphics.iterm2_file(
+                        arg,
+                        line,
+                        self.cursor.col,
+                        self.alt_active,
+                        self.cell_pixels,
+                        (self.cols(), self.rows()),
+                    ) {
+                        for _ in 1..rows {
+                            self.linefeed();
+                        }
+                        self.cursor.col = (self.cursor.col + columns).min(self.cols() - 1);
+                        self.cursor.pending_wrap = false;
+                    }
+                }
+            }
             [b"0" | b"2", title @ ..] => {
                 let parts: Vec<_> = title.iter().map(|p| String::from_utf8_lossy(p)).collect();
                 self.title = Some(parts.join(";"));

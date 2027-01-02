@@ -30,6 +30,7 @@ fn ascii_run_len(bytes: &[u8]) -> usize {
 const MAX_PARAMS: usize = 32;
 const MAX_INTERMEDIATES: usize = 2;
 const MAX_OSC_LEN: usize = 4096;
+const MAX_OSC_IMAGE_LEN: usize = 24 * 1024 * 1024;
 const MAX_OSC_PARAMS: usize = 16;
 
 /// 解析器回调。终端状态机实现这个 trait。
@@ -445,9 +446,19 @@ impl Parser {
                     self.osc_dispatch(p, true);
                     self.state = State::Ground;
                 }
+                b'\r' | b'\n'
+                    if self.osc.starts_with(b"1337;File=")
+                        || self.osc.starts_with(b"1337;MultipartFile=") => {}
                 0x00..=0x1F => self.osc_overflow = true,
                 _ => {
-                    if self.osc.len() < MAX_OSC_LEN {
+                    let limit = if self.osc.starts_with(b"1337;File=")
+                        || self.osc.starts_with(b"1337;MultipartFile=")
+                    {
+                        MAX_OSC_IMAGE_LEN
+                    } else {
+                        MAX_OSC_LEN
+                    };
+                    if self.osc.len() < limit {
                         self.osc.push(b);
                     } else {
                         self.osc_overflow = true;
@@ -552,6 +563,9 @@ impl Parser {
         parts[count] = rest;
         count += 1;
         p.osc_dispatch(&parts[..count], bell_terminated);
+        if self.osc.capacity() > MAX_OSC_LEN * 2 {
+            self.osc = Vec::new();
+        }
     }
 }
 

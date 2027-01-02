@@ -217,6 +217,7 @@ async fn cloud_and_paired_desktop_coexist_without_tenant_bleed() -> Result<()> {
             rows: 24,
             cols: 80,
             ssh_host_id: None,
+            env: Default::default(),
         },
     ] {
         assert!(matches!(call(&mut a, op).await?, Op::Error { .. }));
@@ -400,6 +401,7 @@ async fn confined_exec_clone_and_interactive_pty() -> Result<()> {
             rows: 24,
             cols: 80,
             ssh_host_id: None,
+            env: Default::default(),
         },
     )
     .await?;

@@ -112,6 +112,7 @@ async fn block_events_query_after_exit_and_utf8_tail() {
             cols: 80,
             ssh_host_id: None,
             shell_integration: Some(false),
+            env: Default::default(),
         },
     )
     .await

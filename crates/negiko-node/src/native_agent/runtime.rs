@@ -123,11 +123,23 @@ impl NodeHandle {
             .acp_agents
             .iter()
             .filter_map(|(id, a)| {
+                let (command, args) = if let Some(cmd) = a.tui_command.clone() {
+                    (cmd, a.tui_args.clone())
+                } else {
+                    let builtin_cmd = match id.as_str() {
+                        "claude" | "claude-code" => Some("claude"),
+                        "codex" => Some("codex"),
+                        "gemini" => Some("gemini"),
+                        _ => None,
+                    }?;
+                    (builtin_cmd.to_owned(), Vec::new())
+                };
                 Some(Tui {
                     id: id.clone(),
                     label: a.label.clone(),
-                    command: a.tui_command.clone()?,
-                    args: a.tui_args.clone(),
+                    command,
+                    args,
+                    env: a.env.clone(),
                 })
             })
             .collect()
@@ -304,14 +316,17 @@ impl NodeHandle {
                     source: Source::Screen,
                     ..Default::default()
                 };
+                let mut extra_env = tui.env.clone();
+                if let Some(l) = listener.as_ref() {
+                    for (k, v) in &l.env {
+                        extra_env.insert(k.clone(), v.clone());
+                    }
+                }
                 let opts = PtyOpenOptions {
                     kind: PtySessionKind::AgentNative,
                     owner_agent_session_id: Some(agent_session_id),
                     title: Some(tui.label),
-                    extra_env: listener
-                        .as_ref()
-                        .map(|l| l.env.clone().into_iter().collect())
-                        .unwrap_or_default(),
+                    extra_env: extra_env.into_iter().collect(),
                     shell_integration: Some(false),
                 };
                 let mut worker = Worker {
@@ -398,6 +413,15 @@ fn ssh_command(
     } else {
         format!("cd {} && ", ssh::posix_single_quote(dir))
     };
+    for (k, v) in &tui.env {
+        ensure!(
+            !k.is_empty()
+                && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                && !v.contains('\0'),
+            "invalid remote native agent env"
+        );
+        script.push_str(&format!("{k}={} ", ssh::posix_single_quote(v)));
+    }
     script.push_str("exec");
     for part in std::iter::once(&tui.command).chain(&tui.args) {
         script.push(' ');

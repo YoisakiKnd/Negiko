@@ -119,6 +119,7 @@ async fn catalog_probes_path_overrides_and_timeout() {
         label: id.into(),
         command: command.into(),
         args: vec![],
+        env: Default::default(),
     };
     let path = dir.path().as_os_str();
     let results =
