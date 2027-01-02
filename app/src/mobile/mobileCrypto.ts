@@ -15,6 +15,7 @@ export type PairedMacCredential = {
   node_ed25519_pubkey_b64: string;
   node_x25519_pubkey_b64: string;
   lan_url?: string;
+  node_id?: string;
   paired_at_ms: number;
 };
 
@@ -37,6 +38,7 @@ export type ParsedPairingUri = {
 
 const IDENTITY_KEY = 'negiko.mobile.identity';
 const PAIRED_KEY = 'negiko.mobile.paired';
+const HUB_CREDS_KEY = 'negiko.mobile.hub.creds';
 
 // Use only the audited native implementation. Never silently invent key
 // material, signatures or unauthenticated ciphertext in a JS fallback.
@@ -119,4 +121,20 @@ export async function savePairedCredential(cred: PairedMacCredential | null): Pr
     return;
   }
   await Storage.setItem(PAIRED_KEY, JSON.stringify(cred));
+}
+
+export async function loadHubMobileCreds(): Promise<Record<string, PairedMacCredential>> {
+  try {
+    const raw = await Storage.getItem(HUB_CREDS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, PairedMacCredential>;
+    if (parsed && typeof parsed === 'object') return parsed;
+  } catch {
+    /* ignore */
+  }
+  return {};
+}
+
+export async function saveHubMobileCreds(creds: Record<string, PairedMacCredential>): Promise<void> {
+  await Storage.setItem(HUB_CREDS_KEY, JSON.stringify(creds));
 }

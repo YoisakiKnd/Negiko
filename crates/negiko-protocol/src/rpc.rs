@@ -129,6 +129,13 @@ pub enum ControlOp {
         ed25519_pubkey_b64: String,
         x25519_pubkey_b64: String,
     },
+    #[serde(rename = "mobile.hub_enroll")]
+    MobileHubEnroll {
+        device_name: String,
+        platform: String,
+        ed25519_pubkey_b64: String,
+        x25519_pubkey_b64: String,
+    },
     #[serde(rename = "mobile.pair_claimed")]
     MobilePairClaimed {
         device_id: String,

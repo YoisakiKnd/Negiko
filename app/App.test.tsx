@@ -177,6 +177,7 @@ test('Production App mounts, connects the embedded Node and runs a local PTY', a
   await app.waitFor('Online');
   await app.press('Settings');
   await app.press('Nodes & CLI');
+  await app.press('nodes-manual-menu-btn');
   await app.waitFor('Allow workspace');
   await app.press('Close');
   await app.press('Studio');
@@ -313,6 +314,7 @@ test('Admin quota and pairing code preserve zeroes', async () => {
   await app.press('Save quota');
   await app.waitFor('120');
   await app.press('Nodes & CLI');
+  await app.press('nodes-manual-menu-btn');
   await app.press('Generate pairing code');
   await app.waitFor('012345');
   await app.press('Copy command');
@@ -1355,7 +1357,8 @@ test('Default zh-CN launch, 1-click provider presets & live language toggle', as
   expect(initialTexts).toContain('新建 Bot');
   expect(initialTexts).toContain('今天想做点什么？');
   expect(initialTexts).toContain('助手列表');
-  expect(initialTexts).toContain('本机');
+  expect(initialTexts).toContain('在线');
+  expect(app.layout('footer-connection-menu-btn')).toBeTruthy();
 
   await app.press('Settings');
   await app.waitFor('settings-sidebar');
@@ -2544,7 +2547,7 @@ for (const locale of ['zh-CN', 'en']) {
     const info = JSON.parse(app.clipboard()!);
     expect(info.locale).toBe(locale);
     expect(info.policy).toBe('full_trust');
-    expect(info.version).toBe('v0.1.0-alpha.2');
+    expect(info.version).toBe('v0.1.0-alpha.3');
   });
 }
 
@@ -2590,6 +2593,11 @@ test('Desktop: Mobile QR pairing center, LAN gateway, device trust/revoke & Abou
   });
   await app.press('Settings');
   await app.press('Account');
+  // Manual & LAN pairing panel is cleanly hidden inside the Manual & LAN Pairing menu by default
+  expect(app.layout('settings-mobile-pairing')).toBeNull();
+  await app.press('account-manual-menu-btn');
+  await app.waitFor('account-menu-lan-pair');
+  await app.press('account-menu-lan-pair');
   await app.waitFor('settings-mobile-pairing');
   await app.waitFor('mobile-device-ios-iphone-16');
 
@@ -2616,9 +2624,9 @@ test('Desktop: Mobile QR pairing center, LAN gateway, device trust/revoke & Abou
   // Verify the release version in About and diagnostics JSON.
   await app.press('About');
   await app.waitFor('settings-page-about');
-  expect(app.texts()).toContain('v0.1.0-alpha.2');
+  expect(app.texts()).toContain('v0.1.0-alpha.3');
   await app.press('copy-diagnostics-btn');
-  expect(JSON.parse(app.clipboard()!).version).toBe('v0.1.0-alpha.2');
+  expect(JSON.parse(app.clipboard()!).version).toBe('v0.1.0-alpha.3');
 });
 
 test('v0.2.0 fresh mobile install can sign into a Hub and work without a desktop', async () => {
@@ -2634,13 +2642,19 @@ test('v0.2.0 fresh mobile install can sign into a Hub and work without a desktop
       [base + 'studio/sessions']: { body: [] },
     },
   });
-  await app.press('mobile-tab-nodes');
-  await app.press('mobile-hub-account');
+  await app.waitFor('mobile-connect-guide-card');
+  await app.press('mobile-go-connect-btn');
+  await app.waitFor('mobile-inline-login-card');
   await app.type('username', 'operator');
   await app.type('password', 'secret');
   await app.press('Sign in');
+  await app.waitUntil(() => app.layout('mobile-inline-login-card') === null);
+  expect(app.layout('settings-modal')).toBeNull();
+  await app.press('mobile-hub-account');
+  await app.waitFor('mobile-account-sheet');
   await app.waitFor('operator · admin');
-  await app.press('Close');
+  await app.press('mobile-account-sheet-close');
+  await app.waitUntil(() => app.layout('mobile-account-sheet') === null);
   await app.waitFor('mobile-host-cloud-server');
   expect(app.layout('mobile-host-local')).toBeNull();
   await app.press('mobile-cloud-mkdir-btn');
@@ -2692,6 +2706,8 @@ test('v0.2.0 iOS Mobile: 4-tab shell, unified Cloud/Desktop/SSH Hosts, Cloud Git
   await app.press('mobile-host-local');
   await app.press('mobile-open-pair-btn');
   await app.waitFor('mobile-pairing-sheet');
+  await app.press('mobile-pair-manual-toggle');
+  await app.waitFor('mobile-pair-ticket-input');
   await app.type('mobile-pair-ticket-input', 'ticket-v020-1');
   await app.type('mobile-pair-pin-input', '482910');
   await app.press('mobile-pair-submit-btn');
@@ -2916,6 +2932,107 @@ test('Chat Turn Tick Minimap Rail appears on multi-turn chats and jumps cleanly 
   await app.press('chat-turn-tick-0');
   await app.press('chat-turn-tick-1');
   expect(app.layout('chat-turn-rail')).toBeTruthy();
+});
+
+test('v0.1.0-alpha.3 Desktop cross-network loop: signing into Hub preserves local Bots, auto-connects Mac & hides manual pairing in menu', async () => {
+  await using app = await open('./tests/Scenario.tsx', {
+    width: 1280,
+    height: 920,
+    platform: 'macos',
+    host: { params: { localScenario: true, withMockDesktopHost: true } },
+    storage: { 'negiko.locale': 'zh-CN' },
+    network: {
+      ['POST ' + base + 'auth/login']: { body: { user, token: 'session' } },
+      ['POST ' + base + 'nodes/pair/create']: { body: { code: '012345', expires_at_ms: Date.now() + 300000 } },
+      [base + 'admin/users']: { body: [user] },
+      [base + 'providers']: { body: [] },
+      [base + 'bots']: { body: [] },
+      [base + 'studio/sessions']: { body: [] },
+      [base + 'account/usage']: {
+        body: { daily_used_tokens: 150, daily_token_quota: 1000, remaining_percent: 85, online_nodes: 1 },
+      },
+    },
+  });
+  await app.waitFor('Negiko');
+  await app.waitFor('footer-connection-menu-btn');
+
+  // Open Settings -> Account and sign in (auto-connect local Mac enabled by default)
+  await app.press('Settings');
+  await app.press('Account');
+  await app.waitFor('account-auto-connect-switch');
+  await app.type('username', 'operator');
+  await app.type('password', 'secret');
+  await app.press('Sign in');
+
+  // Auto-connected Mac card is visible with switch ON; manual pairing panels remain hidden in menu
+  await app.waitFor('account-this-mac-card');
+  await app.waitUntil(() => app.accessibility('account-connect-mac-switch')?.checked === 'true');
+  expect(app.layout('settings-mobile-pairing')).toBeNull();
+  expect(app.layout('settings-cli-pairing')).toBeNull();
+
+  // Manual pairing menu exposes both headless CLI & serverless LAN options on demand
+  await app.press('account-manual-menu-btn');
+  await app.waitFor('account-menu-cli-pair');
+  await app.waitFor('account-menu-lan-pair');
+  await app.press('account-menu-cli-pair');
+  await app.waitFor('settings-cli-pairing');
+
+  // Toggle cloud access switch OFF -> local_only, then back ON -> supervised
+  await app.press('account-connect-mac-switch');
+  await app.waitUntil(() => app.accessibility('account-connect-mac-switch')?.checked === 'false');
+  await app.press('account-connect-mac-switch');
+  await app.waitUntil(() => app.accessibility('account-connect-mac-switch')?.checked === 'true');
+
+  // Close Settings -> local Bot "Negiko" & local model "Alpha" were NEVER wiped by Hub sign-in
+  await app.press('Close');
+  await app.waitUntil(() => app.layout('settings-modal') === null);
+  expect(app.texts().join(' ')).toContain('Negiko');
+  expect(app.texts().join(' ')).toContain('Alpha');
+});
+
+test('v0.1.0-alpha.3 Mobile cross-network zero-scan loop: inline login -> auto mobile.hub_enroll -> signed approval without PIN/QR', async () => {
+  await using app = await open('./tests/Scenario.tsx', {
+    width: 390,
+    height: 844,
+    platform: 'ios',
+    host: { params: { requireSignedApproval: true, mobileZeroScan: true } },
+    storage: { 'negiko.locale': 'zh-CN' },
+    network: {
+      ['POST ' + base + 'auth/login']: { body: { user, token: 'session' } },
+      [base + 'admin/users']: { body: [user] },
+      [base + 'bots']: { body: [] },
+      [base + 'providers']: { body: [] },
+      [base + 'studio/sessions']: { body: [] },
+      [base + 'account/usage']: {
+        body: { daily_used_tokens: 150, daily_token_quota: 1000, remaining_percent: 85, online_nodes: 1 },
+      },
+    },
+  });
+
+  // 1. Fresh mobile opens to onboarding card (never dead empty list)
+  await app.waitFor('mobile-connect-guide-card');
+  await app.press('mobile-go-connect-btn');
+  await app.waitFor('mobile-inline-login-card');
+
+  // 2. Sign in directly inline (never opens desktop SettingsModal)
+  await app.type('username', 'operator');
+  await app.type('password', 'secret');
+  await app.press('Sign in');
+  await app.waitUntil(() => app.layout('mobile-inline-login-card') === null);
+  expect(app.layout('settings-modal')).toBeNull();
+
+  // 3. Auto-selects online remote Mac and silently enrolls ed25519 key via mobile.hub_enroll
+  await app.waitFor('mobile-host-n1');
+  await app.waitUntil(() => {
+    const raw = app.storage()['negiko.mobile.hub.creds'];
+    return Boolean(raw && raw.includes('hub-ios-'));
+  });
+
+  // 4. Switch to Inbox tab -> approve high-risk request directly with ZERO PIN/QR pairing
+  await app.press('mobile-tab-inbox');
+  await app.waitFor('mobile-approval-card-req-mobile-deploy-1');
+  await app.press('mobile-approve-once-req-mobile-deploy-1');
+  await app.waitUntil(() => app.layout('mobile-approval-card-req-mobile-deploy-1') === null);
 });
 
 test('v0.3-C: Studio Live Dev Preview (<WebView> fallback) + Click-to-Prompt Element Resolution into ACP Composer', async () => {

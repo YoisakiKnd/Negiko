@@ -11,6 +11,7 @@ import { parseApprovalDisplay, summarizeApprovalOneLine } from '../chat/CleanApp
 import { StatusDot } from '../design/Primitives';
 import { EASE_OUT_QUINT, MOTION_FAST, PRESS_SCALE } from '../design/motion';
 import { monoFont } from '../design/tokens';
+import { MobileConnectGuideCard } from './MobileConnectGuideCard';
 import { hapticImpact, hapticNotify, hapticSelection } from './haptics';
 
 export type UnifiedApprovalItem = PendingApprovalSummary & {
@@ -293,29 +294,36 @@ export function MobileInboxTab(props: { w: Workspace }) {
       <Scroll style={{ flex: 1 }} contentStyle={{ paddingHorizontal: 16, paddingTop: 4, paddingBottom: 20, gap: 18 }}>
         <View style={{ gap: 11 }}>
           <If when={!items().length}>
-            <View
-              style={{
-                paddingVertical: 28,
-                paddingHorizontal: 16,
-                borderRadius: 16,
-                borderCurve: 'continuous',
-                backgroundColor: colors().card,
-                borderWidth: 1,
-                borderColor: colors().line,
-                gap: 6,
-                alignItems: 'center',
-              }}
+            <If
+              when={!w.account() && !w.pairedMobileCred() && w.nodes.length === 0}
+              else={
+                <View
+                  style={{
+                    paddingVertical: 28,
+                    paddingHorizontal: 16,
+                    borderRadius: 16,
+                    borderCurve: 'continuous',
+                    backgroundColor: colors().card,
+                    borderWidth: 1,
+                    borderColor: colors().line,
+                    gap: 6,
+                    alignItems: 'center',
+                  }}
+                >
+                  <Icon name="shield" size={20} color={colors().muted} />
+                  <Text style={{ fontSize: 13.5, fontWeight: 600, color: colors().ink }}>
+                    {t('mobile.inboxClear')}
+                  </Text>
+                  <Text style={{ fontSize: 12, color: colors().muted, textAlign: 'center' }}>
+                    {resolvedCount() > 0
+                      ? t('mobile.resolvedCount', { count: resolvedCount() })
+                      : t('mobile.inboxClearHint')}
+                  </Text>
+                </View>
+              }
             >
-              <Icon name="shield" size={20} color={colors().muted} />
-              <Text style={{ fontSize: 13.5, fontWeight: 600, color: colors().ink }}>
-                {t('mobile.inboxClear')}
-              </Text>
-              <Text style={{ fontSize: 12, color: colors().muted, textAlign: 'center' }}>
-                {resolvedCount() > 0
-                  ? t('mobile.resolvedCount', { count: resolvedCount() })
-                  : t('mobile.inboxClearHint')}
-              </Text>
-            </View>
+              <MobileConnectGuideCard w={w} />
+            </If>
           </If>
 
           <Each of={items()} key={(item) => item.request_id}>

@@ -16,6 +16,7 @@ import { ChatJumpToBottomPill } from '../chat/ChatJumpToBottomPill';
 import { StatusDot } from '../design/Primitives';
 import { EASE_OUT_QUINT, MOTION_FAST, PRESS_SCALE } from '../design/motion';
 import { MobileSheetSurface } from './MobileSheetSurface';
+import { MobileConnectGuideCard } from './MobileConnectGuideCard';
 import { hapticImpact, hapticSelection } from './haptics';
 
 function computeMobileInputHeight(value: string): number {
@@ -640,9 +641,16 @@ export function MobileBotsTab(props: { w: Workspace }) {
 
                   <View>
                     <If when={!w.bots().length}>
-                      <Text style={{ ...label, paddingVertical: 28, textAlign: 'center' }}>
-                        {t('bot.heroTitle')}
-                      </Text>
+                      <If
+                        when={!w.account() && !w.pairedMobileCred() && w.nodes.length === 0}
+                        else={
+                          <Text style={{ ...label, paddingVertical: 28, textAlign: 'center' }}>
+                            {t('bot.heroTitle')}
+                          </Text>
+                        }
+                      >
+                        <MobileConnectGuideCard w={w} />
+                      </If>
                     </If>
                     <Each of={w.bots()} key={(b) => b.spec().id}>
                       {(b) => {

@@ -698,6 +698,7 @@ impl NodeHandle {
             | Op::MobileConfigSet { .. }
             | Op::MobilePairCreate
             | Op::MobilePairClaim { .. }
+            | Op::MobileHubEnroll { .. }
             | Op::MobileDeviceUpdate { .. }
             | Op::MobileDeviceRevoke { .. }
             | Op::MobilePendingApprovals

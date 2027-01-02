@@ -33,8 +33,10 @@ import {
 import {
   decryptEnvelope,
   encryptEnvelope,
+  loadHubMobileCreds,
   loadOrCreateIdentity,
   loadPairedCredential,
+  saveHubMobileCreds,
   savePairedCredential,
   signApproval,
   type PairedMacCredential,
@@ -604,8 +606,97 @@ export class Workspace {
     return !Native.Protocol.isNativeHost() &&
       (platform.os === 'android' || platform.os === 'ios' || !!this.pairedMobileCred());
   }
+  private readonly hubMobileCreds = new Map<string, PairedMacCredential>();
+  private readonly hubEnrolling = new Map<string, Promise<PairedMacCredential | null>>();
+
+  async ensureHubMobileEnrolled(nodeId?: string): Promise<PairedMacCredential | null> {
+    if (this.host || !this.account() || this.closed) {
+      return this.pairedMobileCred();
+    }
+    const targetId =
+      nodeId ||
+      this.mobileTargetNodeId() ||
+      this.cloud.nodes().find((n) => n.online && !n.is_cloud_workspace)?.node_id ||
+      null;
+    if (!targetId || targetId === 'local' || targetId === 'cloud-server') {
+      return this.pairedMobileCred();
+    }
+    const targetNode = this.cloud.nodes().find((n) => n.node_id === targetId && n.online);
+    if (!targetNode || targetNode.is_cloud_workspace) {
+      return this.hubMobileCreds.get(targetId) ?? this.pairedMobileCred();
+    }
+    const cached = this.hubMobileCreds.get(targetId);
+    if (cached) {
+      if (!this.pairedMobileCred()?.lan_url && this.pairedMobileCred()?.device_id !== cached.device_id) {
+        this.pairedMobileCred.set(cached);
+      }
+      return cached;
+    }
+    const inflight = this.hubEnrolling.get(targetId);
+    if (inflight) return inflight;
+    const task = (async () => {
+      try {
+        const ident = await loadOrCreateIdentity();
+        const plat =
+          platform.os === 'ios' ? 'ios' : platform.os === 'android' ? 'android' : 'web';
+        const device_name =
+          plat === 'ios' ? 'iPhone' : plat === 'android' ? 'Android' : 'Negiko Web';
+        const reply = await this.studio.request(targetId, {
+          op: 'mobile.hub_enroll',
+          device_name,
+          platform: plat,
+          ed25519_pubkey_b64: ident.ed25519_pubkey_b64,
+          x25519_pubkey_b64: ident.x25519_pubkey_b64,
+        });
+        if (reply.op !== 'mobile.pair_claimed') return this.pairedMobileCred();
+        const cred: PairedMacCredential = {
+          device_id: reply.device_id,
+          session_token: reply.session_token,
+          node_display_name: reply.node_display_name || targetNode.display_name || targetId,
+          node_ed25519_pubkey_b64: reply.node_ed25519_pubkey_b64,
+          node_x25519_pubkey_b64: reply.node_x25519_pubkey_b64,
+          node_id: targetId,
+          paired_at_ms: Date.now(),
+        };
+        this.hubMobileCreds.set(targetId, cred);
+        const obj: Record<string, PairedMacCredential> = {};
+        for (const [k, v] of this.hubMobileCreds.entries()) obj[k] = v;
+        void saveHubMobileCreds(obj).catch(() => {});
+        if (!this.pairedMobileCred()?.lan_url) {
+          this.pairedMobileCred.set(cred);
+        }
+        return cred;
+      } catch {
+        return this.pairedMobileCred();
+      } finally {
+        this.hubEnrolling.delete(targetId);
+      }
+    })();
+    this.hubEnrolling.set(targetId, task);
+    return task;
+  }
+
   async mobileDecision(kind: string, session_id: string, request_id: string, choice: string, node?: string) {
-    const device_id = this.pairedMobileCred()?.device_id;
+    const targetNode =
+      node ||
+      (this.mobileTargetNodeId() && this.nodes.some((n) => n.node_id === this.mobileTargetNodeId())
+        ? this.mobileTargetNodeId()!
+        : this.activeNodeId() ?? undefined);
+    let cred =
+      targetNode && targetNode !== 'local'
+        ? (this.hubMobileCreds.get(targetNode) ?? this.pairedMobileCred())
+        : this.pairedMobileCred();
+    const needsEnroll =
+      !this.host &&
+      Boolean(this.account()) &&
+      targetNode &&
+      targetNode !== 'local' &&
+      targetNode !== 'cloud-server' &&
+      (!cred?.device_id || (cred.node_id && cred.node_id !== targetNode));
+    if (needsEnroll) {
+      cred = await this.ensureHubMobileEnrolled(targetNode);
+    }
+    const device_id = cred?.device_id;
     if (!device_id) throw Error('Pair this device before approving requests');
     const { ed25519_secret_b64 } = await loadOrCreateIdentity();
     const decision = { device_id, kind, session_id, request_id, choice, timestamp_ms: Date.now() };
@@ -613,7 +704,7 @@ export class Workspace {
       op: 'mobile.decide', ...decision,
       signature_b64: signApproval(ed25519_secret_b64, decision),
     };
-    const reply = await (node ? this.studio.request(node, payload) : this.requestMobileNode(payload));
+    const reply = await (targetNode ? this.studio.request(targetNode, payload) : this.requestMobileNode(payload));
     if (reply.op !== 'ack') throw Error('Unexpected decision response');
     this.mobileApprovals.update((list) => list.filter((x) => x.request_id !== request_id));
     if (this.sshAuthPrompt()?.prompt_id === request_id) this.sshAuthPrompt.set(null);
@@ -919,16 +1010,20 @@ export class Workspace {
     if (this.closed) return;
     if (this.startupError) this.fail(this.startupError);
     try {
-      const [kbRaw, pinsRaw, settingsRaw, pairedCred, termPrefsRaw, savedAppMode, savedAiView] =
+      const [kbRaw, pinsRaw, settingsRaw, pairedCred, hubCreds, termPrefsRaw, savedAppMode, savedAiView] =
         await Promise.all([
           Storage.getItem('negiko.keybindings'),
           Storage.getItem('negiko.pinned.bots'),
           Storage.getItem('negiko.v7.settings'),
           loadPairedCredential(),
+          loadHubMobileCreds(),
           Storage.getItem('negiko.terminal.prefs'),
           Storage.getItem('negiko.app.mode'),
           Storage.getItem('negiko.ai.view'),
         ]);
+      for (const [nid, c] of Object.entries(hubCreds)) {
+        if (c && c.device_id && c.session_token) this.hubMobileCreds.set(nid, c);
+      }
       if (kbRaw) this.keybindings.set(JSON.parse(kbRaw));
       if (pinsRaw) this.pinnedBotIds.set(JSON.parse(pinsRaw));
       if (settingsRaw) this.mergeV7Settings(JSON.parse(settingsRaw));
@@ -990,6 +1085,19 @@ export class Workspace {
     await this.studio.restore('Cloud');
     if (this.closed || this.api !== hub) return;
     this.cloud.open(hub.socket());
+    const keepLocal = Boolean(
+      this.host ||
+        (this.hasLocalHost() &&
+          this.mode() === 'Local' &&
+          (this.bots().length > 0 || this.local.nodes().length > 0)),
+    );
+    if (keepLocal) {
+      // Desktop native client stays local-first so signing in never wipes local Bots,
+      // local providers, CLI agents, or project trees.
+      void this.refreshProviders().catch(() => {});
+      void this.refreshUsage();
+      return;
+    }
     await this.switchMode('Cloud');
     void this.refreshUsage();
   }
@@ -1084,15 +1192,86 @@ export class Workspace {
   get providers() {
     return [...this.remoteProviders(), ...this.localProviders()];
   }
-  // Keep local-only conversations off the Hub. Switching modes selects a
-  // separate history, never silently uploads a local prompt or its context.
+  // Desktop local-first mode merges remote Hub models alongside local providers
+  // without duplicates; pure Cloud mode exposes remote providers only.
   get choices(): Choice[] {
-    const list = this.mode() === 'Local' ? this.localProviders() : this.remoteProviders();
-    return list.filter((provider) => !provider.disabled)
+    let list: Provider[];
+    if (this.mode() === 'Local') {
+      if (this.api) {
+        const local = this.localProviders();
+        const seen = new Set(local.map((p) => p.provider_id));
+        const extra = this.remoteProviders().filter((p) => !seen.has(p.provider_id));
+        list = [...local, ...extra];
+      } else {
+        list = this.localProviders();
+      }
+    } else {
+      list = this.remoteProviders();
+    }
+    return list
+      .filter((provider) => !provider.disabled)
       .flatMap((provider) => provider.models.map((m) => ({ provider, model: m.id })));
   }
+  streamLinkForProvider(providerId: string): Transport {
+    if (
+      this.mode() === 'Local' &&
+      this.api &&
+      !this.localProviders().some((p) => p.provider_id === providerId) &&
+      this.remoteProviders().some((p) => p.provider_id === providerId)
+    ) {
+      return this.cloud;
+    }
+    return this.link;
+  }
   get nodes() {
-    return [...this.local.nodes(), ...this.cloud.nodes()].filter((n) => n.online);
+    const pairedId = this.hasLocalHost() ? this.info()?.paired_id : null;
+    const remote = pairedId
+      ? this.cloud.nodes().filter((n) => n.node_id !== pairedId)
+      : this.cloud.nodes();
+    return [...this.local.nodes(), ...remote].filter((n) => n.online);
+  }
+  isThisMachineConnectedToCloud(): boolean {
+    return Boolean(
+      this.host &&
+        this.account() &&
+        this.info()?.paired_id &&
+        this.info()?.node.security_mode !== 'local_only',
+    );
+  }
+  async connectThisMachineToCloud() {
+    if (!this.host || !this.api || this.closed) return;
+    if (!this.info()?.paired_id) {
+      const ticket = await this.hub.api<{ code: string }>('nodes/pair/create', 'POST');
+      if (this.closed) return;
+      await this.host.pair(this.origin(), ticket.code);
+      this.refreshLocal();
+    }
+    if (this.info()?.node.security_mode === 'local_only') {
+      await this.policy('prompt_high_risk');
+    }
+    await this.cloud.send({ op: 'node.list' }).catch(() => {});
+    void this.refreshUsage();
+  }
+  async setThisMachineCloudAccess(enabled: boolean) {
+    if (!this.host) return;
+    if (enabled) {
+      await this.connectThisMachineToCloud();
+    } else {
+      await this.policy('local_only');
+      await this.cloud.send({ op: 'node.list' }).catch(() => {});
+      void this.refreshUsage();
+    }
+  }
+  async unpairThisMachineFromCloud() {
+    if (!this.host) return;
+    const pairedId = this.info()?.paired_id;
+    this.host.unpair();
+    this.refreshLocal();
+    if (this.api && pairedId) {
+      await this.api.api('nodes/' + encodeURIComponent(pairedId), 'DELETE').catch(() => {});
+    }
+    await this.cloud.send({ op: 'node.list' }).catch(() => {});
+    void this.refreshUsage();
   }
   refreshLocal() {
     if (!this.host) return;
@@ -1127,7 +1306,13 @@ export class Workspace {
       this.refreshLocal();
     }
   }
-  async authenticate(action: 'register' | 'login', origin: string, username: string, password: string) {
+  async authenticate(
+    action: 'register' | 'login',
+    origin: string,
+    username: string,
+    password: string,
+    opts?: { autoConnectLocal?: boolean },
+  ) {
     this.ensureIdle();
     const base = hubOrigin(origin);
     const session = await new Hub(base).api<Session>('auth/' + action, 'POST', { username, password });
@@ -1135,7 +1320,16 @@ export class Workspace {
     await Storage.removeItem('negiko.session');
     await Storage.setItem('negiko.hub', base);
     await Storage.setItem('negiko.session', session.token);
-    if (!this.closed) await this.activate(this.sessionHub(base, session.token), session.user);
+    if (!this.closed) {
+      await this.activate(this.sessionHub(base, session.token), session.user);
+      if (
+        this.hasLocalHost() &&
+        opts?.autoConnectLocal !== false &&
+        (!this.info()?.paired_id || this.info()?.node.security_mode === 'local_only')
+      ) {
+        await this.connectThisMachineToCloud().catch(() => {});
+      }
+    }
   }
   private async forgetSession() {
     this.resetRoster();
@@ -1344,6 +1538,16 @@ export class Workspace {
       if (mode === 'Local') this.refreshLocal();
       if (mode === this.mode()) for (const bot of this.bots()) if (!bot.node()) bot.lost(mode);
       if (p.nodes.some((n) => n.online)) {
+        if (mode === 'Cloud' && !this.hasLocalHost() && this.account()) {
+          const onlineDesktop = p.nodes.find((n) => n.online && !n.is_cloud_workspace);
+          if (!this.mobileTargetNodeId()) {
+            const firstOnline = onlineDesktop ?? p.nodes.find((n) => n.online);
+            if (firstOnline) this.mobileTargetNodeId.set(firstOnline.node_id);
+          }
+          if (onlineDesktop) {
+            void this.ensureHubMobileEnrolled(onlineDesktop.node_id).catch(() => {});
+          }
+        }
         void this.refreshTokenSavings();
         void this.loadV7Settings();
         void this.refreshPendingApprovals();

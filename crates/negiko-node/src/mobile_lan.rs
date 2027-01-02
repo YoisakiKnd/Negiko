@@ -479,7 +479,8 @@ async fn pump(
             | Op::SshAuthReply { .. }
             | Op::ComputerDecide { .. }
             | Op::BrowserDecide { .. }
-            | Op::MobilePairClaim { .. } => true,
+            | Op::MobilePairClaim { .. }
+            | Op::MobileHubEnroll { .. } => true,
             _ => false,
         };
         if denied {

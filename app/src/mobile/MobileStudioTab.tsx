@@ -12,6 +12,7 @@ import { EASE_OUT_QUINT, MOTION_FAST, PRESS_SCALE } from '../design/motion';
 import { MobileSheetSurface } from './MobileSheetSurface';
 import { MobileTerminalBar } from './MobileTerminalBar';
 import { MobilePeekSheet } from './MobilePeekSheet';
+import { MobileConnectGuideCard } from './MobileConnectGuideCard';
 import { hapticImpact, hapticSelection } from './haptics';
 
 function MobileNewSessionSheet(props: {
@@ -232,20 +233,27 @@ export function MobileStudioTab(props: { w: Workspace }) {
               contentStyle={{ paddingHorizontal: 18, paddingBottom: 20 }}
             >
               <If when={!w.studio.panes().length}>
-                <View style={{ paddingVertical: 44, alignItems: 'center', gap: 10 }}>
-                  <Icon name="terminal" size={22} color={colors().muted} />
-                  <Text style={{ fontSize: 14, fontWeight: 600, color: colors().ink }}>
-                    {t('mobile.noStudioSessions')}
-                  </Text>
-                  <Action
-                    primary
-                    size="sm"
-                    icon="plus"
-                    id="mobile-empty-new-session-btn"
-                    text={t('mobile.newSessionTitle')}
-                    on={() => newOpen.set(true)}
-                  />
-                </View>
+                <If
+                  when={!w.account() && !w.pairedMobileCred() && w.nodes.length === 0}
+                  else={
+                    <View style={{ paddingVertical: 44, alignItems: 'center', gap: 10 }}>
+                      <Icon name="terminal" size={22} color={colors().muted} />
+                      <Text style={{ fontSize: 14, fontWeight: 600, color: colors().ink }}>
+                        {t('mobile.noStudioSessions')}
+                      </Text>
+                      <Action
+                        primary
+                        size="sm"
+                        icon="plus"
+                        id="mobile-empty-new-session-btn"
+                        text={t('mobile.newSessionTitle')}
+                        on={() => newOpen.set(true)}
+                      />
+                    </View>
+                  }
+                >
+                  <MobileConnectGuideCard w={w} />
+                </If>
               </If>
 
               <Each of={w.studio.panes()} key={(p) => p.id}>

@@ -1,9 +1,10 @@
-import { Text, View, type JSX } from 'nsh';
+import { signal, Text, View, type JSX } from 'nsh';
+import { Popover } from 'nsh/base';
 import { currentWindow, titleBar as desktopTitleBar } from 'nsh/desktop';
 import { colors } from '../theme';
 import { t, tConnectionStatus } from '../i18n';
 import type { Workspace } from '../workspace';
-import { Action, row } from './kit';
+import { Action, PillSwitch, card, row } from './kit';
 import { Icon, type Glyph } from './icons';
 import { StatusDot } from '../design/Primitives';
 
@@ -196,6 +197,7 @@ export function SidebarFooter(props: {
   quotaSlot?: JSX.Element;
 }) {
   const { w } = props;
+  const connMenuOpen = signal(false);
   const quotaLabel = () => {
     const u = w.usage();
     if (!u) return '';
@@ -251,17 +253,6 @@ export function SidebarFooter(props: {
       >
         <Icon name="settings" size={13.5} color={w.settings() ? colors().ink : colors().secondary} />
       </View>
-      <If when={w.info()?.paired_id && w.info()?.node.security_mode !== 'local_only'}>
-        <Action
-          size="xs"
-          danger
-          compact
-          icon="shield"
-          id="Disconnect remote"
-          text={t('nav.disconnectRemote')}
-          on={() => void w.policy('local_only').catch((e) => w.fail(e))}
-        />
-      </If>
       <If when={savedTotal() > 0}>
         <View
           role="button"
@@ -292,7 +283,7 @@ export function SidebarFooter(props: {
 
       <View style={{ flex: 1 }} />
 
-      {/* Right compact status, machines & Local/Cloud text switcher */}
+      {/* Right compact quota badge, machines pill & unified connection menu */}
       <If when={w.mode() === 'Cloud' && w.usage()}>
         <View
           testID="account-quota-pill"
@@ -350,75 +341,199 @@ export function SidebarFooter(props: {
           </Text>
         </View>
       </If>
-      <View style={{ ...row, gap: 2, flexShrink: 0 }}>
-        <If when={w.host}>
+      <Popover
+        open={connMenuOpen()}
+        onOpenChange={(e) => connMenuOpen.set(e.open)}
+        placement="top"
+        popupStyle={{
+          ...card,
+          width: 242,
+          padding: 8,
+          gap: 8,
+          borderColor: colors().lineStrong,
+          boxShadow: colors().shadowMd,
+        }}
+        trigger={
           <View
             role="button"
-            testID="Local"
-            accessibilityLabel={t('nav.local')}
-            onPress={() => {
-              if (w.mode() !== 'Local') void w.run(() => w.switchMode('Local'));
-            }}
+            testID="footer-connection-menu-btn"
+            accessibilityLabel={tConnectionStatus(w.link.status())}
+            onPress={() => connMenuOpen.update((v) => !v)}
             hoverStyle={{ backgroundColor: colors().hover }}
             style={{
-              paddingHorizontal: 5,
-              paddingVertical: 2,
-              borderRadius: 4,
+              ...row,
+              height: 24,
+              paddingHorizontal: 6,
+              gap: 4,
+              borderRadius: 6,
+              borderCurve: 'continuous',
+              backgroundColor: connMenuOpen() ? colors().activeRow : 'transparent',
               cursor: 'pointer',
+              flexShrink: 0,
             }}
           >
+            <StatusDot
+              tone={
+                w.isThisMachineConnectedToCloud() || w.link.status() === 'Online'
+                  ? 'online'
+                  : 'idle'
+              }
+              size={5}
+            />
             <Text
+              testID="connection-status"
               style={{
                 fontSize: 11,
-                fontWeight: w.mode() === 'Local' ? 600 : 400,
-                color: w.mode() === 'Local' ? colors().ink : colors().muted,
+                fontWeight: 400,
+                color: colors().secondary,
+                fontSmoothing: 'antialiased',
               }}
             >
-              {t('nav.local')}
+              {tConnectionStatus(w.link.status())}
             </Text>
           </View>
-        </If>
-        <View
-          role="button"
-          testID="Cloud"
-          accessibilityLabel={t('nav.cloud')}
-          onPress={() => {
-            if (!w.account()) w.openSettings('Account');
-            else if (w.mode() !== 'Cloud') void w.run(() => w.switchMode('Cloud'));
-          }}
-          hoverStyle={{ backgroundColor: colors().hover }}
-          style={{
-            paddingHorizontal: 5,
-            paddingVertical: 2,
-            borderRadius: 4,
-            cursor: 'pointer',
-          }}
-        >
-          <Text
-            style={{
-              fontSize: 11,
-              fontWeight: w.mode() === 'Cloud' ? 600 : 400,
-              color: w.mode() === 'Cloud' ? colors().ink : colors().muted,
-            }}
-          >
-            {t('nav.cloud')}
-          </Text>
+        }
+      >
+        <View testID="footer-connection-menu" style={{ gap: 8 }}>
+          {/* Account & cloud sharing status */}
+          <View style={{ gap: 4, paddingHorizontal: 4 }}>
+            <View style={{ ...row, gap: 6 }}>
+              <StatusDot
+                tone={w.account() && w.cloud.status() === 'Online' ? 'online' : 'idle'}
+                size={5.5}
+              />
+              <Text
+                style={{
+                  flex: 1,
+                  fontSize: 12,
+                  fontWeight: 600,
+                  color: colors().ink,
+                  numberOfLines: 1,
+                }}
+              >
+                {w.account() ? w.account()!.username : t('footerConn.notSignedIn')}
+              </Text>
+            </View>
+            <If when={w.account()}>
+              <Text style={{ fontSize: 11, color: colors().muted, numberOfLines: 1 }}>
+                {w.origin()}
+              </Text>
+            </If>
+          </View>
+
+          <If when={w.hasLocalHost() && w.account()}>
+            <View
+              style={{
+                ...row,
+                paddingHorizontal: 6,
+                paddingVertical: 6,
+                borderRadius: 7,
+                backgroundColor: colors().subtle,
+                gap: 8,
+              }}
+            >
+              <Text style={{ flex: 1, fontSize: 11.5, color: colors().ink }}>
+                {t('footerConn.allowRemoteThisMac')}
+              </Text>
+              <PillSwitch
+                id="footer-remote-access-switch"
+                label={t('footerConn.allowRemoteThisMac')}
+                checked={w.isThisMachineConnectedToCloud()}
+                set={(next) => void w.run(() => w.setThisMachineCloudAccess(next))}
+              />
+            </View>
+          </If>
+
+          {/* Roster scope selector (collapsed low-frequency Local vs Cloud switch) */}
+          <View style={{ gap: 2, borderTopWidth: 1, borderColor: colors().line, paddingTop: 6 }}>
+            <If when={w.host}>
+              <View
+                role="button"
+                testID="Local"
+                accessibilityLabel={t('footerConn.localRoster')}
+                onPress={() => {
+                  connMenuOpen.set(false);
+                  if (w.mode() !== 'Local') void w.run(() => w.switchMode('Local'));
+                }}
+                hoverStyle={{ backgroundColor: colors().hover }}
+                style={{
+                  ...row,
+                  height: 26,
+                  paddingHorizontal: 7,
+                  borderRadius: 6,
+                  gap: 6,
+                  backgroundColor: w.mode() === 'Local' ? colors().activeRow : 'transparent',
+                  cursor: 'pointer',
+                }}
+              >
+                <Icon name="cpu" size={12} color={w.mode() === 'Local' ? colors().ink : colors().muted} />
+                <Text
+                  style={{
+                    flex: 1,
+                    fontSize: 12,
+                    fontWeight: w.mode() === 'Local' ? 600 : 400,
+                    color: w.mode() === 'Local' ? colors().ink : colors().secondary,
+                  }}
+                >
+                  {t('footerConn.localRoster')}
+                </Text>
+                <If when={w.mode() === 'Local'}>
+                  <Icon name="check" size={11.5} color={colors().ink} />
+                </If>
+              </View>
+            </If>
+            <View
+              role="button"
+              testID="Cloud"
+              accessibilityLabel={t('footerConn.cloudRoster')}
+              onPress={() => {
+                connMenuOpen.set(false);
+                if (!w.account()) w.openSettings('Account');
+                else if (w.mode() !== 'Cloud') void w.run(() => w.switchMode('Cloud'));
+              }}
+              hoverStyle={{ backgroundColor: colors().hover }}
+              style={{
+                ...row,
+                height: 26,
+                paddingHorizontal: 7,
+                borderRadius: 6,
+                gap: 6,
+                backgroundColor: w.mode() === 'Cloud' ? colors().activeRow : 'transparent',
+                cursor: 'pointer',
+              }}
+            >
+              <Icon name="cloud" size={12} color={w.mode() === 'Cloud' ? colors().ink : colors().muted} />
+              <Text
+                style={{
+                  flex: 1,
+                  fontSize: 12,
+                  fontWeight: w.mode() === 'Cloud' ? 600 : 400,
+                  color: w.mode() === 'Cloud' ? colors().ink : colors().secondary,
+                }}
+              >
+                {t('footerConn.cloudRoster')}
+              </Text>
+              <If when={w.mode() === 'Cloud'}>
+                <Icon name="check" size={11.5} color={colors().ink} />
+              </If>
+            </View>
+          </View>
+
+          <View style={{ borderTopWidth: 1, borderColor: colors().line, paddingTop: 6 }}>
+            <Action
+              size="xs"
+              variant="ghost"
+              icon="settings"
+              id="footer-open-account-settings"
+              text={t('footerConn.openAccountSettings')}
+              on={() => {
+                connMenuOpen.set(false);
+                w.openSettings('Account');
+              }}
+            />
+          </View>
         </View>
-      </View>
-      <View style={{ ...row, gap: 4, paddingLeft: 2, flexShrink: 0 }}>
-        <StatusDot tone={w.link.status() === 'Online' ? 'online' : 'idle'} size={5} />
-        <Text
-          testID="connection-status"
-          style={{
-            fontSize: 11,
-            fontWeight: 400,
-            color: colors().muted,
-            fontSmoothing: 'antialiased',
-          }}
-        >
-          {tConnectionStatus(w.link.status())}
-        </Text>
-      </View>
+      </Popover>
     </View>
   );
 }

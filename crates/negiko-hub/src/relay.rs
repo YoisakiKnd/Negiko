@@ -332,6 +332,7 @@ impl Relay {
             NodePing { .. }
             | MobileStatus
             | MobilePairClaim { .. }
+            | MobileHubEnroll { .. }
             | MobilePendingApprovals
             | MobileDecide { .. }
             | ComputerDoctor
@@ -454,6 +455,7 @@ impl Relay {
                 f.payload,
                 MobileStatus
                     | MobilePairClaim { .. }
+                    | MobileHubEnroll { .. }
                     | MobilePendingApprovals
                     | MobileDecide { .. }
             ) {
@@ -776,6 +778,50 @@ mod replay_tests {
         assert!(matches!(frame.payload, MobilePairClaimed { .. }));
         assert!(other.try_recv().is_err() && replies.try_recv().is_err());
         assert!(relay.replay.is_empty());
+        // Drain the second client's forwarded claim from the node queue
+        let _ = requests.try_recv().unwrap();
+
+        // Same-account MobileHubEnroll routes privately; cross-tenant user is rejected as node_offline
+        let (stranger, mut stranger_rx) = peer("stranger");
+        relay.attach_client(stranger.clone(), "h_stranger".into(), None);
+        let enroll = ControlFrame {
+            id: "enroll-1".into(),
+            target_node_id: Some("n".into()),
+            payload: MobileHubEnroll {
+                device_name: "iPhone".into(),
+                platform: "ios".into(),
+                ed25519_pubkey_b64: "pub".into(),
+                x25519_pubkey_b64: "xpub".into(),
+            },
+        };
+        relay.forward(&stranger, &enroll);
+        let Message::Text(err_text) = stranger_rx.try_recv().unwrap() else {
+            panic!()
+        };
+        assert!(err_text.contains("node_offline"));
+        assert!(requests.try_recv().is_err());
+
+        relay.forward(&first, &enroll);
+        let Message::Text(req_text) = requests.try_recv().unwrap() else {
+            panic!()
+        };
+        let mut enroll_resp: ControlFrame = serde_json::from_str(&req_text).unwrap();
+        assert!(matches!(enroll_resp.payload, MobileHubEnroll { .. }));
+        enroll_resp.payload = MobilePairClaimed {
+            device_id: "iphone-1".into(),
+            session_token: "hub-secret".into(),
+            node_display_name: "n".into(),
+            node_ed25519_pubkey_b64: String::new(),
+            node_x25519_pubkey_b64: String::new(),
+        };
+        relay.route_node(&node, "n", enroll_resp);
+        let Message::Text(ok_text) = replies.try_recv().unwrap() else {
+            panic!()
+        };
+        let ok_frame: ControlFrame = serde_json::from_str(&ok_text).unwrap();
+        assert_eq!(ok_frame.id, "enroll-1");
+        assert!(matches!(ok_frame.payload, MobilePairClaimed { .. }));
+        assert!(other.try_recv().is_err());
     }
     #[test]
     fn replay_is_bounded_scoped_and_excludes_auth() {

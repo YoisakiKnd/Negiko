@@ -300,6 +300,71 @@ impl Mobile {
             node_x25519_pubkey_b64: self.x.clone(),
         })
     }
+    pub(super) fn hub_enroll(&mut self, op: Op, name: &str) -> Result<Op> {
+        let Op::MobileHubEnroll {
+            device_name,
+            platform,
+            ed25519_pubkey_b64,
+            x25519_pubkey_b64,
+        } = op
+        else {
+            bail!("expected hub enroll")
+        };
+        let trimmed_name = device_name.trim();
+        ensure!(
+            matches!(platform.as_str(), "ios" | "android" | "web")
+                && !trimmed_name.is_empty()
+                && trimmed_name.len() <= 256,
+            "invalid device"
+        );
+        ensure!(
+            !VerifyingKey::from_bytes(&decode(&ed25519_pubkey_b64)?)?.is_weak(),
+            "invalid Ed25519 peer"
+        );
+        mobile_shared_key(
+            &StaticSecret::from(self.identity.x25519),
+            &x25519_pubkey_b64,
+        )?;
+        let time = now();
+        let session_token = URL_SAFE_NO_PAD.encode(OsRng.r#gen::<[u8; 32]>());
+        let token_hash = hash(&session_token);
+        let mut devices = self.devices.clone();
+        let device_id = if let Some(existing) = devices
+            .iter_mut()
+            .find(|d| d.public.ed25519_pubkey_b64 == ed25519_pubkey_b64)
+        {
+            existing.token_hash = token_hash;
+            existing.public.device_name = trimmed_name.to_owned();
+            existing.public.platform = platform;
+            existing.public.x25519_pubkey_b64 = x25519_pubkey_b64;
+            existing.public.last_seen_ms = time;
+            existing.public.device_id.clone()
+        } else {
+            let id = Uuid::new_v4().to_string();
+            devices.push(Device {
+                token_hash,
+                public: PairedMobileDevice {
+                    device_id: id.clone(),
+                    device_name: trimmed_name.to_owned(),
+                    platform,
+                    ed25519_pubkey_b64,
+                    x25519_pubkey_b64,
+                    can_approve_high_risk: true,
+                    paired_at_ms: time,
+                    last_seen_ms: time,
+                },
+            });
+            id
+        };
+        self.save_devices(devices)?;
+        Ok(Op::MobilePairClaimed {
+            device_id,
+            session_token,
+            node_display_name: name.into(),
+            node_ed25519_pubkey_b64: self.ed.clone(),
+            node_x25519_pubkey_b64: self.x.clone(),
+        })
+    }
     pub(super) fn authenticate(
         &mut self,
         token: &str,
@@ -646,6 +711,15 @@ impl NodeHandle {
                     .lock()
                     .unwrap()
                     .claim(op, &self.0.config.node_name);
+            }
+            Op::MobileHubEnroll { .. } => {
+                ensure!(origin == Origin::Hub, "hub tunnel required");
+                return self
+                    .0
+                    .mobile
+                    .lock()
+                    .unwrap()
+                    .hub_enroll(op, &self.0.config.node_name);
             }
             _ => ensure!(origin == Origin::Local, "local operator required"),
         }

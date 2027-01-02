@@ -1,6 +1,6 @@
 // Headless entry only. Exercise the production socket pump, frame codec,
 // aggregator, app state and UI, substituting just the WebSocket peer.
-import { host, mount } from 'nsh';
+import { host, mount, platform } from 'nsh';
 import { Window } from 'nsh/desktop';
 import { Shell } from '../src/Shell';
 import { Workspace } from '../src/workspace';
@@ -550,6 +550,35 @@ const dial: Dial = async (url) => {
               op: 'mobile.pair_claimed',
               device_id: deviceId,
               session_token: 'mob_tok_' + deviceId,
+              node_display_name: localMode ? 'Local Mac Studio' : 'Work Mac Studio',
+              node_ed25519_pubkey_b64: activeMobileTicket.node_ed25519_pubkey_b64,
+              node_x25519_pubkey_b64: activeMobileTicket.node_x25519_pubkey_b64,
+            });
+          }
+          case 'mobile.hub_enroll': {
+            const pub = String(p.ed25519_pubkey_b64 || '');
+            const existing = mobileDevices.find((d) => d.ed25519_pubkey_b64 === pub && pub);
+            const deviceId =
+              existing?.device_id ??
+              `hub-${String(p.platform || 'ios')}-${mobileDevices.length + 1}`;
+            const nextDevice = {
+              device_id: deviceId,
+              device_name: String(p.device_name || 'Mobile Device'),
+              platform: String(p.platform || 'ios'),
+              ed25519_pubkey_b64: pub,
+              x25519_pubkey_b64: String(p.x25519_pubkey_b64 || ''),
+              can_approve_high_risk: existing ? existing.can_approve_high_risk : true,
+              paired_at_ms: existing?.paired_at_ms ?? Date.now(),
+              last_seen_ms: Date.now(),
+            };
+            mobileDevices = [
+              ...mobileDevices.filter((d) => d.device_id !== deviceId),
+              nextDevice,
+            ];
+            return reply({
+              op: 'mobile.pair_claimed',
+              device_id: deviceId,
+              session_token: 'mob_hub_' + deviceId,
               node_display_name: localMode ? 'Local Mac Studio' : 'Work Mac Studio',
               node_ed25519_pubkey_b64: activeMobileTicket.node_ed25519_pubkey_b64,
               node_x25519_pubkey_b64: activeMobileTicket.node_x25519_pubkey_b64,
@@ -2643,7 +2672,58 @@ const dial: Dial = async (url) => {
 function Client() {
   const w = new Workspace(dial, false);
   // Desktop scenarios simulate a local node without starting an EmbeddedNode.
-  if (host.params.forceWebAuthGate !== true) w.hasLocalHost = () => true;
+  if (host.params.forceWebAuthGate !== true && host.params.mobileZeroScan !== true) {
+    w.hasLocalHost = () => true;
+  }
+  if (host.params.withMockDesktopHost === true) {
+    let securityMode = 'local_only';
+    let pairedId: string | null = null;
+    let allowedRoots = ['/work', '/work/main'];
+    const localProviders = [
+      {
+        display_name: 'Local',
+        badge: 'local',
+        provider_id: 'local-p',
+        protocol: 'openai_responses',
+        models: [{ id: 'Alpha' }],
+      },
+    ];
+    const mockHost = {
+      url: 'ws://127.0.0.1/api/v1/ws?token=session',
+      info: () =>
+        JSON.stringify({
+          node: {
+            node_id: 'local',
+            display_name: 'Build Mac',
+            os_info: 'macOS',
+            online: true,
+            security_mode: securityMode,
+            agents: ['claude', 'codex', 'pi', 'agy'],
+            recipes: ['lint', 'watch'],
+            allowed_roots: allowedRoots,
+          },
+          paired_id: pairedId,
+          hub_enabled: true,
+        }),
+      publicProviders: () => JSON.stringify(localProviders),
+      pair: async (_origin: string, _code: string) => {
+        pairedId = 'mac-paired-1';
+      },
+      unpair: () => {
+        pairedId = null;
+      },
+      setSecurityMode: async (mode: string) => {
+        securityMode = mode;
+      },
+      setAllowedRoots: (roots: string[]) => {
+        allowedRoots = roots;
+      },
+      chooseDirectory: async () => '/work/picked-folder',
+      dispose: () => {},
+    };
+    (w as any).host = mockHost;
+    w.refreshLocal();
+  }
   if (host.params.withLocalNode === true) {
     // Signed-in desktop sessions have a separate trusted loopback connection.
     queueMicrotask(() => w.local.open('ws://127.0.0.1/api/v1/ws?token=session'));

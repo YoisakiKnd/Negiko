@@ -128,6 +128,7 @@ type Flight = {
   text: string;
   mcpMap: Map<string, { server_id: string; tool_name: string }>;
   rulesPrompt?: string;
+  streamMode?: Mode;
 };
 type ToolSpecDef = { name: string; description: string; parameters: Record<string, unknown> };
 const schema = (name: string, description: string, keys: string[]): ToolSpecDef => ({
@@ -801,7 +802,9 @@ export class Resident {
     this.draft.set(fresh(b.model));
     const { activeTools, systemPrompt } = await this.assembleToolsAndPrompt(a);
     if (this.active !== a) return;
-    await this.w.link.send(
+    const link = this.w.streamLinkForProvider(b.provider_id);
+    a.streamMode = link.mode;
+    await link.send(
       {
         op: 'bot.turn_start',
         thread_id: this.thread().id,
@@ -873,7 +876,8 @@ export class Resident {
           return;
         }
       }
-      if (mode !== this.w.mode() || a.id !== f.id || f.target_node_id) return;
+      const expectedMode = a.streamMode ?? this.w.mode();
+      if (mode !== expectedMode || a.id !== f.id || f.target_node_id) return;
       if (p.op === 'error') throw Error(p.message);
       if (p.op === 'bot.event' && p.thread_id === this.thread().id && a.fold) this.event(a, p.event);
     } catch (e) {
@@ -1613,8 +1617,10 @@ export class Resident {
     const a = this.active;
     if (!a) return;
     const b = this.spec();
-    if (a.fold)
-      void this.w.link.send({ op: 'bot.turn_cancel', thread_id: this.thread().id }).catch(() => {});
+    if (a.fold) {
+      const link = a.streamMode === 'Cloud' ? this.w.cloud : this.w.link;
+      void link.send({ op: 'bot.turn_cancel', thread_id: this.thread().id }).catch(() => {});
+    }
     if (a.job || (b.backend === 'acp' && this.session)) {
       const { link, target } = this.w.route(b.node_id);
       void link

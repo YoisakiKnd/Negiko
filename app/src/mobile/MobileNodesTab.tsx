@@ -1,11 +1,11 @@
-import { Clipboard, effect, Scroll, signal, Text, View, type JSX } from 'nsh';
+import { Clipboard, effect, linkedSignal, Scroll, signal, Text, View, type JSX } from 'nsh';
 import { THEMES, applyThemePreset, colors, themePresetId } from '../theme';
 import { appLocale, setAppLocale, t } from '../i18n';
 import type { ActivePortInfo, MonitorData, NodeInfo } from '../types';
 import type { Workspace } from '../workspace';
 import { Action, Field, Flag, label, row, wrap } from '../components/kit';
 import { Icon } from '../components/icons';
-import { StatusDot } from '../design/Primitives';
+import { FluidReveal, StatusDot } from '../design/Primitives';
 import { PRESS_SCALE } from '../design/motion';
 import { monoFont } from '../design/tokens';
 import { MobileSheetSurface } from './MobileSheetSurface';
@@ -173,6 +173,11 @@ function CloudCloneSheet(props: {
 export function MobileNodesTab(props: { w: Workspace }) {
   const { w } = props;
   const pairOpen = signal(false);
+  const accountSheetOpen = signal(false);
+  const loginExpanded = signal(false);
+  const loginHubUrl = linkedSignal(() => w.origin());
+  const loginUser = signal('');
+  const loginPass = signal('');
   const cloneTarget = signal<NodeInfo | null>(null);
   const mkdirTarget = signal<NodeInfo | null>(null);
   const mkdirName = signal('');
@@ -180,6 +185,28 @@ export function MobileNodesTab(props: { w: Workspace }) {
   const monitor = signal<MonitorData | null>(null);
   const ports = signal<ActivePortInfo[]>(w.activePorts());
   const loading = signal(false);
+
+  const mobileAuth = (action: 'login' | 'register') =>
+    void w.run(async () => {
+      hapticImpact('medium');
+      await w.authenticate(action, loginHubUrl(), loginUser().trim(), loginPass());
+      loginPass.set('');
+      const onlineDesktop = w.nodes.find((n) => !isCloudHost(n));
+      const firstTarget = onlineDesktop ?? w.nodes[0] ?? null;
+      if (firstTarget) {
+        w.mobileTargetNodeId.set(firstTarget.node_id);
+        w.studio.selectedNode.set(firstTarget.node_id);
+      }
+      void w.ensureHubMobileEnrolled(onlineDesktop?.node_id).catch(() => {});
+      hapticNotify('success');
+    });
+
+  const quota = () => w.usage()?.daily_token_quota ?? w.account()?.daily_token_quota;
+  const quotaPct = () => {
+    const limit = quota();
+    if (!limit || !w.usage()) return 0;
+    return Math.min(100, Math.max(0, (w.usage()!.daily_used_tokens / limit) * 100));
+  };
 
   const cloudNodes = () => w.nodes.filter(isCloudHost);
   const desktopNodes = () => w.nodes.filter((n) => !isCloudHost(n));
@@ -231,6 +258,9 @@ export function MobileNodesTab(props: { w: Workspace }) {
     hapticSelection();
     w.mobileTargetNodeId.set(node.node_id);
     w.studio.selectedNode.set(node.node_id);
+    if (!isCloudHost(node) && w.account()) {
+      void w.ensureHubMobileEnrolled(node.node_id).catch(() => {});
+    }
     loadTelemetry();
   };
 
@@ -286,7 +316,11 @@ export function MobileNodesTab(props: { w: Workspace }) {
           variant="subtle"
           id="mobile-hub-account"
           text={w.account() ? t('settings.tab.account') : t('account.signIn')}
-          on={() => w.openSettings('Account')}
+          on={() => {
+            hapticSelection();
+            if (w.account()) accountSheetOpen.set(true);
+            else loginExpanded.update((v) => !v);
+          }}
         />
         <View
           role="button"
@@ -310,6 +344,59 @@ export function MobileNodesTab(props: { w: Workspace }) {
         style={{ flex: 1 }}
         contentStyle={{ paddingHorizontal: 16, paddingTop: 4, paddingBottom: 22, gap: 16 }}
       >
+        {/* 0. Native iOS Grouped Inset Inline Cloud Login Card (auto-open when no hosts connected yet, or toggled via Sign in) */}
+        <If when={!w.account() && (w.nodes.length === 0 || loginExpanded())}>
+          <FluidReveal offsetY={4}>
+            <GroupedSection
+              id="mobile-inline-login-card"
+              title={t('mobile.inlineLoginTitle')}
+              subtitle={t('mobile.inlineLoginDesc')}
+            >
+              <Field id="hub-url" title={t('account.hubUrl')} value={loginHubUrl} />
+              <Field id="username" title={t('account.username')} value={loginUser} />
+              <Field
+                id="password"
+                title={t('account.password')}
+                value={loginPass}
+                secret
+                submit={() => mobileAuth('login')}
+              />
+              <If when={w.notice()}>
+                <View
+                  style={{
+                    paddingHorizontal: 10,
+                    paddingVertical: 7,
+                    borderRadius: 8,
+                    backgroundColor: colors().dangerSoft,
+                    borderWidth: 1,
+                    borderColor: colors().danger,
+                  }}
+                >
+                  <Text style={{ fontSize: 12, color: colors().danger }}>{w.notice()}</Text>
+                </View>
+              </If>
+              <View style={wrap}>
+                <Action
+                  primary
+                  size="sm"
+                  id="Sign in"
+                  disabled={w.busy()}
+                  text={t('account.signIn')}
+                  on={() => mobileAuth('login')}
+                />
+                <Action
+                  size="sm"
+                  variant="subtle"
+                  id="Register"
+                  disabled={w.busy()}
+                  text={t('account.register')}
+                  on={() => mobileAuth('register')}
+                />
+              </View>
+            </GroupedSection>
+          </FluidReveal>
+        </If>
+
         {/* 1. Self-Hosted Headless Cloud Server */}
         <GroupedSection
           id="mobile-cloud-hosts-section"
@@ -497,7 +584,7 @@ export function MobileNodesTab(props: { w: Workspace }) {
             }}
           </Each>
 
-          <If when={paired()} else={<Text style={label}>{t('mobile.notPairedYet')}</Text>}>
+          <If when={paired()}>
             {(cred) => (
               <View
                 testID="mobile-paired-mac-info"
@@ -534,11 +621,11 @@ export function MobileNodesTab(props: { w: Workspace }) {
 
           <View style={wrap}>
             <Action
-              primary
-              size="sm"
+              variant="subtle"
+              size="xs"
               icon="qrCode"
               id="mobile-open-pair-btn"
-              text={t('mobile.openPairBtn')}
+              text={t('mobile.moreConnectOptions')}
               on={() => {
                 hapticSelection();
                 pairOpen.set(true);
@@ -736,6 +823,67 @@ export function MobileNodesTab(props: { w: Workspace }) {
         </GroupedSection>
       </Scroll>
 
+      <If when={accountSheetOpen() && w.account()}>
+        <MobileSheetSurface
+          testID="mobile-account-sheet"
+          title={t('mobile.accountSheetTitle')}
+          icon="users"
+          closeId="mobile-account-sheet-close"
+          maxHeight="62%"
+          close={() => accountSheetOpen.set(false)}
+        >
+          <View style={{ gap: 12 }}>
+            <View style={{ gap: 3 }}>
+              <Text style={{ fontSize: 15, fontWeight: 700, color: colors().ink }}>
+                {w.account()!.username +
+                  ' · ' +
+                  t(w.account()!.role === 'admin' ? 'account.admin' : 'account.member')}
+              </Text>
+              <Text style={{ fontFamily: monoFont(), fontSize: 12, color: colors().muted }}>
+                {w.origin()}
+              </Text>
+            </View>
+            <View style={{ gap: 6 }}>
+              <View style={{ ...row, justifyContent: 'space-between' }}>
+                <Text style={label}>{t('account.usage')}</Text>
+                <Text style={{ ...label, color: colors().ink, fontVariant: ['tabular-nums'] }}>
+                  {(w.usage()?.daily_used_tokens ?? '—') + ' / ' + (quota() ?? t('common.unlimited'))}
+                </Text>
+              </View>
+              <View style={{ height: 5, borderRadius: 3, backgroundColor: colors().subtle, overflow: 'hidden' }}>
+                <View
+                  style={{
+                    height: 5,
+                    borderRadius: 3,
+                    width: `${quotaPct()}%`,
+                    backgroundColor: quotaPct() >= 85 ? colors().amber : colors().agentGlow,
+                  }}
+                />
+              </View>
+            </View>
+            <View style={wrap}>
+              <Action
+                size="xs"
+                variant="subtle"
+                icon="refresh"
+                id="mobile-account-refresh-btn"
+                text={t('account.refreshHub')}
+                on={() => void w.run(() => w.refreshAccount())}
+              />
+              <Action
+                size="xs"
+                danger
+                id="Sign out"
+                text={t('account.signOut')}
+                on={() => {
+                  accountSheetOpen.set(false);
+                  void w.run(() => w.logout());
+                }}
+              />
+            </View>
+          </View>
+        </MobileSheetSurface>
+      </If>
       <If when={pairOpen()}>
         <MobilePairingSheet w={w} close={() => pairOpen.set(false)} />
       </If>

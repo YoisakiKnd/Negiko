@@ -16,6 +16,8 @@ import {
 } from '../types';
 import type { SettingsCategory, Workspace } from '../workspace';
 import { Action, Field, Flag, SectionBlock, Segments, label, row, wrap } from '../components/kit';
+import { Icon } from '../components/icons';
+import { FluidReveal, StatusDot } from '../design/Primitives';
 import {
   CapabilityTestCard,
   ChipField,
@@ -726,6 +728,13 @@ export function NodesAndCliMasterDetail(props: {
   ];
 
   const roots = () => w.info()?.node.allowed_roots ?? [];
+  const manualPanelOpen = signal(false);
+  const chooseLocalRoot = () =>
+    void w.run(async () => {
+      if (!w.host) return;
+      const picked = await w.host.chooseDirectory();
+      if (picked) w.roots([...new Set([...roots(), picked])]);
+    });
 
   return (
     <MasterDetailLayout
@@ -866,149 +875,281 @@ export function NodesAndCliMasterDetail(props: {
 
           {/* NODE CONFIGURATION */}
           <If when={activeKind() === 'node'}>
-            <View style={{ gap: 10 }}>
-              <If when={w.account()}>
-                <Text style={label}>{t('nodes.pairedSection')}</Text>
-                <Each of={w.cloud.nodes()}>
-                  {(node) => (
-                    <View style={wrap}>
-                      <Text style={{ color: colors().ink, fontSize: 12.5 }}>
-                        {node().display_name +
-                          ' · ' +
-                          (node().online ? t('common.online') : t('common.offline')) +
-                          ' · ' +
-                          tPolicy(node().security_mode)}
-                      </Text>
-                      <Action
-                        size="xs"
-                        id="Unpair"
-                        text={t('nodes.unpair')}
-                        danger
-                        on={() => void unpairNode(node().node_id)}
-                      />
-                    </View>
-                  )}
-                </Each>
-                <View style={row}>
-                  <Action
-                    size="xs"
-                    variant="subtle"
-                    id="Generate pairing code"
-                    text={t('nodes.generateCode')}
-                    on={createPairCode}
-                  />
-                </View>
-                <If when={pairing()}>
-                  {(ticket) => (
-                    <View style={{ gap: 6 }}>
-                      <View selectable>
-                        <Text style={{ fontSize: 24, fontWeight: 700, color: colors().jade }}>
-                          {ticket().code}
+            <View style={{ gap: 12 }}>
+              {/* Paired Cloud Nodes */}
+              <If when={w.account() && w.cloud.nodes().length > 0}>
+                <View style={{ gap: 6 }}>
+                  <Text style={label}>{t('nodes.pairedSection')}</Text>
+                  <Each of={w.cloud.nodes()}>
+                    {(node) => (
+                      <View
+                        style={{
+                          ...row,
+                          paddingHorizontal: 10,
+                          paddingVertical: 7,
+                          borderRadius: 8,
+                          backgroundColor: colors().subtle,
+                          gap: 8,
+                        }}
+                      >
+                        <StatusDot tone={node().online ? 'online' : 'idle'} size={5.5} />
+                        <Text style={{ flex: 1, color: colors().ink, fontSize: 12.5, numberOfLines: 1 }}>
+                          {node().display_name +
+                            ' · ' +
+                            (node().online ? t('common.online') : t('common.offline')) +
+                            ' · ' +
+                            tPolicy(node().security_mode)}
                         </Text>
-                        <Text style={label}>{pairCommand(ticket().code)}</Text>
-                      </View>
-                      <Action
-                        size="xs"
-                        id="Copy command"
-                        text={t('nodes.copyCommand')}
-                        on={() =>
-                          void w.run(async () => {
-                            await Clipboard.writeText(pairCommand(ticket().code));
-                          })
-                        }
-                      />
-                    </View>
-                  )}
-                </If>
-              </If>
-
-              <If when={w.info()} else={<Text style={label}>{t('nodes.nativeHint')}</Text>}>
-                {(info) => (
-                  <View style={{ gap: 8 }}>
-                    <Text style={label}>
-                      {t('nodes.thisMachine', { name: info().node.display_name })}
-                    </Text>
-                    <View style={wrap}>
-                      <Each of={Object.keys(policies) as Policy[]}>
-                        {(mode) => (
+                        <If when={!node().is_cloud_workspace}>
                           <Action
                             size="xs"
-                            id={policies[mode()]}
-                            text={tPolicy(mode())}
-                            active={mode() === info().node.security_mode}
-                            on={() => void w.run(() => w.policy(mode()))}
-                          />
-                        )}
-                      </Each>
-                    </View>
-                    <Text style={{ fontSize: 11.5, color: colors().muted }}>
-                      {t('nodes.policyHint')}
-                    </Text>
-                    <If
-                      when={info().paired_id}
-                      else={
-                        <If when={info().hub_enabled}>
-                          <Field value={pairOrigin} id="pair-origin" title={t('nodes.pairOrigin')} />
-                          <Field value={pairCode} id="claim-code" title={t('nodes.claimCode')} />
-                          <Action
-                            size="xs"
-                            id="Connect this machine"
-                            text={t('nodes.connectMachine')}
-                            on={claimPair}
+                            id="Unpair"
+                            text={t('nodes.unpair')}
+                            danger
+                            on={() => void unpairNode(node().node_id)}
                           />
                         </If>
-                      }
+                      </View>
+                    )}
+                  </Each>
+                </View>
+              </If>
+
+              {/* This Machine: Security Mode, 1-click Cloud Access, Allowed Folders */}
+              <If when={w.info()} else={<Text style={label}>{t('nodes.nativeHint')}</Text>}>
+                {(info) => (
+                  <View style={{ gap: 12 }}>
+                    <View style={{ gap: 6 }}>
+                      <Text style={label}>
+                        {t('nodes.thisMachine', { name: info().node.display_name })}
+                      </Text>
+                      <View style={wrap}>
+                        <Each of={Object.keys(policies) as Policy[]}>
+                          {(mode) => (
+                            <Action
+                              size="xs"
+                              id={policies[mode()]}
+                              text={tPolicy(mode())}
+                              active={mode() === info().node.security_mode}
+                              on={() => void w.run(() => w.policy(mode()))}
+                            />
+                          )}
+                        </Each>
+                      </View>
+                      <Text style={{ fontSize: 11.5, color: colors().muted }}>
+                        {t('nodes.policyHint')}
+                      </Text>
+                    </View>
+
+                    {/* 1-click Cloud connection card */}
+                    <View
+                      style={{
+                        ...row,
+                        flexWrap: 'wrap',
+                        paddingHorizontal: 12,
+                        paddingVertical: 10,
+                        borderRadius: 10,
+                        backgroundColor: colors().subtle,
+                        borderWidth: 1,
+                        borderColor: colors().line,
+                        gap: 10,
+                      }}
                     >
-                      <Action
-                        size="xs"
-                        id="Forget local pairing"
-                        text={t('nodes.forgetPairing')}
-                        danger
-                        on={() =>
-                          void w.run(() => {
-                            w.host!.unpair();
-                            w.refreshLocal();
-                          })
+                      <View style={{ flex: 1, minWidth: 180, gap: 2 }}>
+                        <Text style={{ fontSize: 12.5, fontWeight: 600, color: colors().ink }}>
+                          {w.isThisMachineConnectedToCloud()
+                            ? t('account.thisMacConnected')
+                            : w.account()
+                              ? t('account.thisMacLocalOnly')
+                              : t('nodes.signInToConnectHint')}
+                        </Text>
+                      </View>
+                      <If
+                        when={w.account()}
+                        else={
+                          <If when={props.onNavigate}>
+                            <Action
+                              size="xs"
+                              primary
+                              id="nodes-go-account-btn"
+                              text={t('nodes.goAccountSettings')}
+                              on={() => props.onNavigate?.('Account')}
+                            />
+                          </If>
                         }
-                      />
-                    </If>
-                    <Text style={label}>{t('nodes.allowedSection')}</Text>
-                    <Each of={roots()}>
-                      {(path) => (
-                        <View style={wrap}>
-                          <Text style={{ color: colors().ink, fontSize: 12.5 }}>{path()}</Text>
+                      >
+                        <If
+                          when={w.isThisMachineConnectedToCloud()}
+                          else={
+                            <Action
+                              size="xs"
+                              primary
+                              id="nodes-connect-cloud-btn"
+                              text={t('nodes.connectCurrentCloud')}
+                              on={() => void w.run(() => w.connectThisMachineToCloud())}
+                            />
+                          }
+                        >
                           <Action
                             size="xs"
+                            id="Forget local pairing"
+                            text={t('nodes.unpair')}
                             danger
-                            id="Remove root"
-                            text={t('nodes.removeRoot')}
-                            on={() =>
-                              void w.run(() => w.roots(roots().filter((r) => r !== path())))
-                            }
+                            on={() => void w.run(() => w.unpairThisMachineFromCloud())}
                           />
-                        </View>
-                      )}
-                    </Each>
-                    <View style={{ ...row, gap: 6 }}>
-                      <View style={{ flex: 1 }}>
-                        <Field title={t('nodes.absDir')} id="workspace-root" value={newRoot} />
+                        </If>
+                      </If>
+                    </View>
+
+                    {/* Allowed workspace directories + native directory picker */}
+                    <View style={{ gap: 6 }}>
+                      <View style={{ ...row, justifyContent: 'space-between', gap: 8 }}>
+                        <Text style={label}>{t('nodes.allowedSection')}</Text>
+                        <Action
+                          size="xs"
+                          variant="subtle"
+                          icon="folderOpen"
+                          id="nodes-choose-root-btn"
+                          text={t('nodes.chooseFolder')}
+                          on={chooseLocalRoot}
+                        />
                       </View>
-                      <Action
-                        size="xs"
-                        primary
-                        id="Allow workspace"
-                        text={t('nodes.allowWorkspace')}
-                        on={() =>
-                          void w.run(() => {
-                            w.roots([...new Set([...roots(), newRoot().trim()])]);
-                            newRoot.set('');
-                          })
-                        }
-                      />
+                      <Each of={roots()}>
+                        {(path) => (
+                          <View
+                            style={{
+                              ...row,
+                              paddingHorizontal: 10,
+                              paddingVertical: 6,
+                              borderRadius: 8,
+                              backgroundColor: colors().subtle,
+                              gap: 8,
+                            }}
+                          >
+                            <Icon name="folder" size={12.5} color={colors().muted} />
+                            <Text style={{ flex: 1, color: colors().ink, fontSize: 12.5, numberOfLines: 1 }}>
+                              {path()}
+                            </Text>
+                            <Action
+                              size="xs"
+                              danger
+                              id="Remove root"
+                              text={t('nodes.removeRoot')}
+                              on={() =>
+                                void w.run(() => w.roots(roots().filter((r) => r !== path())))
+                              }
+                            />
+                          </View>
+                        )}
+                      </Each>
                     </View>
                   </View>
                 )}
               </If>
+
+              {/* Consolidated Manual & CLI Pairing Menu */}
+              <View style={{ gap: 8, borderTopWidth: 1, borderColor: colors().line, paddingTop: 8 }}>
+                <View style={row}>
+                  <Action
+                    size="xs"
+                    variant="subtle"
+                    icon="chevronDown"
+                    id="nodes-manual-menu-btn"
+                    active={manualPanelOpen()}
+                    text={t('nodes.manualMenuBtn')}
+                    on={() => manualPanelOpen.update((v) => !v)}
+                  />
+                </View>
+
+                <If when={manualPanelOpen()}>
+                  <FluidReveal
+                    testID="nodes-manual-panel"
+                    offsetY={-4}
+                    style={{
+                      backgroundColor: colors().subtle,
+                      borderWidth: 1,
+                      borderColor: colors().line,
+                      borderRadius: 10,
+                      padding: 12,
+                      gap: 12,
+                    }}
+                  >
+                    <If when={w.account()}>
+                      <View style={{ gap: 8 }}>
+                        <View style={row}>
+                          <Action
+                            size="xs"
+                            variant="subtle"
+                            id="Generate pairing code"
+                            text={t('nodes.generateCode')}
+                            on={createPairCode}
+                          />
+                        </View>
+                        <If when={pairing()}>
+                          {(ticket) => (
+                            <View style={{ gap: 6 }}>
+                              <View selectable>
+                                <Text style={{ fontSize: 22, fontWeight: 700, fontFamily: 'monospace', color: colors().ink }}>
+                                  {ticket().code}
+                                </Text>
+                                <Text style={label}>{pairCommand(ticket().code)}</Text>
+                              </View>
+                              <Action
+                                size="xs"
+                                id="Copy command"
+                                text={t('nodes.copyCommand')}
+                                on={() =>
+                                  void w.run(async () => {
+                                    await Clipboard.writeText(pairCommand(ticket().code));
+                                  })
+                                }
+                              />
+                            </View>
+                          )}
+                        </If>
+                      </View>
+                    </If>
+
+                    <If when={w.info()}>
+                      {(info) => (
+                        <View style={{ gap: 10 }}>
+                          <If when={!info().paired_id && info().hub_enabled}>
+                            <View style={{ gap: 6 }}>
+                              <Field value={pairOrigin} id="pair-origin" title={t('nodes.pairOrigin')} />
+                              <Field value={pairCode} id="claim-code" title={t('nodes.claimCode')} />
+                              <View style={row}>
+                                <Action
+                                  size="xs"
+                                  id="Connect this machine"
+                                  text={t('nodes.connectMachine')}
+                                  on={claimPair}
+                                />
+                              </View>
+                            </View>
+                          </If>
+                          <View style={{ ...row, gap: 6, alignItems: 'flex-end' }}>
+                            <View style={{ flex: 1 }}>
+                              <Field title={t('nodes.absDir')} id="workspace-root" value={newRoot} />
+                            </View>
+                            <Action
+                              size="xs"
+                              primary
+                              id="Allow workspace"
+                              text={t('nodes.allowWorkspace')}
+                              on={() =>
+                                void w.run(() => {
+                                  w.roots([...new Set([...roots(), newRoot().trim()])]);
+                                  newRoot.set('');
+                                })
+                              }
+                            />
+                          </View>
+                        </View>
+                      )}
+                    </If>
+                  </FluidReveal>
+                </If>
+              </View>
             </View>
           </If>
 

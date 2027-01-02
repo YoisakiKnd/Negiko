@@ -2073,7 +2073,7 @@ dependencies = [
 
 [[package]]
 name = "negiko-browser"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2091,7 +2091,7 @@ dependencies = [
 
 [[package]]
 name = "negiko-computer"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2109,7 +2109,7 @@ dependencies = [
 
 [[package]]
 name = "negiko-llm"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -2128,7 +2128,7 @@ dependencies = [
 
 [[package]]
 name = "negiko-monitor"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "libc",
  "negiko-term",
@@ -2136,7 +2136,7 @@ dependencies = [
 
 [[package]]
 name = "negiko-native"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2168,7 +2168,7 @@ dependencies = [
 
 [[package]]
 name = "negiko-node"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "agent-client-protocol",
  "anyhow",
@@ -2211,7 +2211,7 @@ dependencies = [
 
 [[package]]
 name = "negiko-protocol"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -2221,7 +2221,7 @@ dependencies = [
 
 [[package]]
 name = "negiko-term"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "bytemuck",
  "glyphon",
@@ -2234,7 +2234,7 @@ dependencies = [
 
 [[package]]
 name = "negiko-toksave"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "negiko-protocol",
  "serde_json",

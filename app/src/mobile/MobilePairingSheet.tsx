@@ -4,7 +4,8 @@ import { hubOrigin } from '../Transport';
 import { t } from '../i18n';
 import type { MobilePairClaimed } from '../types';
 import type { Workspace } from '../workspace';
-import { Action, Field, SectionBlock, label, wrap } from '../components/kit';
+import { Action, Field, SectionBlock, label, row, wrap } from '../components/kit';
+import { FluidReveal } from '../design/Primitives';
 import { MobileSheetSurface } from './MobileSheetSurface';
 import { loadOrCreateIdentity, parsePairingUri } from './mobileCrypto';
 import { hapticNotify } from './haptics';
@@ -22,6 +23,7 @@ export function MobilePairingSheet(props: { w: Workspace; close: () => void }) {
   const ticketId = signal('');
   const pin = signal('');
   const deviceName = signal(defaultDeviceName());
+  const manualOpen = signal(false);
   const submitting = signal(false);
   const error = signal('');
 
@@ -157,36 +159,6 @@ export function MobilePairingSheet(props: { w: Workspace; close: () => void }) {
           </View>
         </SectionBlock>
 
-        <SectionBlock title={t('mobile.pairByPin')}>
-          <Field
-            id="mobile-pair-host-input"
-            title={t('mobile.pairHostField')}
-            value={lanUrl}
-            placeholder="http://192.168.1.10:18420"
-          />
-          <Field
-            id="mobile-pair-ticket-input"
-            title={t('mobile.pairTicketField')}
-            value={ticketId}
-            placeholder="ticket-..."
-          />
-          <Field
-            id="mobile-pair-pin-input"
-            title={t('mobile.pairPinField')}
-            value={pin}
-            placeholder="482910"
-            submit={claim}
-          />
-          <Field
-            id="mobile-pair-device-name"
-            title={t('mobile.pairDeviceName')}
-            value={deviceName}
-            placeholder={defaultDeviceName()}
-            submit={claim}
-          />
-        </SectionBlock>
-
-        <Text style={label}>{t('mobile.pairCryptoHint')}</Text>
         <Action
           primary
           id="mobile-pair-submit-btn"
@@ -194,6 +166,53 @@ export function MobilePairingSheet(props: { w: Workspace; close: () => void }) {
           text={submitting() ? t('common.loading') : t('mobile.pairSubmit')}
           on={claim}
         />
+
+        <View style={{ ...row, paddingTop: 2 }}>
+          <Action
+            size="xs"
+            variant="ghost"
+            icon="chevronDown"
+            id="mobile-pair-manual-toggle"
+            active={manualOpen()}
+            text={t('mobile.pairManualToggle')}
+            on={() => manualOpen.update((v) => !v)}
+          />
+        </View>
+
+        <If when={manualOpen()}>
+          <FluidReveal offsetY={-4}>
+            <SectionBlock title={t('mobile.pairByPin')}>
+              <Field
+                id="mobile-pair-host-input"
+                title={t('mobile.pairHostField')}
+                value={lanUrl}
+                placeholder="http://192.168.1.10:18420"
+              />
+              <Field
+                id="mobile-pair-ticket-input"
+                title={t('mobile.pairTicketField')}
+                value={ticketId}
+                placeholder="ticket-..."
+              />
+              <Field
+                id="mobile-pair-pin-input"
+                title={t('mobile.pairPinField')}
+                value={pin}
+                placeholder="482910"
+                submit={claim}
+              />
+              <Field
+                id="mobile-pair-device-name"
+                title={t('mobile.pairDeviceName')}
+                value={deviceName}
+                placeholder={defaultDeviceName()}
+                submit={claim}
+              />
+            </SectionBlock>
+          </FluidReveal>
+        </If>
+
+        <Text style={label}>{t('mobile.pairCryptoHint')}</Text>
       </Scroll>
     </MobileSheetSurface>
   );

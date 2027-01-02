@@ -7,7 +7,7 @@ use negiko_node::{
     Origin::{self, Hub, Local},
     Packet,
     config::{ConfigPaths, NodeConfig},
-    mobile_pairing::{decrypt_mobile_frame, encrypt_mobile_frame, mobile_shared_key},
+    mobile_pairing::{MobileEnvelope, decrypt_mobile_frame, encrypt_mobile_frame, mobile_shared_key},
 };
 use negiko_protocol::{
     BrowserGate, BrowserStep, ControlFrame, ControlOp as Op, PendingApprovalSummary, SecurityMode,
@@ -855,5 +855,145 @@ done
     })
     .await?;
     assert!(pending(&node).await.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn hub_enroll_is_idempotent_grants_high_risk_and_blocks_non_hub_or_lan() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let node = NodeHandle::new(NodeConfig {
+        paths: Some(ConfigPaths::resolve(Some(dir.path().into()))?),
+        ..Default::default()
+    })?;
+    let enroll = Op::MobileHubEnroll {
+        device_name: "My iPhone".into(),
+        platform: "ios".into(),
+        ed25519_pubkey_b64: STANDARD.encode(signing().verifying_key().to_bytes()),
+        x25519_pubkey_b64: STANDARD.encode(PublicKey::from(&secret()).as_bytes()),
+    };
+
+    // 1. Origin::Local must be rejected (Hub tunnel required)
+    assert!(matches!(
+        call(&node, Local, enroll.clone()).await,
+        Op::Error { .. }
+    ));
+
+    // 2. Unauthenticated LAN HTTP /api/v1/mobile/claim must reject mobile.hub_enroll
+    let Op::MobileState { lan_urls, .. } = call(&node, Local, enable(None)).await else {
+        panic!()
+    };
+    let lan_base = lan_urls.last().unwrap();
+    let http_resp = reqwest::Client::new()
+        .post(format!("{lan_base}/api/v1/mobile/claim"))
+        .json(&enroll)
+        .send()
+        .await?;
+    assert_eq!(http_resp.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    // 3. Origin::Hub succeeds and defaults can_approve_high_risk = true
+    let Op::MobilePairClaimed {
+        device_id,
+        session_token,
+        ..
+    } = call(&node, Hub, enroll.clone()).await
+    else {
+        panic!("expected MobilePairClaimed")
+    };
+    let Op::MobileState { devices, .. } = call(&node, Local, Op::MobileStatus).await else {
+        panic!()
+    };
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].device_id, device_id);
+    assert!(devices[0].can_approve_high_risk);
+
+    // 4. Immediately eligible for signed MobileDecide (verify signature gate passes; only prompt missing)
+    let fake_pending = PendingApprovalSummary {
+        kind: "acp".into(),
+        session_id: uuid::Uuid::new_v4().to_string(),
+        request_id: uuid::Uuid::new_v4().to_string(),
+        title: "Run".into(),
+        detail: String::new(),
+        options: vec![],
+        created_at_ms: now(),
+    };
+    let Op::Error { message, .. } =
+        call(&node, Hub, signed(&device_id, &fake_pending, "allow", now())).await
+    else {
+        panic!("expected expired prompt error, not unauthorized")
+    };
+    assert!(
+        !message.contains("unauthorized") && !message.contains("invalid signature"),
+        "enrolled device should pass auth/signature verification, got: {message}"
+    );
+
+    // 5. LAN WebSocket must also reject MobileHubEnroll
+    let ws_url = format!(
+        "{}/ws/mobile?token={session_token}",
+        lan_base.replace("http:", "ws:")
+    );
+    let (mut ws, _) = connect_async(ws_url).await?;
+    let key = mobile_shared_key(
+        &secret(),
+        &match call(&node, Local, Op::MobileStatus).await {
+            Op::MobileState {
+                node_x25519_pubkey_b64,
+                ..
+            } => node_x25519_pubkey_b64,
+            _ => panic!(),
+        },
+    )?;
+    let frame_bytes = serde_json::to_vec(&ControlFrame {
+        id: "lan-enroll".into(),
+        target_node_id: None,
+        payload: enroll.clone(),
+    })?;
+    let env = encrypt_mobile_frame(&key, &device_id, &frame_bytes)?;
+    ws.send(Message::Text(serde_json::to_string(&env)?.into()))
+        .await?;
+    let reply = timeout(Duration::from_secs(3), ws.next())
+        .await?
+        .unwrap()?;
+    let Message::Text(reply_text) = reply else {
+        panic!()
+    };
+    let reply_env: MobileEnvelope = serde_json::from_str(&reply_text)?;
+    let plain = decrypt_mobile_frame(&key, &device_id, &reply_env)?;
+    let reply_frame: ControlFrame = serde_json::from_slice(&plain)?;
+    assert!(matches!(reply_frame.payload, Op::Error { .. }));
+
+    // 6. Local operator disables can_approve_high_risk; re-enrolling via Hub keeps same device_id & preserves false
+    let _ = call(
+        &node,
+        Local,
+        Op::MobileDeviceUpdate {
+            device_id: device_id.clone(),
+            can_approve_high_risk: false,
+        },
+    )
+    .await;
+    let Op::MobilePairClaimed {
+        device_id: second_id,
+        ..
+    } = call(
+        &node,
+        Hub,
+        Op::MobileHubEnroll {
+            device_name: "My iPhone Renamed".into(),
+            platform: "ios".into(),
+            ed25519_pubkey_b64: STANDARD.encode(signing().verifying_key().to_bytes()),
+            x25519_pubkey_b64: STANDARD.encode(PublicKey::from(&secret()).as_bytes()),
+        },
+    )
+    .await
+    else {
+        panic!()
+    };
+    assert_eq!(second_id, device_id);
+    let Op::MobileState { devices, .. } = call(&node, Local, Op::MobileStatus).await else {
+        panic!()
+    };
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].device_name, "My iPhone Renamed");
+    assert!(!devices[0].can_approve_high_risk);
     Ok(())
 }

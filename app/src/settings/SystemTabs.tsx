@@ -1,7 +1,7 @@
 import { Clipboard, Image, platform, signal, Text, View } from 'nsh';
-import { Input } from 'nsh/base';
+import { Input, Popover } from 'nsh/base';
 import appIcon from '../../assets/icon-256.png';
-import { Action, Field, Flag, PillSwitch, SearchField, SectionBlock, label, row, wrap } from '../components/kit';
+import { Action, Field, Flag, PillSwitch, SearchField, SectionBlock, card, label, row, wrap } from '../components/kit';
 import { Icon } from '../components/icons';
 import { FluidReveal, StatusDot } from '../design/Primitives';
 import { QrCodeView } from '../mobile/QrCodeView';
@@ -226,6 +226,17 @@ function MobilePairingSection(props: { w: Workspace }) {
     void w.run(async () => {
       busy.set(true);
       try {
+        // Ensure LAN gateway is running before creating the ticket so lan_urls is populated
+        if (!lanEnabled()) {
+          const cfg = await w.requestMobileNode({
+            op: 'mobile.config_set',
+            lan_enabled: true,
+            bind_port: state()?.config.bind_port ?? 18420,
+          });
+          if (cfg.op === 'mobile.state') {
+            w.mobileState.set(cfg);
+          }
+        }
         const r = await w.requestMobileNode({ op: 'mobile.pair_create' });
         if (r.op === 'mobile.pair_ticket') {
           ticket.set(r);
@@ -433,6 +444,11 @@ export function AccountTab(props: { w: Workspace; onNavigate?: (page: SettingsCa
   const origin = signal(w.origin());
   const username = signal('');
   const password = signal('');
+  const autoConnectLocal = signal(true);
+  const manualMenuOpen = signal(false);
+  const cliPairOpen = signal(false);
+  const lanPairOpen = signal(false);
+  const cliTicket = signal<{ code: string; expires_at_ms: number } | null>(null);
   const users = signal<User[]>([]);
   const selectedUser = signal<User | null>(null);
   const quotaAmount = signal('');
@@ -443,16 +459,23 @@ export function AccountTab(props: { w: Workspace; onNavigate?: (page: SettingsCa
     return Math.min(100, Math.max(0, w.usage()!.daily_used_tokens / limit * 100));
   };
   const cloudNodes = () => w.cloud.nodes();
+  const enrolledDevices = () => w.mobileState()?.devices ?? [];
+  const localRoots = () => w.info()?.node.allowed_roots ?? [];
   const loadAdminUsers = async () => {
     if (w.account()?.role !== 'admin') return;
     const hub = w.hub;
     const list = await hub.api<User[]>('admin/users');
     if (w.account()?.role === 'admin' && w.hub === hub) users.set(list);
   };
-  queueMicrotask(() => void loadAdminUsers().catch((e) => w.fail(e)));
+  queueMicrotask(() => {
+    void loadAdminUsers().catch((e) => w.fail(e));
+    if (w.hasLocalHost()) void w.refreshMobileState();
+  });
 
   const auth = (action: 'login' | 'register') => void w.run(async () => {
-    await w.authenticate(action, origin(), username().trim(), password());
+    await w.authenticate(action, origin(), username().trim(), password(), {
+      autoConnectLocal: autoConnectLocal(),
+    });
     password.set('');
     await loadAdminUsers();
   });
@@ -471,6 +494,56 @@ export function AccountTab(props: { w: Workspace; onNavigate?: (page: SettingsCa
     selectedUser.set(null);
     await loadAdminUsers();
   });
+  const pairCommand = (code: string) =>
+    'negikod pair ' +
+    code +
+    ' --hub ' +
+    (w.origin().includes('[') ? "'" + w.origin() + "'" : w.origin());
+  const createCliTicket = () =>
+    void w.run(async () => {
+      const ticket = await w.hub.api<{ code: string; expires_at_ms: number }>(
+        'nodes/pair/create',
+        'POST',
+      );
+      if (typeof ticket.code !== 'string' || !/^\d{6}$/.test(ticket.code))
+        throw Error('Invalid pairing code from Hub');
+      cliTicket.set(ticket);
+    });
+  const removeCloudNode = (nodeId: string) =>
+    void w.run(async () => {
+      await w.hub.api('nodes/' + encodeURIComponent(nodeId), 'DELETE');
+      if (w.info()?.paired_id === nodeId) {
+        w.host?.unpair();
+        w.refreshLocal();
+      }
+      await w.cloud.send({ op: 'node.list' }).catch(() => {});
+      void w.refreshUsage();
+    });
+  const chooseLocalRoot = () =>
+    void w.run(async () => {
+      if (!w.host) return;
+      const picked = await w.host.chooseDirectory();
+      if (picked) {
+        w.roots([...new Set([...localRoots(), picked])]);
+      }
+    });
+  const toggleMobileTrust = (device_id: string, can_approve_high_risk: boolean) =>
+    void w.run(async () => {
+      const r = await w.requestMobileNode({
+        op: 'mobile.device_update',
+        device_id,
+        can_approve_high_risk,
+      });
+      if (r.op === 'mobile.state') w.mobileState.set(r);
+    });
+  const revokeMobileDevice = (device_id: string) =>
+    void w.run(async () => {
+      const r = await w.requestMobileNode({
+        op: 'mobile.device_revoke',
+        device_id,
+      });
+      if (r.op === 'mobile.state') w.mobileState.set(r);
+    });
 
   const quotaPresets: { label: string; value: string }[] = [
     { label: t('admin.presetUnlimited'), value: '' },
@@ -479,212 +552,525 @@ export function AccountTab(props: { w: Workspace; onNavigate?: (page: SettingsCa
     { label: '2M', value: '2000000' },
   ];
 
+  const renderManualMenu = () => (
+    <Popover
+      open={manualMenuOpen()}
+      onOpenChange={(e) => manualMenuOpen.set(e.open)}
+      placement="bottom"
+      popupStyle={{
+        ...card,
+        width: 288,
+        padding: 5,
+        gap: 2,
+        borderColor: colors().lineStrong,
+        boxShadow: colors().shadowMd,
+      }}
+      trigger={
+        <View
+          role="button"
+          testID="account-manual-menu-btn"
+          accessibilityLabel={t('account.manualMenuBtn')}
+          onPress={() => manualMenuOpen.update((v) => !v)}
+          hoverStyle={{ backgroundColor: colors().hover }}
+          style={{
+            ...row,
+            height: 26,
+            paddingHorizontal: 8,
+            gap: 5,
+            borderRadius: 7,
+            borderCurve: 'continuous',
+            backgroundColor: manualMenuOpen() ? colors().activeRow : colors().subtle,
+            borderWidth: 1,
+            borderColor: colors().line,
+            cursor: 'pointer',
+            flexShrink: 0,
+          }}
+        >
+          <Text style={{ fontSize: 11.5, fontWeight: 500, color: colors().secondary }}>
+            {t('account.manualMenuBtn')}
+          </Text>
+          <Icon name="chevronDown" size={11} color={colors().muted} />
+        </View>
+      }
+    >
+      <View testID="account-manual-menu" style={{ gap: 2 }}>
+        <If when={w.account()}>
+          <Action
+            size="xs"
+            variant="ghost"
+            icon="terminal"
+            id="account-menu-cli-pair"
+            text={t('account.menuCliPair')}
+            on={() => {
+              manualMenuOpen.set(false);
+              cliPairOpen.update((v) => !v);
+            }}
+          />
+        </If>
+        <If when={w.hasLocalHost()}>
+          <Action
+            size="xs"
+            variant="ghost"
+            icon="qrCode"
+            id="account-menu-lan-pair"
+            text={t('account.menuLanPair')}
+            on={() => {
+              manualMenuOpen.set(false);
+              lanPairOpen.update((v) => !v);
+            }}
+          />
+        </If>
+      </View>
+    </Popover>
+  );
+
   return (
     <View testID="settings-page-account" style={{ gap: 14 }}>
       <SectionBlock first id="settings-account-card" title={t('account.section')}>
         <If when={w.account()} else={
-          <View style={{ gap: 10, maxWidth: 480 }}>
+          <View style={{ gap: 12, maxWidth: 500 }}>
             <Field title={t('account.hubUrl')} id="hub-url" value={origin} />
             <Field title={t('account.username')} id="username" value={username} />
             <Field title={t('account.password')} id="password" value={password} secret submit={() => auth('login')} />
-            <View style={row}>
-              <Action primary id="Sign in" text={t('account.signIn')} on={() => auth('login')} />
-              <Action id="Register" text={t('account.register')} on={() => auth('register')} />
+            <If when={w.hasLocalHost()}>
+              <Flag
+                id="account-auto-connect-switch"
+                text={t('account.autoConnectLocal')}
+                checked={autoConnectLocal()}
+                set={(v) => autoConnectLocal.set(v)}
+              />
+            </If>
+            <View style={{ ...row, justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+              <View style={row}>
+                <Action primary id="Sign in" text={t('account.signIn')} on={() => auth('login')} />
+                <Action id="Register" text={t('account.register')} on={() => auth('register')} />
+              </View>
+              <If when={w.hasLocalHost()}>{renderManualMenu()}</If>
             </View>
             <Text style={label}>{t('account.firstAdminHint')}</Text>
           </View>
         }>
           {(account) => (
+            <View style={{ gap: 12 }}>
+              <View
+                style={{
+                  backgroundColor: colors().card,
+                  borderWidth: 1,
+                  borderColor: colors().line,
+                  borderRadius: 12,
+                  borderCurve: 'continuous',
+                  padding: 14,
+                  gap: 12,
+                }}
+              >
+                {/* Identity header + Server origin capsule + Manual & LAN menu */}
+                <View style={{ ...row, gap: 10, flexWrap: 'wrap' }}>
+                  <View
+                    style={{
+                      width: 32,
+                      height: 32,
+                      borderRadius: 9,
+                      borderCurve: 'continuous',
+                      backgroundColor: colors().subtle,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      flexShrink: 0,
+                    }}
+                  >
+                    <Icon name="users" size={15} color={colors().ink} />
+                  </View>
+                  <View style={{ flex: 1, minWidth: 140, gap: 2 }}>
+                    <Text style={{ fontSize: 14.5, fontWeight: 700, color: colors().ink }}>
+                      {account().username + ' · ' + t(account().role === 'admin' ? 'account.admin' : 'account.member')}
+                    </Text>
+                    <View style={{ ...row, gap: 5 }}>
+                      <StatusDot tone={w.cloud.status() === 'Online' ? 'online' : 'idle'} size={5} />
+                      <Text style={{ fontFamily: 'monospace', fontSize: 11, color: colors().muted }}>
+                        {w.origin()}
+                      </Text>
+                    </View>
+                  </View>
+                  {renderManualMenu()}
+                </View>
+
+                {/* Daily shared quota bar */}
+                <View style={{ gap: 6 }}>
+                  <View style={{ ...row, justifyContent: 'space-between' }}>
+                    <Text style={label}>{t('account.usage')}</Text>
+                    <Text
+                      style={{
+                        ...label,
+                        color: colors().ink,
+                        fontWeight: 600,
+                        fontVariant: ['tabular-nums'],
+                      }}
+                    >
+                      {(w.usage()?.daily_used_tokens ?? '—') + ' / ' + (quota() ?? t('common.unlimited'))}
+                    </Text>
+                  </View>
+                  <View
+                    testID="account-quota-track"
+                    style={{
+                      height: 5,
+                      borderRadius: 3,
+                      backgroundColor: colors().subtle,
+                      overflow: 'hidden',
+                    }}
+                  >
+                    <View
+                      testID="account-quota-progress"
+                      style={{
+                        height: 5,
+                        borderRadius: 3,
+                        width: `${progress()}%`,
+                        backgroundColor: progress() >= 85 ? colors().amber : colors().agentGlow,
+                      }}
+                    />
+                  </View>
+                </View>
+
+                {/* Desktop-only: This Computer 1-click cloud access + remote-accessible folders */}
+                <If when={w.hasLocalHost() ? w.info() : null}>
+                  {(info) => (
+                    <View
+                      testID="account-this-mac-card"
+                      style={{
+                        borderRadius: 10,
+                        borderCurve: 'continuous',
+                        backgroundColor: colors().subtle,
+                        borderWidth: 1,
+                        borderColor: colors().line,
+                        padding: 12,
+                        gap: 10,
+                      }}
+                    >
+                      <View style={{ ...row, gap: 10 }}>
+                        <View
+                          style={{
+                            width: 30,
+                            height: 30,
+                            borderRadius: 8,
+                            backgroundColor: colors().card,
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            flexShrink: 0,
+                          }}
+                        >
+                          <Icon name="cpu" size={14.5} color={colors().ink} />
+                        </View>
+                        <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                          <Text style={{ fontSize: 13, fontWeight: 600, color: colors().ink }}>
+                            {info().node.display_name}
+                          </Text>
+                          <Text style={{ fontSize: 11.5, color: colors().muted, numberOfLines: 2 }}>
+                            {w.isThisMachineConnectedToCloud()
+                              ? t('account.thisMacConnected')
+                              : t('account.thisMacLocalOnly')}
+                          </Text>
+                        </View>
+                        <PillSwitch
+                          id="account-connect-mac-switch"
+                          label={info().node.display_name}
+                          checked={w.isThisMachineConnectedToCloud()}
+                          set={(next) => void w.run(() => w.setThisMachineCloudAccess(next))}
+                        />
+                      </View>
+
+                      <If when={w.isThisMachineConnectedToCloud()}>
+                        <View
+                          style={{
+                            borderTopWidth: 1,
+                            borderColor: colors().line,
+                            paddingTop: 9,
+                            gap: 6,
+                          }}
+                        >
+                          <View style={{ ...row, justifyContent: 'space-between', gap: 8 }}>
+                            <Text style={{ fontSize: 11.5, fontWeight: 600, color: colors().secondary }}>
+                              {t('account.allowedRootsTitle')}
+                            </Text>
+                            <Action
+                              size="xs"
+                              variant="subtle"
+                              icon="folderOpen"
+                              id="account-choose-root-btn"
+                              text={t('account.addFolderBtn')}
+                              on={chooseLocalRoot}
+                            />
+                          </View>
+                          <Each of={localRoots()}>
+                            {(path) => (
+                              <View
+                                style={{
+                                  ...row,
+                                  paddingHorizontal: 9,
+                                  paddingVertical: 5,
+                                  borderRadius: 7,
+                                  backgroundColor: colors().card,
+                                  gap: 8,
+                                }}
+                              >
+                                <Icon name="folder" size={12} color={colors().muted} />
+                                <Text
+                                  style={{
+                                    flex: 1,
+                                    fontFamily: 'monospace',
+                                    fontSize: 11.5,
+                                    color: colors().ink,
+                                    numberOfLines: 1,
+                                  }}
+                                >
+                                  {path()}
+                                </Text>
+                                <Action
+                                  size="xs"
+                                  variant="ghost"
+                                  compact
+                                  icon="close"
+                                  text={t('nodes.removeRoot')}
+                                  on={() =>
+                                    void w.run(() =>
+                                      w.roots(localRoots().filter((r) => r !== path())),
+                                    )
+                                  }
+                                />
+                              </View>
+                            )}
+                          </Each>
+                        </View>
+                      </If>
+                    </View>
+                  )}
+                </If>
+
+                {/* Connected cloud nodes overview */}
+                <View
+                  style={{
+                    borderTopWidth: 1,
+                    borderColor: colors().line,
+                    paddingTop: 10,
+                    gap: 8,
+                  }}
+                >
+                  <View style={{ ...row, justifyContent: 'space-between', gap: 8 }}>
+                    <Text style={{ fontSize: 12, fontWeight: 600, color: colors().secondary }}>
+                      {t('account.online', {
+                        count: w.usage()?.online_nodes ?? cloudNodes().filter((n) => n.online).length,
+                      })}
+                    </Text>
+                  </View>
+                  <If
+                    when={cloudNodes().length > 0}
+                    else={<Text style={label}>{t('account.noCloudNodes')}</Text>}
+                  >
+                    <View style={{ gap: 5 }}>
+                      <Each of={cloudNodes()} key={(n) => n.node_id}>
+                        {(n) => (
+                          <View
+                            style={{
+                              ...row,
+                              paddingHorizontal: 10,
+                              paddingVertical: 7,
+                              borderRadius: 8,
+                              borderCurve: 'continuous',
+                              backgroundColor: colors().subtle,
+                              gap: 8,
+                            }}
+                          >
+                            <StatusDot tone={n().online ? 'online' : 'idle'} size={5.5} />
+                            <Text
+                              style={{
+                                flex: 1,
+                                fontSize: 12.5,
+                                fontWeight: 500,
+                                color: colors().ink,
+                                numberOfLines: 1,
+                              }}
+                            >
+                              {n().display_name || n().node_id}
+                            </Text>
+                            <View
+                              style={{
+                                paddingHorizontal: 7,
+                                paddingVertical: 2,
+                                borderRadius: 5,
+                                backgroundColor: colors().card,
+                                borderWidth: 1,
+                                borderColor: colors().line,
+                              }}
+                            >
+                              <Text style={{ fontSize: 10.5, color: colors().muted }}>
+                                {n().is_cloud_workspace
+                                  ? t('account.cloudWorkspaceTag')
+                                  : t('account.daemonNodeTag')}
+                              </Text>
+                            </View>
+                            <If when={!n().is_cloud_workspace}>
+                              <Action
+                                size="xs"
+                                variant="ghost"
+                                danger
+                                text={t('account.removeNode')}
+                                on={() => removeCloudNode(n().node_id)}
+                              />
+                            </If>
+                          </View>
+                        )}
+                      </Each>
+                    </View>
+                  </If>
+                </View>
+
+                {/* Enrolled mobile approval devices (shown inline when any device exists & LAN drawer closed) */}
+                <If when={enrolledDevices().length > 0 && !lanPairOpen()}>
+                  <View
+                    style={{
+                      borderTopWidth: 1,
+                      borderColor: colors().line,
+                      paddingTop: 10,
+                      gap: 6,
+                    }}
+                  >
+                    <Text style={{ fontSize: 12, fontWeight: 600, color: colors().secondary }}>
+                      {t('account.mobileDevicesTitle')}
+                    </Text>
+                    <Each of={enrolledDevices()} key={(d) => d.device_id}>
+                      {(d) => {
+                        const safeId = () => d().device_id.replace(/:/g, '-');
+                        return (
+                          <View
+                            testID={'mobile-device-' + safeId()}
+                            style={{
+                              ...row,
+                              flexWrap: 'wrap',
+                              paddingHorizontal: 10,
+                              paddingVertical: 7,
+                              borderRadius: 8,
+                              backgroundColor: colors().subtle,
+                              gap: 8,
+                            }}
+                          >
+                            <Text style={{ flex: 1, minWidth: 120, fontSize: 12.5, fontWeight: 500, color: colors().ink }}>
+                              {d().device_name}
+                            </Text>
+                            <View style={{ ...row, gap: 8 }}>
+                              <Text style={label}>{t('mobile.allowHighRisk')}</Text>
+                              <PillSwitch
+                                id={'mobile-trust-' + safeId()}
+                                label={t('mobile.allowHighRisk')}
+                                checked={d().can_approve_high_risk}
+                                set={(val) => toggleMobileTrust(d().device_id, val)}
+                              />
+                              <Action
+                                size="xs"
+                                danger
+                                id={'mobile-revoke-' + safeId()}
+                                text={t('mobile.revokeDevice')}
+                                on={() => revokeMobileDevice(d().device_id)}
+                              />
+                            </View>
+                          </View>
+                        );
+                      }}
+                    </Each>
+                  </View>
+                </If>
+
+                {/* Footer actions */}
+                <View style={{ ...wrap, paddingTop: 2 }}>
+                  <Action
+                    id="Refresh Hub"
+                    icon="refresh"
+                    variant="subtle"
+                    text={t('account.refreshHub')}
+                    on={() => void w.run(async () => { await w.refreshAccount(); await loadAdminUsers(); })}
+                  />
+                  <Action
+                    id="Sign out"
+                    danger
+                    text={t('account.signOut')}
+                    on={() => void w.run(async () => {
+                      users.set([]);
+                      selectedUser.set(null);
+                      await w.logout();
+                    })}
+                  />
+                </View>
+              </View>
+            </View>
+          )}
+        </If>
+      </SectionBlock>
+
+      {/* On-demand headless Linux CLI pairing panel (opened from Manual & LAN Pairing menu) */}
+      <If when={cliPairOpen() && w.account()}>
+        <FluidReveal offsetY={-4}>
+          <SectionBlock id="settings-cli-pairing" title={t('account.menuCliPair')}>
             <View
               style={{
                 backgroundColor: colors().card,
                 borderWidth: 1,
                 borderColor: colors().line,
                 borderRadius: 12,
-                borderCurve: 'continuous',
                 padding: 14,
-                gap: 12,
+                gap: 10,
               }}
             >
-              {/* Identity header + Server origin capsule */}
-              <View style={{ ...row, gap: 10, flexWrap: 'wrap' }}>
-                <View
-                  style={{
-                    width: 32,
-                    height: 32,
-                    borderRadius: 9,
-                    borderCurve: 'continuous',
-                    backgroundColor: colors().subtle,
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    flexShrink: 0,
-                  }}
-                >
-                  <Icon name="users" size={15} color={colors().ink} />
-                </View>
-                <View style={{ flex: 1, minWidth: 140 }}>
-                  <Text style={{ fontSize: 14.5, fontWeight: 700, color: colors().ink }}>
-                    {account().username + ' · ' + t(account().role === 'admin' ? 'account.admin' : 'account.member')}
-                  </Text>
-                </View>
-                <View
-                  style={{
-                    ...row,
-                    gap: 6,
-                    paddingHorizontal: 9,
-                    paddingVertical: 4,
-                    borderRadius: 999,
-                    backgroundColor: colors().subtle,
-                    borderWidth: 1,
-                    borderColor: colors().line,
-                  }}
-                >
-                  <StatusDot tone={w.cloud.status() === 'Online' ? 'online' : 'idle'} size={5.5} />
-                  <Text style={{ fontFamily: 'monospace', fontSize: 11, color: colors().secondary }}>
-                    {w.origin()}
-                  </Text>
-                </View>
+              <View style={wrap}>
+                <Action
+                  size="xs"
+                  primary
+                  id="account-cli-generate-btn"
+                  text={t('nodes.generateCode')}
+                  on={createCliTicket}
+                />
+                <Action
+                  size="xs"
+                  variant="ghost"
+                  text={t('common.close')}
+                  on={() => cliPairOpen.set(false)}
+                />
               </View>
-
-              {/* Daily shared quota bar */}
-              <View style={{ gap: 6 }}>
-                <View style={{ ...row, justifyContent: 'space-between' }}>
-                  <Text style={label}>{t('account.usage')}</Text>
-                  <Text
-                    style={{
-                      ...label,
-                      color: colors().ink,
-                      fontWeight: 600,
-                      fontVariant: ['tabular-nums'],
-                    }}
-                  >
-                    {(w.usage()?.daily_used_tokens ?? '—') + ' / ' + (quota() ?? t('common.unlimited'))}
-                  </Text>
-                </View>
-                <View
-                  testID="account-quota-track"
-                  style={{
-                    height: 5,
-                    borderRadius: 3,
-                    backgroundColor: colors().subtle,
-                    overflow: 'hidden',
-                  }}
-                >
-                  <View
-                    testID="account-quota-progress"
-                    style={{
-                      height: 5,
-                      borderRadius: 3,
-                      width: `${progress()}%`,
-                      backgroundColor: progress() >= 85 ? colors().amber : colors().agentGlow,
-                    }}
-                  />
-                </View>
-              </View>
-
-              {/* Connected cloud nodes overview */}
-              <View
-                style={{
-                  borderTopWidth: 1,
-                  borderColor: colors().line,
-                  paddingTop: 10,
-                  gap: 8,
-                }}
-              >
-                <View style={{ ...row, justifyContent: 'space-between', gap: 8 }}>
-                  <Text style={{ fontSize: 12, fontWeight: 600, color: colors().secondary }}>
-                    {t('account.online', {
-                      count: w.usage()?.online_nodes ?? cloudNodes().filter((n) => n.online).length,
-                    })}
-                  </Text>
-                  <If when={props.onNavigate}>
-                    <Action
-                      size="xs"
-                      variant="subtle"
-                      icon="cpu"
-                      id="account-pair-node-btn"
-                      text={t('account.pairNodeShortcut')}
-                      on={() => props.onNavigate?.('Nodes & CLI')}
-                    />
-                  </If>
-                </View>
-                <If
-                  when={cloudNodes().length > 0}
-                  else={<Text style={label}>{t('account.noCloudNodes')}</Text>}
-                >
-                  <View style={{ gap: 5 }}>
-                    <Each of={cloudNodes()} key={(n) => n.node_id}>
-                      {(n) => (
-                        <View
-                          style={{
-                            ...row,
-                            paddingHorizontal: 10,
-                            paddingVertical: 7,
-                            borderRadius: 8,
-                            borderCurve: 'continuous',
-                            backgroundColor: colors().subtle,
-                            gap: 8,
-                          }}
-                        >
-                          <StatusDot tone={n().online ? 'online' : 'idle'} size={5.5} />
-                          <Text
-                            style={{
-                              flex: 1,
-                              fontSize: 12.5,
-                              fontWeight: 500,
-                              color: colors().ink,
-                              numberOfLines: 1,
-                            }}
-                          >
-                            {n().display_name || n().node_id}
-                          </Text>
-                          <View
-                            style={{
-                              paddingHorizontal: 7,
-                              paddingVertical: 2,
-                              borderRadius: 5,
-                              backgroundColor: colors().card,
-                              borderWidth: 1,
-                              borderColor: colors().line,
-                            }}
-                          >
-                            <Text style={{ fontSize: 10.5, color: colors().muted }}>
-                              {n().is_cloud_workspace
-                                ? t('account.cloudWorkspaceTag')
-                                : t('account.daemonNodeTag')}
-                            </Text>
-                          </View>
-                        </View>
-                      )}
-                    </Each>
+              <If when={cliTicket()}>
+                {(tk) => (
+                  <View style={{ gap: 6 }}>
+                    <Text
+                      style={{
+                        fontFamily: 'monospace',
+                        fontSize: 22,
+                        fontWeight: 700,
+                        letterSpacing: 3,
+                        color: colors().ink,
+                      }}
+                    >
+                      {tk().code}
+                    </Text>
+                    <Text style={{ ...label, fontFamily: 'monospace' }}>
+                      {pairCommand(tk().code)}
+                    </Text>
+                    <View style={row}>
+                      <CopyAction
+                        w={w}
+                        id="account-cli-copy-btn"
+                        title={t('nodes.copyCommand')}
+                        content={() => pairCommand(tk().code)}
+                      />
+                    </View>
                   </View>
-                </If>
-              </View>
-
-              {/* Footer actions */}
-              <View style={{ ...wrap, paddingTop: 2 }}>
-                <Action
-                  id="Refresh Hub"
-                  icon="refresh"
-                  variant="subtle"
-                  text={t('account.refreshHub')}
-                  on={() => void w.run(async () => { await w.refreshAccount(); await loadAdminUsers(); })}
-                />
-                <Action
-                  id="Sign out"
-                  danger
-                  text={t('account.signOut')}
-                  on={() => void w.run(async () => {
-                    users.set([]);
-                    selectedUser.set(null);
-                    await w.logout();
-                  })}
-                />
-              </View>
+                )}
+              </If>
             </View>
-          )}
-        </If>
-      </SectionBlock>
+          </SectionBlock>
+        </FluidReveal>
+      </If>
+
+      {/* On-demand serverless LAN QR pairing panel (opened from Manual & LAN Pairing menu) */}
+      <If when={lanPairOpen()}>
+        <FluidReveal offsetY={-4}>
+          <MobilePairingSection w={w} />
+        </FluidReveal>
+      </If>
+
       <If when={w.account()?.role === 'admin'}>
         <SectionBlock id="settings-admin-card" title={t('admin.section')}>
           <View
@@ -831,7 +1217,6 @@ export function AccountTab(props: { w: Workspace; onNavigate?: (page: SettingsCa
           <Text style={label}>{t('admin.sharedHint')}</Text>
         </SectionBlock>
       </If>
-      <MobilePairingSection w={w} />
     </View>
   );
 }
@@ -961,7 +1346,7 @@ export function DataTab(props: { w: Workspace }) {
   );
 }
 
-const version = 'v0.1.0-alpha.2';
+const version = 'v0.1.0-alpha.3';
 const runtime = 'Longbridge NSH 0.10.1';
 
 export function AboutTab(props: { w: Workspace }) {
